@@ -15,7 +15,6 @@ use common::{ALBUM, Library, MUSIC, kind_of_blue, settled, snapshot, tags};
 fn messy() -> Library {
     let mut first = tags("1/2", "so what");
     first.push(("ENCODER", "Some Ripper"));
-    first.push(("REPLAYGAIN_TRACK_GAIN", "-1.00 dB"));
     let second = tags("2", "blue in green");
     let library =
         kind_of_blue("incoming/kob", [("a.flac", first), ("b.flac", second)]);
@@ -42,7 +41,10 @@ fn assert_fixed(library: &Library) {
             "DISCNUMBER=1",
             "DISCTOTAL=1",
             "GENRE=Jazz",
-            "REPLAYGAIN_TRACK_GAIN=-1.00 dB",
+            "REPLAYGAIN_ALBUM_GAIN=2.74 dB",
+            "REPLAYGAIN_ALBUM_PEAK=0.302124",
+            "REPLAYGAIN_TRACK_GAIN=2.74 dB",
+            "REPLAYGAIN_TRACK_PEAK=0.302124",
             "TITLE=So What",
             "TRACKNUMBER=1",
             "TRACKTOTAL=2",
@@ -226,7 +228,7 @@ fn mp3() {
         ("LYRICS", "la la"),
         ("PUBLISHER", "Columbia"),
         ("CUSTOM", "x"),
-        ("REPLAYGAIN_TRACK_GAIN", "-1.00 dB"),
+        ("REPLAYGAIN_REFERENCE_LOUDNESS", "89.0 dB"),
     ]);
     library.mp3("in/bonus.MP3", 3, &before);
     let cover = common::jpeg(300, 300, 1);
@@ -235,7 +237,12 @@ fn mp3() {
     library.correct_hash("in");
 
     let screen = library.run("in").unwrap();
-    for lost in ["PUBLISHER:\n    - Columbia", "CUSTOM:\n    - x", "- la la"] {
+    for lost in [
+        "PUBLISHER:\n    - Columbia",
+        "CUSTOM:\n    - x",
+        "- la la",
+        "- 89.0",
+    ] {
         assert!(screen.contains(lost), "{lost}\n{screen}");
     }
     library.fix(".");
@@ -255,7 +262,10 @@ fn mp3() {
             "MUSICBRAINZ_ARTISTID=one",
             "MUSICBRAINZ_ARTISTID=two",
             "MUSICBRAINZ_TRACKID=recording",
-            "REPLAYGAIN_TRACK_GAIN=-1.00 dB",
+            "REPLAYGAIN_ALBUM_GAIN=3.23 dB",
+            "REPLAYGAIN_ALBUM_PEAK=0.329437",
+            "REPLAYGAIN_TRACK_GAIN=3.23 dB",
+            "REPLAYGAIN_TRACK_PEAK=0.329437",
             "TITLE=Bönus",
             "TRACKNUMBER=1",
             "TRACKTOTAL=1",
@@ -301,7 +311,8 @@ fn mp3_hashes_are_cached() {
     library.run("in").unwrap();
 
     // A wrong hash in the cache shows that it is used, until the file changes.
-    let cached = snapshot(&library.cache).into_iter().next().unwrap();
+    let hashes = library.cache.join("jeeves/hashes");
+    let cached = snapshot(&hashes).into_iter().next().unwrap();
     let text = String::from_utf8(cached.1).unwrap();
     let (before, _) = text.split_once("mpeg-md5:").unwrap();
     fs::write(&cached.0, format!("{before}mpeg-md5:00\"\n")).unwrap();

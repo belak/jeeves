@@ -1,5 +1,6 @@
 //! Remembers what is slow to work out. Losing it only costs time.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,9 @@ use super::files::Stat;
 pub struct Cache {
     /// `None` when the user has no cache folder.
     dir: Option<PathBuf>,
+    /// What was noted since, so that a run without a cache folder doesn't
+    /// work anything out twice.
+    notes: RefCell<BTreeMap<String, String>>,
 }
 
 /// The hashes of one item's files, by name.
@@ -26,6 +30,7 @@ impl Cache {
             .or_else(|| Some(PathBuf::from(var("HOME")?).join(".cache")));
         Cache {
             dir: base.map(|dir| dir.join("jeeves")),
+            notes: RefCell::default(),
         }
     }
 
@@ -59,10 +64,12 @@ impl Cache {
     /// What was noted under a key, which has to name everything that the note
     /// depends on.
     pub fn recall(&self, key: &str) -> Option<String> {
-        fs::read_to_string(self.note_path(key)?).ok()
+        let noted = self.notes.borrow().get(key).cloned();
+        noted.or_else(|| fs::read_to_string(self.note_path(key)?).ok())
     }
 
     pub fn note(&self, key: &str, text: &str) {
+        self.notes.borrow_mut().insert(key.into(), text.into());
         if let Some(path) = self.note_path(key) {
             save(&path, text);
         }

@@ -75,7 +75,9 @@ changing a date also changes the year.
 
 Everything needed to work out the changes is gathered while reading, so
 nothing is "known after apply". At this point covers are chosen, and ReplayGain
-is measured, cached by audio hash, and added to the desired values.
+is measured, cached by audio hash, and added to the desired values. The first
+`status` or `fix` of a library therefore has to read all of its audio. The cache
+is saved after each item, so one that is interrupted doesn't start over.
 
 Approval is checked again before writing: Jeeves recomputes the changes and
 stops if they differ from what was approved.
@@ -113,6 +115,7 @@ kind = "music"
 [normalize]
 featured_artists = "artist"   # or "title", "none"
 art = "album"   # or "track", to keep each file's own cover
+gain = "album"   # or "track", for no album ReplayGain
 
 [names]
 # One template per folder level, then the file name.
@@ -129,7 +132,8 @@ As in turnip, `ascii` changes names but not tags: `Ágætis` becomes `Agaetis`.
 Templates use Jinja syntax through MiniJinja. Each level is rendered and made
 safe separately, so a `/` in a title can't create a folder. Field names not in
 the schema are errors, even in a branch that isn't taken. Folder templates can
-only use fields that describe the whole item. A field the item doesn't have is
+only use fields that describe the whole item, and none can use what is measured,
+such as ReplayGain. A field the item doesn't have is
 empty, and a name that comes out empty is an error. So is a missing field that
 the kind requires, such as a title, since `03. ` isn't empty but is still wrong.
 Two files with the same name are an error too. Templates should stick to values,
@@ -210,7 +214,8 @@ swapped. Other files use `sha256` of the whole file.
 Hashes other than `flac-md5` need the whole file, which is slow over a network, so
 they are only computed:
 
-- during import, from the copy
+- during import, from the input, to find or cache its measurements, and again
+  from the copy
 - after Jeeves writes to the file
 - for files whose size or modified time differs from the cache: by `sync`, and
   for MP3s by `status` and `fix`
@@ -315,8 +320,8 @@ shows the details. An item with an error doesn't stop the others, here or in
 Also works when the file is already gone, like `git rm`. To remove a whole
 item, delete its folder. `rm` refuses to remove an item's last file.
 
-Values that counted the file, such as the number of tracks on a disc, are left
-for `fix`.
+Values that counted the file, such as the number of tracks on a disc and the
+album's ReplayGain, are left for `fix`.
 
 ### edit
 
@@ -482,8 +487,36 @@ replaces.
   review shows every value that would be lost.
 - **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1 and APE tags are removed
   like any other tag, and shown first.
-- **ReplayGain:** track and album values, following the same standard as
-  `rsgain`.
+- **ReplayGain:** track and album gain and peak, the same as those of `rsgain`:
+  ReplayGain 2, at -18 LUFS, with sample peaks, and without lowering a gain to
+  prevent clipping. FLACs and MP3s get the same four tags, and any other
+  ReplayGain tag is removed.
+  - The files of an album are measured together, whatever their disc or format.
+    Adding or removing one measures them all again. The values depend only on the
+    audio, not on the order or names of the files.
+  - With `gain = "track"`, for folders of unrelated tracks, files get no album
+    values, and lose any they have.
+  - A track that is shorter than 400 ms or nearly silent has no loudness. It gets a
+    gain of 0.00 dB and a peak of 0, and doesn't count for the album. If no
+    track of an item has a loudness, that is an error, since it is probably a bad
+    rip. That is so with `gain = "track"` too.
+  - Samples are cut to 16 bits first, as `rsgain` does. For MP3s, peaks can still
+    differ from its by one step of 16 bits, since FFmpeg's rounding depends on the
+    processor.
+  - Channels count as in 5.1 surround: the back ones for more, and the bass not at
+    all. The side channels of 6.1 and 7.1 aren't counted either, as in `rsgain`.
+  - A file that can't be decoded, or has no audio, is an error for its item, which
+    keeps the values it has. For FLAC, that includes any damage. In MP3s, frames
+    that can't be decoded are skipped, as players do, and it is only an error if
+    none can.
+  - Files are only decoded if a measurement that needs them isn't cached.
+    Measurements are cached by the file's hash and, for FLAC, its sample rate,
+    channels, and bit depth. So damage to a FLAC isn't noticed while its
+    measurements are cached, since its hash is the MD5 in its header.
+  - MP3s that were joined into one file are measured as a whole, although the
+    header only describes the first. Parts with other channels or another sample
+    rate than the first aren't counted. `rsgain` does count another sample rate,
+    and with tags between the parts, its values can differ slightly.
 - **Cover:** `cover.jpg` or `cover.png` in the item folder is the original, and is
   never changed. Every file embeds one picture, a baseline JPEG of up to 1024
   pixels. An original that already is one is embedded as it is. Files must hold
@@ -641,8 +674,11 @@ which files are managed and what their keys are. It returns the file's fields, a
 its hash only if that is quick to read. `write` is given a copy, and core reads it
 back before using it.
 
-`complete` fills in what depends on the files themselves, such as covers. It runs
-last, sees the folder as it is, and never uses the network. It returns files to
+`complete` fills in what depends on the files themselves, such as covers and
+measurements. It runs last, sees the folder as it is, and never uses the network.
+It gets each file's hash, which it caches slow results by, after checking that the
+file hasn't changed since it was hashed. `in_parallel` in core runs a job for each
+file on all cores and shows the progress. It returns files to
 add to the folder, such as a cover, and warnings. For an import, it also returns
 files of the input to leave out. What it chose from but didn't use, such as smaller
 covers, is returned for the review. A kind that needs nothing from the files leaves
@@ -659,8 +695,8 @@ it failed, and decides. For `update`, the downloads are kept in an unnamed tempo
 file until approval, so that applying the changes doesn't repeat them.
 
 The schema lists a kind's fields and their types, which ones describe the whole
-item, which are required, which are calculated, and the settings `[normalize]`
-accepts. Core rejects fields that
+item, which are required, which are calculated or measured, and the settings
+`[normalize]` accepts. Core rejects fields that
 aren't in it, which catches typos in overrides and templates.
 
 ### Changes
@@ -685,8 +721,8 @@ pub enum Change {
 - Match quality, such as track lengths against the release, is evidence. It is
   shown beside the changes but isn't one. So are the covers that weren't chosen.
 - The screen shows shared changes once, then per-file exceptions, then a count
-  of what is hidden. IDs, sort names, and totals are hidden unless a value would
-  be lost. `--all` shows them.
+  of what is hidden. IDs, sort names, totals, and ReplayGain are hidden unless a
+  value would be lost. `--all` shows them.
 
 ### Safe writes
 
@@ -726,7 +762,7 @@ can be replaced.
 | Job | Use |
 |---|---|
 | Tags | `lofty`, tested against TagLib |
-| FLAC decoding | `symphonia` |
+| FLAC and MP3 decoding | `symphonia` |
 | Images | `image`, with only JPEG and PNG |
 | Loudness | `ebur128` |
 | HTTP | `ureq` |
@@ -754,6 +790,8 @@ Follow what `diff`, `git`, and Cargo already do:
   the lines above it.
 - Indent to show structure, never to line up columns. Don't truncate.
 - Results go to stdout, and errors to stderr. Color is optional.
+- Slow work, such as measuring, shows its progress on one line of stderr, which is
+  removed at the end. This only happens in a terminal.
 - Where covers compete, the review lists those that lost, largest first, with
   their sizes and where they are from. The same image in several places is listed
   once. After five, the rest are only counted, unless `--all` is set.
@@ -810,6 +848,8 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Crashes:** killing Jeeves mid-write never damages a file.
 - **FLAC:** decoded audio must match exactly.
 - **MP3:** check length, tags, and that it decodes. Don't compare hashes.
+- **ReplayGain:** compare with `rsgain` on generated audio. FLACs must be exactly
+  the same. MP3s may differ by 0.01 dB, and one step of 16 bits in the peak.
 - **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is
   either a bug or a deliberate choice.
 
@@ -887,6 +927,18 @@ flake packages for now.
               # Programs Jeeves runs
               flac
               lame
+
+              # Checks ReplayGain values in tests
+              rsgain
+
+              # Checks written tags against TagLib in tests
+              (python3.withPackages (ps: [
+                # One of its tests, of a feature Jeeves doesn't use, fails
+                # with the current TagLib.
+                (ps.pytaglib.overridePythonAttrs {
+                  disabledTests = [ "test_read_mp3_picture_compressed" ];
+                })
+              ]))
             ];
           };
         };

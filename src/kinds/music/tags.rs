@@ -31,17 +31,14 @@ const TAGS: &[(&str, &[&str])] = &[
     ("mb_trackid", &["MUSICBRAINZ_TRACKID"]),
     ("mb_releasetrackid", &["MUSICBRAINZ_RELEASETRACKID"]),
     ("mb_artistid", &["MUSICBRAINZ_ARTISTID"]),
+    ("album_gain", &["REPLAYGAIN_ALBUM_GAIN"]),
+    ("album_peak", &["REPLAYGAIN_ALBUM_PEAK"]),
+    ("track_gain", &["REPLAYGAIN_TRACK_GAIN"]),
+    ("track_peak", &["REPLAYGAIN_TRACK_PEAK"]),
 ];
 
 /// A file's tags, by name in upper case.
 pub type Tags = BTreeMap<String, Vec<String>>;
-
-/// ReplayGain values are measured rather than taken from the lockfile, so
-/// they are neither compared nor written.
-pub fn is_replaygain(tag: &str) -> bool {
-    let prefix = tag.get(..11);
-    prefix.is_some_and(|p| p.eq_ignore_ascii_case("REPLAYGAIN_"))
-}
 
 /// The tags that hold these fields.
 pub fn join(fields: &Fields) -> Tags {
@@ -64,8 +61,6 @@ pub fn split(
     mut tags: Tags,
     schema: &Schema,
 ) -> (Fields, Vec<(String, Value)>) {
-    tags.retain(|name, _| !is_replaygain(name));
-
     let mut fields = Fields::new();
     for (name, spellings) in TAGS {
         let values = spellings.iter().find_map(|tag| tags.remove(*tag));
@@ -160,6 +155,7 @@ mod tests {
             ("genre", genres),
             ("compilation", Value::Bool(false)),
             ("date", text("1959")),
+            ("track_gain", text("-1 dB")),
         ];
         assert_eq!(fields, want.map(|(k, v)| (k.to_owned(), v)).into());
         assert_eq!(

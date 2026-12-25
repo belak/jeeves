@@ -19,6 +19,7 @@ mod remove;
 mod render;
 mod spool;
 mod update;
+mod work;
 
 pub use apply::{apply, recover};
 pub use cache::Cache;
@@ -29,8 +30,8 @@ pub use import::{Import, Input, chosen_cover};
 pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
     Additions, Candidate, Entry, FieldDef, FileData, FileHash, Folder,
-    InputFile, Kind, NewFile, Offer, Part, Role, Schema, Scope, Setting,
-    Settings, Source, Type, Unused, is_date,
+    InputFile, Kind, NewFile, Offer, OnDisk, Part, Role, Schema, Scope,
+    Setting, Settings, Source, Type, Unused, is_date,
 };
 pub use plan::{Plan, plan, plan_shown};
 pub use preview::{Preview, Previews, Thumbnail};
@@ -38,3 +39,4 @@ pub use remove::Removal;
 pub use render::{count, printable, render, render_masked, render_previews};
 pub use spool::Spool;
 pub use update::{Length, Masked, update};
+pub use work::in_parallel;

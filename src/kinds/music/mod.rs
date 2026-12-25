@@ -4,6 +4,7 @@ mod album;
 mod cover;
 mod coverart;
 mod flac;
+mod gain;
 mod matching;
 mod mp3;
 mod musicbrainz;
@@ -23,6 +24,9 @@ use crate::core::{
 };
 use album::Album;
 use cover::{ART, ART_CHOICES, COVER};
+use gain::{
+    ALBUM_GAIN, ALBUM_PEAK, GAIN, GAIN_CHOICES, TRACK_GAIN, TRACK_PEAK,
+};
 
 pub struct Music;
 
@@ -53,6 +57,10 @@ const fn detail(field: FieldDef) -> FieldDef {
 
 const fn role(role: Role, field: FieldDef) -> FieldDef {
     FieldDef { role, ..field }
+}
+
+const fn measured(name: &'static str, scope: Scope) -> FieldDef {
+    detail(role(Role::Measured, field(name, Type::Text, scope)))
 }
 
 const FEATURED: &str = "featured_artists";
@@ -97,7 +105,11 @@ static SCHEMA: Schema = Schema {
         detail(field("mb_trackid", Type::Text, Scope::File)),
         detail(field("mb_releasetrackid", Type::Text, Scope::File)),
         detail(field("mb_artistid", Type::List, Scope::Shared)),
-        role(Role::Derived, field(COVER, Type::Data, Scope::Shared)),
+        measured(ALBUM_GAIN, Scope::Item),
+        measured(ALBUM_PEAK, Scope::Item),
+        measured(TRACK_GAIN, Scope::File),
+        measured(TRACK_PEAK, Scope::File),
+        role(Role::Measured, field(COVER, Type::Data, Scope::Shared)),
     ],
     settings: &[
         Setting {
@@ -107,6 +119,10 @@ static SCHEMA: Schema = Schema {
         Setting {
             name: ART,
             choices: ART_CHOICES,
+        },
+        Setting {
+            name: GAIN,
+            choices: GAIN_CHOICES,
         },
     ],
 };
@@ -229,7 +245,9 @@ impl Kind for Music {
         settings: &Settings,
         item: &mut Item,
     ) -> Result<Additions> {
-        cover::complete(folder, settings, item)
+        let additions = cover::complete(folder, settings, item)?;
+        gain::complete(folder, settings, item)?;
+        Ok(additions)
     }
 
     fn wants_offers(

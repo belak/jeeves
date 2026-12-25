@@ -32,7 +32,9 @@ fn album_shows_shared_changes_once() {
     second[0].1 = "Kind Of Blue";
     second[1].1 = "Miles Davis Sextet";
     second.push(("ENCODER", "Some Ripper"));
-    second.push(("REPLAYGAIN_TRACK_GAIN", "-1.00 dB"));
+    // Only counted, unless a value would be lost.
+    second.retain(|(name, _)| *name != "REPLAYGAIN_TRACK_GAIN");
+    second.push(("REPLAYGAIN_REFERENCE_LOUDNESS", "89.0 dB"));
     let library = kind_of_blue(
         "Miles Davis/kob",
         [
@@ -65,11 +67,13 @@ Miles Davis/kob
     + Bill Evans
   1-02 ENCODER:
     - Some Ripper
+  1-02 REPLAYGAIN_REFERENCE_LOUDNESS:
+    - 89.0 dB
   1-02 filename:
     - 3 blue in green.FLAC
     + 02. Blue in Green.flac
 
-8 changes
+10 changes, 1 not shown (use --all)
 
 ";
     assert_eq!(library.run("Miles Davis/kob").unwrap(), want);

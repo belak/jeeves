@@ -78,12 +78,12 @@ pub fn complete(
             out.warnings
                 .push(format!("{name} isn't used, since {ART} is \"track\""));
         }
-        let files = folder.item.files.iter().zip(folder.paths);
-        for (file, (now, path)) in item.files.iter_mut().zip(files) {
+        let files = folder.item.files.iter().zip(folder.files);
+        for (file, (now, on_disk)) in item.files.iter_mut().zip(files) {
             let Some(Value::Data(held)) = now.fields.get(COVER) else {
                 continue;
             };
-            let bytes = || front(path, held);
+            let bytes = || front(on_disk.path, held);
             match copy(folder.cache, &held.hash, bytes, |copy| copy == held)? {
                 Ok(copy) => {
                     file.fields.insert(COVER.into(), Value::Data(copy));
@@ -222,13 +222,13 @@ fn candidates<'a>(folder: &'a Folder) -> Vec<Candidate<'a>> {
     }
 
     let mut covers: Vec<(&Data, &Path, Vec<&str>)> = Vec::new();
-    for (file, path) in folder.item.files.iter().zip(folder.paths) {
+    for (file, on_disk) in folder.item.files.iter().zip(folder.files) {
         let Some(Value::Data(held)) = file.fields.get(COVER) else {
             continue;
         };
         match covers.iter_mut().find(|(data, _, _)| *data == held) {
             Some((_, _, names)) => names.push(&file.name),
-            None => covers.push((held, path, vec![&file.name])),
+            None => covers.push((held, on_disk.path, vec![&file.name])),
         }
     }
     out.extend(covers.into_iter().map(|(held, path, names)| Candidate {

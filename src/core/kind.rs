@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::files::Stat;
 use super::{
     Cache, ContentHash, Data, Error, Fields, FileKey, Item, Result, Thumbnail,
     Value,
@@ -44,8 +45,9 @@ pub trait Kind {
     /// that they count.
     fn derive(&self, item: Item) -> Item;
 
-    /// Fills in what depends on the files themselves, such as a cover. Runs
-    /// last, on the item as it will be. Must not use the network.
+    /// Fills in what depends on the files themselves, such as a cover or a
+    /// measurement. Runs last, on the item as it will be. Must not use the
+    /// network.
     fn complete(
         &self,
         _folder: &Folder,
@@ -91,8 +93,8 @@ pub struct Folder<'a> {
     pub dir: &'a Path,
     /// The item as read. Its files are in the same order as the desired ones.
     pub item: &'a Item,
-    /// Where each of the item's files is.
-    pub paths: &'a [&'a Path],
+    /// The item's files on disk, in the same order.
+    pub files: &'a [OnDisk<'a>],
     /// The names of everything else in the folder.
     pub others: &'a [String],
     /// What the metadata source has for the item, which is nothing if it
@@ -105,6 +107,25 @@ pub struct Folder<'a> {
     /// it doesn't need to have all of the folder's files.
     pub importing: bool,
     pub cache: &'a Cache,
+}
+
+/// One of an item's files as it was when read.
+pub struct OnDisk<'a> {
+    pub path: &'a Path,
+    /// Stays the same as long as the content does, so what is worked out from
+    /// that can be cached by it. `None` if there is no such hash.
+    pub hash: Option<&'a ContentHash>,
+    pub(super) stat: Stat,
+}
+
+impl OnDisk<'_> {
+    /// Checks that the file is still the one that `hash` belongs to.
+    pub fn check_unchanged(&self) -> Result<()> {
+        match Stat::of(self.path)? == self.stat {
+            true => Ok(()),
+            false => Err(Error::Changed(self.path.to_owned())),
+        }
+    }
 }
 
 /// A file from outside the folder that an item can use, such as a cover from
@@ -295,6 +316,9 @@ pub enum Role {
     Source,
     /// Calculated, and written to files.
     Derived,
+    /// Calculated by `Kind::complete` from the files' content, and written to
+    /// files. Comes too late to be used in names.
+    Measured,
     /// Calculated, and only seen by templates.
     NameOnly,
 }
@@ -302,7 +326,7 @@ pub enum Role {
 impl FieldDef {
     /// Whether files hold this field, so that it can be compared.
     pub fn in_files(&self) -> bool {
-        matches!(self.role, Role::Stored | Role::Derived)
+        matches!(self.role, Role::Stored | Role::Derived | Role::Measured)
     }
 
     /// Converts a TOML value. An empty one is returned as empty, whatever

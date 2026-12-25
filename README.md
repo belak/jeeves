@@ -5,7 +5,8 @@ metadata, starting with music. What it knows about an album lives in a small
 folder beside the files, so there is no database to keep in sync, and every
 change is shown before it is made.
 
-It is in early development. ReplayGain and compression aren't managed yet. Try it on copies of files, not on a real library. See
+It is in early development. Compression and other formats aren't managed yet. Try
+it on copies of files, not on a real library. See
 [DESIGN.md](DESIGN.md) for how it is meant to work and the order it is being
 built in.
 
@@ -40,6 +41,11 @@ replace an album's cover file and run `fix`. In Ghostty and Kitty, new covers ar
 shown before you approve them. Setting `art = "track"` under `[normalize]`, in
 `library.toml` or an album's `overrides.toml`, keeps each file's own cover
 instead.
+
+Files get ReplayGain tags for the track and the album, with the same values as
+`rsgain`. Measuring reads all of the audio, so the first `status` or `fix` of a
+library takes a while. The results are cached. Setting `gain = "track"` under
+`[normalize]` leaves out the album values.
 
 ## Development
 

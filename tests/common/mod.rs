@@ -193,9 +193,11 @@ impl Library {
     }
 }
 
-/// Raw audio, different for each tone.
+/// Raw audio, just long enough to have a loudness. Only the first sample is
+/// different for each tone, so that all of them have the same one.
 fn samples(tone: i16) -> Vec<u8> {
-    let samples = (0..4410).map(|i| (i % 100) * tone);
+    let samples =
+        (0..19_000).map(|i| if i == 0 { tone } else { i % 100 * 100 });
     samples.flat_map(i16::to_le_bytes).collect()
 }
 
@@ -272,8 +274,20 @@ pub fn tags<'a>(number: &'a str, title: &'a str) -> Vec<(&'a str, &'a str)> {
         ("DISCNUMBER", "1"),
         ("TRACKNUMBER", number),
         ("TRACKTOTAL", "2"),
+        GAINS[0],
+        GAINS[1],
+        GAINS[2],
+        GAINS[3],
     ]
 }
+
+/// The ReplayGain tags of the audio that `samples` makes, according to `rsgain`.
+pub const GAINS: [(&str, &str); 4] = [
+    ("REPLAYGAIN_ALBUM_GAIN", "2.74 dB"),
+    ("REPLAYGAIN_ALBUM_PEAK", "0.302124"),
+    ("REPLAYGAIN_TRACK_GAIN", "2.74 dB"),
+    ("REPLAYGAIN_TRACK_PEAK", "0.302124"),
+];
 
 /// A library with an album of two tracks in `folder`, whose files have the
 /// given names and tags.

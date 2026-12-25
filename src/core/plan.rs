@@ -16,8 +16,8 @@ use super::pending::Pending;
 use super::spool::Spooled;
 use super::{
     Additions, ContentHash, Error, Fields, File, FileHash, Folder, Item,
-    Library, NewFile, Offer, Preview, Previews, Result, Settings, Source,
-    Unused, Value, folders,
+    Library, NewFile, Offer, OnDisk, Preview, Previews, Result, Settings,
+    Source, Unused, Value, folders,
 };
 
 /// The changes that would make an item match its lockfile and overrides.
@@ -51,6 +51,8 @@ pub(super) struct Found {
     pub hash: ContentHash,
     /// Whether calculating the hash is worth avoiding.
     pub slow: bool,
+    /// Whether the hash only depends on the content.
+    pub stable: bool,
     pub length: Option<Duration>,
 }
 
@@ -144,11 +146,16 @@ pub(super) fn plan_with(
     desired.path = folders::settle(&library.root, item, &desired.path)?;
     check_free(library, item, &desired, &unmanaged)
         .map_err(|e| Error::invalid(item, e))?;
-    let paths: Vec<_> = files.iter().map(|f| f.path.as_path()).collect();
+    let on_disk = files.iter().map(|file| OnDisk {
+        path: &file.path,
+        hash: file.stable.then_some(&file.hash),
+        stat: file.stat,
+    });
+    let on_disk: Vec<_> = on_disk.collect();
     let folder = Folder {
         dir: &root.join(item),
         item: &current,
-        paths: &paths,
+        files: &on_disk,
         others: &unmanaged,
         offers,
         cover: None,
@@ -179,7 +186,7 @@ pub(super) fn plan_with(
 }
 
 /// Reads the files the lockfile names. Also returns the names of the others.
-fn read(
+pub(super) fn read(
     library: &Library,
     cache: &Cache,
     lock: &Lock,
@@ -215,6 +222,7 @@ fn read(
         let data = library.kind.read(&path)?;
         let expected = &lock.hashes[&file.key];
         let slow = matches!(data.hash, FileHash::Slow);
+        let stable = !matches!(data.hash, FileHash::Unstable);
         let hash = match data.hash {
             FileHash::Quick(hash) => Some(hash),
             FileHash::Slow => {
@@ -246,6 +254,7 @@ fn read(
             stat,
             hash: expected.clone(),
             slow,
+            stable,
             length: data.length,
         });
     }

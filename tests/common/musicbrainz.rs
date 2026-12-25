@@ -163,7 +163,24 @@ impl Server {
         self.terminal(library, args, answers, &env)
     }
 
+    /// Runs a command in a terminal that these variables describe, and types
+    /// `answers`. The progress that was shown is left out, since it depends on
+    /// what is cached.
     fn terminal(
+        &self,
+        library: &Library,
+        args: &[&str],
+        answers: &str,
+        env: &[(&str, &str)],
+    ) -> String {
+        let out = self.raw_terminal(library, args, answers, env);
+        let line = r"\r\x1b\[\?7l[^\x1b]*\x1b\[K\x1b\[\?7h|\r\x1b\[K";
+        let line = regex::Regex::new(line).unwrap();
+        line.replace_all(&out, "").into_owned()
+    }
+
+    /// Like `terminal`, but returns everything.
+    pub fn raw_terminal(
         &self,
         library: &Library,
         args: &[&str],

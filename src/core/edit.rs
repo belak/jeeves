@@ -13,7 +13,7 @@ use toml_edit::{Document, DocumentMut, Item as Node, TableLike};
 
 use super::cache::Cache;
 use super::config::{Lock, Overrides, Texts, toml_value};
-use super::plan::{Plan, load, normalize, plan, plan_with, resolve};
+use super::plan::{Plan, load, normalize, plan_with, read, resolve};
 use super::{
     Error, FieldDef, Fields, FileKey, Library, Previews, Result, Role, Scope,
     Value,
@@ -45,11 +45,10 @@ impl Edit {
         let parsed = Overrides::parse(root, &lock, Some(&text), schema);
         let text = match parsed {
             Ok(overrides) => {
-                // What is wrong with the files can't be fixed by editing. A
-                // missing field or a taken name can.
+                // Missing or replaced files can't be fixed by editing.
                 if let Err(
                     e @ (Error::Mismatch { .. } | Error::WrongContent { .. }),
-                ) = plan(library, cache, item)
+                ) = read(library, cache, &lock)
                 {
                     return Err(e);
                 }

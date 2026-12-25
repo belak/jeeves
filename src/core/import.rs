@@ -17,9 +17,9 @@ use super::files::{self, Stat, crash_point, exists};
 use super::plan::{ask, check_free, compare, desired, plan};
 use super::update::{Length, compare_lengths};
 use super::{
-    ContentHash, Entry, Error, Fields, File, FileKey, Folder, InputFile, Item,
-    Library, NewFile, Offer, Preview, Previews, Result, Role, Scope, Source,
-    Unused, Value, folders,
+    ContentHash, Entry, Error, Fields, File, FileHash, FileKey, Folder,
+    InputFile, Item, Library, NewFile, Offer, OnDisk, Preview, Previews,
+    Result, Role, Scope, Source, Unused, Value, folders,
 };
 
 /// A folder of files to import, as read.
@@ -51,6 +51,7 @@ pub fn chosen_cover(library: &Library, path: &Path) -> Result<Offer> {
 /// What core needs to know of a file besides its fields.
 struct Media {
     extra: Vec<(String, Value)>,
+    hash: FileHash,
     stat: Stat,
 }
 
@@ -110,6 +111,7 @@ impl Input {
             });
             input.media.push(Media {
                 extra: data.extra,
+                hash: data.hash,
                 stat,
             });
         }
@@ -367,11 +369,25 @@ impl<'a> Import<'a> {
             .iter()
             .map(|(i, _, _)| input.dir.join(&input.files[*i].name))
             .collect();
-        let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+        let hashes = files.iter().zip(&paths).map(|((i, _, _), path)| {
+            Ok(match &input.media[*i].hash {
+                FileHash::Quick(hash) => Some(hash.clone()),
+                FileHash::Slow => Some(library.kind.hash(path)?),
+                FileHash::Unstable => None,
+            })
+        });
+        let hashes: Vec<_> = hashes.collect::<Result<_>>()?;
+        let on_disk = files.iter().zip(&paths).zip(&hashes);
+        let on_disk = on_disk.map(|(((i, _, _), path), hash)| OnDisk {
+            path,
+            hash: hash.as_ref(),
+            stat: input.media[*i].stat,
+        });
+        let on_disk: Vec<_> = on_disk.collect();
         let folder = Folder {
             dir: &input.dir,
             item: &current,
-            paths: &paths,
+            files: &on_disk,
             others: &beside,
             offers: offers.as_deref(),
             cover: input.cover.as_ref(),

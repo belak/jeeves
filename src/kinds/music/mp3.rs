@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Take};
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use lofty::picture::Picture;
 use lofty::tag::ItemValue;
 use lofty::tag::TagExt;
 
-use super::tags::{Tags, is_replaygain};
+use super::tags::Tags;
 use super::{cover, digest, syncsafe, unreadable};
 use crate::core::{ContentHash, Error, Result, Value};
 
@@ -64,7 +64,7 @@ pub fn read(path: &Path) -> Result<(Tags, Extra, Vec<Picture>, Duration)> {
 
     if let Some(id3) = mp3.id3v2() {
         for frame in id3 {
-            if is_kept(frame) || matches!(frame, Frame::Picture(_)) {
+            if matches!(frame, Frame::Picture(_)) {
                 continue;
             }
             let Some((name, values)) = tag(id3, frame) else {
@@ -124,8 +124,7 @@ fn attached(mp3: &MpegFile) -> Vec<Picture> {
         .collect()
 }
 
-/// Replaces every tag but ReplayGain's, and every picture but the ones to
-/// keep.
+/// Replaces every tag, and every picture but the ones to keep.
 pub fn write(
     path: &Path,
     tags: Tags,
@@ -135,11 +134,6 @@ pub fn write(
     let audio = hash(path)?;
     let mp3 = open(path)?;
     let mut id3 = Id3v2Tag::new();
-    let kept = mp3.id3v2().into_iter().flatten().filter(|f| is_kept(f));
-    let kept: Vec<Frame<'static>> = kept.cloned().collect();
-    for frame in &kept {
-        id3.insert(frame.clone());
-    }
     for (name, values) in tags {
         id3.insert(frame(name, values));
     }
@@ -162,12 +156,7 @@ pub fn write(
     if hash(path)? != audio {
         return Err(Error::invalid(path, "writing tags changed the audio"));
     }
-    let mp3 = open(path)?;
-    let after = mp3.id3v2().into_iter().flatten().filter(|f| is_kept(f));
-    if !after.eq(&kept) {
-        return Err(Error::invalid(path, "writing tags changed ReplayGain"));
-    }
-    if attached(&mp3) != pictures {
+    if attached(&open(path)?) != pictures {
         return Err(Error::invalid(path, "writing tags changed a picture"));
     }
     Ok(())
@@ -207,15 +196,6 @@ fn id3v1_year(file: &mut (impl Read + Seek)) -> io::Result<Option<[u8; 4]>> {
         return Ok(None);
     }
     at(file, start + ID3V1_YEAR as u64, size)
-}
-
-/// Whether writing leaves a frame alone, as it does ReplayGain.
-fn is_kept(frame: &Frame) -> bool {
-    match frame {
-        Frame::RelativeVolumeAdjustment(_) => true,
-        Frame::UserText(text) => is_replaygain(&text.description),
-        _ => false,
-    }
 }
 
 /// The tag a frame holds, unless it holds data.
@@ -303,7 +283,12 @@ pub fn hash(path: &Path) -> Result<ContentHash> {
     Ok(ContentHash::digest("mpeg-md5", &md5))
 }
 
-fn read_audio(path: &Path) -> io::Result<impl Read> {
+/// The audio frames, to decode.
+pub fn audio(path: &Path) -> Result<Take<File>> {
+    read_audio(path).map_err(|e| Error::io(path, e))
+}
+
+fn read_audio(path: &Path) -> io::Result<Take<File>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let (start, end) = frames(&mut file, size)?;

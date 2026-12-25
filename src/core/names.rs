@@ -135,8 +135,10 @@ fn add(
         template.undeclared_variables(false).into_iter().collect();
     used.sort();
     for name in used {
-        let usable =
-            |d: &&FieldDef| d.role != Role::Source && d.ty != Type::Data;
+        let usable = |d: &&FieldDef| {
+            !matches!(d.role, Role::Source | Role::Measured)
+                && d.ty != Type::Data
+        };
         let def = schema.field(&name).filter(usable);
         match def {
             None => {

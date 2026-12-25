@@ -61,6 +61,10 @@ fn assert_imported(library: &Library) {
             "MUSICBRAINZ_RELEASETRACKID=rt-2",
             "MUSICBRAINZ_TRACKID=rec-2",
             "ORIGINALDATE=1999",
+            "REPLAYGAIN_ALBUM_GAIN=2.74 dB",
+            "REPLAYGAIN_ALBUM_PEAK=0.302124",
+            "REPLAYGAIN_TRACK_GAIN=2.74 dB",
+            "REPLAYGAIN_TRACK_PEAK=0.302124",
             "TITLE=Second",
             "TRACKNUMBER=2",
             "TRACKTOTAL=2",
@@ -138,12 +142,12 @@ fn a_kill_while_importing_leaves_all_or_nothing() {
 #[test]
 fn a_dry_run_writes_nothing() {
     let (library, server) = (rip(), Server::new());
-    let base = library.root.parent().unwrap();
-    let before = snapshot(base);
+    let rip = library.root.join("../rip");
+    let before = (snapshot(&library.root), snapshot(&rip));
     let args = ["import", "--dry-run", "--metadata", ID, "../rip"];
     let out = server.run(&library, &args).unwrap();
     assert!(out.contains("+ 1.02. Second.flac\n"), "{out}");
-    assert_eq!(snapshot(base), before);
+    assert_eq!((snapshot(&library.root), snapshot(&rip)), before);
     assert!(!library.exists(".jeeves/import"));
 }
 

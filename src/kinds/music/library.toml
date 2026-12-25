@@ -4,6 +4,7 @@ kind = "music"
 [normalize]
 featured_artists = "artist"   # or "title", "none"
 art = "album"   # or "track", to keep each file's own cover
+gain = "album"   # or "track", for no album ReplayGain
 
 [names]
 # One template per folder level, then the file name.
