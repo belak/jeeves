@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use lofty::TextEncoding;
@@ -80,11 +80,16 @@ pub fn read(path: &Path) -> Result<(Tags, Vec<(String, Value)>)> {
     }
     if let Some(id3) = mp3.id3v1() {
         let number = |n: Option<u16>| n.map(|n| n.to_string());
+        let year = File::open(path)
+            .and_then(|mut file| id3v1_year(&mut file))
+            .map_err(|e| Error::io(path, e))?
+            .map(|year| String::from_utf8_lossy(&year).into_owned())
+            .map(|year| year.trim_matches(['\0', ' ']).to_owned());
         for (name, value) in [
             ("title", id3.title.clone()),
             ("artist", id3.artist.clone()),
             ("album", id3.album.clone()),
-            ("year", number(id3.year)),
+            ("year", year),
             ("comment", id3.comment.clone()),
             ("track", number(id3.track_number.map(u16::from))),
             ("genre", number(id3.genre.map(u16::from))),
@@ -134,8 +139,37 @@ pub fn write(path: &Path, tags: Tags) -> Result<()> {
 fn open(path: &Path) -> Result<MpegFile> {
     // Strict, since Lofty otherwise drops frames it can't read.
     let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
-    let mut file = File::open(path).map_err(|e| Error::io(path, e))?;
-    MpegFile::read_from(&mut file, options).map_err(|e| Error::invalid(path, e))
+    let io = |e| Error::io(path, e);
+    let mut file = File::open(path).map_err(io)?;
+    let year = id3v1_year(&mut file).map_err(io)?;
+    file.rewind().map_err(io)?;
+    let parsed = match year {
+        // Then it also refuses an ID3v1 tag without a year, which is common.
+        Some(year) if !year.iter().all(u8::is_ascii_digit) => {
+            let mut content = Vec::new();
+            file.read_to_end(&mut content).map_err(io)?;
+            let at = content.len() - 128 + ID3V1_YEAR;
+            content[at..at + 4].copy_from_slice(b"0000");
+            MpegFile::read_from(&mut Cursor::new(content), options)
+        }
+        _ => MpegFile::read_from(&mut file, options),
+    };
+    parsed.map_err(|e| Error::invalid(path, e))
+}
+
+/// Where the year is in an ID3v1 tag, which is the last 128 bytes of a file.
+const ID3V1_YEAR: usize = 93;
+
+/// The bytes of the year in the ID3v1 tag, if there is a tag.
+fn id3v1_year(file: &mut (impl Read + Seek)) -> io::Result<Option<[u8; 4]>> {
+    let size = file.seek(SeekFrom::End(0))?;
+    let Some(start) = size.checked_sub(128) else {
+        return Ok(None);
+    };
+    if at::<3>(file, start, size)? != Some(*b"TAG") {
+        return Ok(None);
+    }
+    at(file, start + ID3V1_YEAR as u64, size)
 }
 
 /// Whether writing leaves a frame alone: pictures and ReplayGain.
@@ -312,8 +346,6 @@ fn at<const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-
     use super::*;
 
     #[test]
