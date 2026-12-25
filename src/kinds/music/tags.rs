@@ -48,7 +48,7 @@ pub fn join(fields: &Fields) -> Tags {
     let mut tags = Tags::new();
     for (name, spellings) in TAGS {
         let values = match fields.get(*name) {
-            None => continue,
+            None | Some(Value::Data(_)) => continue,
             Some(Value::Text(s)) => vec![s.clone()],
             Some(Value::Int(n)) => vec![n.to_string()],
             Some(Value::Bool(b)) => vec![u8::from(*b).to_string()],
@@ -127,8 +127,10 @@ mod tests {
     #[test]
     fn every_field_in_files_has_a_tag() {
         let fields = Music.schema().fields.iter();
-        let want: Vec<_> =
-            fields.filter(|f| f.in_files()).map(|f| f.name).collect();
+        let want: Vec<_> = fields
+            .filter(|f| f.in_files() && f.ty != Type::Data)
+            .map(|f| f.name)
+            .collect();
         let got: Vec<_> = TAGS.iter().map(|(name, _)| *name).collect();
         assert_eq!(got, want);
     }

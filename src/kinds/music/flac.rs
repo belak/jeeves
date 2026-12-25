@@ -9,14 +9,17 @@ use lofty::file::AudioFile;
 use lofty::flac::FlacFile;
 use lofty::ogg::OggPictureStorage;
 use lofty::ogg::tag::VorbisComments;
+use lofty::picture::{Picture, PictureInformation};
 
 use super::tags::{Tags, is_replaygain};
-use super::{digest, unreadable};
-use crate::core::{ContentHash, Error, Result};
+use super::{cover, digest, unreadable};
+use crate::core::{ContentHash, Error, Result, Value};
 
-/// Reads the tags, and the audio MD5 and length from the header.
-pub fn read(path: &Path) -> Result<(Tags, ContentHash, Duration)> {
-    let flac = open(path, false)?;
+/// Reads the tags and pictures, and the audio MD5 and length from the header.
+pub fn read(
+    path: &Path,
+) -> Result<(Tags, Vec<Picture>, ContentHash, Duration)> {
+    let flac = open(path, true)?;
     let mut tags = Tags::new();
     if let Some(comments) = flac.vorbis_comments() {
         for (name, value) in comments.items() {
@@ -24,9 +27,22 @@ pub fn read(path: &Path) -> Result<(Tags, ContentHash, Duration)> {
             values.push(value.to_owned());
         }
     }
-    let md5 = flac.properties().signature().to_be_bytes();
     let length = flac.properties().duration();
-    Ok((tags, ContentHash::digest("flac-md5", &md5), length))
+    Ok((tags, stored(&flac), signature(&flac), length))
+}
+
+/// The audio MD5 from the header.
+pub fn hash(path: &Path) -> Result<ContentHash> {
+    Ok(signature(&open(path, false)?))
+}
+
+pub fn pictures(path: &Path) -> Result<Vec<Picture>> {
+    Ok(stored(&open(path, true)?))
+}
+
+fn signature(flac: &FlacFile) -> ContentHash {
+    let md5 = flac.properties().signature().to_be_bytes();
+    ContentHash::digest("flac-md5", &md5)
 }
 
 /// Decodes the audio and checks it against the MD5 in the header.
@@ -47,11 +63,16 @@ pub fn verify(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replaces every tag but ReplayGain's, leaving pictures and audio alone.
-pub fn write(path: &Path, tags: Tags) -> Result<()> {
+/// Replaces every tag but ReplayGain's, and every picture but the ones to
+/// keep.
+pub fn write(
+    path: &Path,
+    tags: Tags,
+    cover: Option<&Value>,
+    keep: &[(String, Value)],
+) -> Result<()> {
     let audio = frames(path)?;
     let mut flac = open(path, true)?;
-    let pictures = pictures(&flac);
 
     let mut comments = match flac.remove_vorbis_comments() {
         Some(comments) => comments,
@@ -68,6 +89,18 @@ pub fn write(path: &Path, tags: Tags) -> Result<()> {
             comments.push(name.clone(), value);
         }
     }
+    let mut pictures = flac.remove_pictures();
+    pictures.append(&mut comments.remove_pictures());
+    let new = |picture: Picture| {
+        // Players don't rely on the size, so not knowing it is fine.
+        let info = PictureInformation::from_picture(&picture);
+        (picture, info.unwrap_or_default())
+    };
+    let pictures = cover::arrange(pictures, |(p, _)| p, new, cover, keep)?;
+    for (picture, info) in &pictures {
+        flac.insert_picture(picture.clone(), Some(*info))
+            .map_err(|e| Error::invalid(path, e))?;
+    }
     flac.set_vorbis_comments(comments);
     flac.save_to_path(path, WriteOptions::default())
         .map_err(|e| Error::invalid(path, e))?;
@@ -75,7 +108,10 @@ pub fn write(path: &Path, tags: Tags) -> Result<()> {
     if frames(path)? != audio {
         return Err(Error::invalid(path, "writing tags changed the audio"));
     }
-    if self::pictures(&open(path, true)?) != pictures {
+    if !self::pictures(path)?
+        .iter()
+        .eq(pictures.iter().map(|(p, _)| p))
+    {
         return Err(Error::invalid(path, "writing tags changed a picture"));
     }
     Ok(())
@@ -92,14 +128,11 @@ fn open(path: &Path, pictures: bool) -> Result<FlacFile> {
     FlacFile::read_from(&mut file, options).map_err(|e| Error::invalid(path, e))
 }
 
-/// The content of every picture, wherever it is stored.
-fn pictures(flac: &FlacFile) -> Vec<Vec<u8>> {
+/// Every picture, whether in a block of its own or in the comments.
+fn stored(flac: &FlacFile) -> Vec<Picture> {
     let comments = flac.vorbis_comments().map(|c| c.pictures());
     let stored = flac.pictures().iter().chain(comments.unwrap_or_default());
-    let mut all: Vec<_> =
-        stored.map(|(picture, _)| picture.data().to_vec()).collect();
-    all.sort();
-    all
+    stored.map(|(picture, _)| picture.clone()).collect()
 }
 
 /// The MD5 of the encoded audio, which is everything after the metadata.

@@ -7,15 +7,17 @@ use lofty::TextEncoding;
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::AudioFile;
 use lofty::id3::v2::{
-    CommentFrame, ExtendedTextFrame, Frame, FrameId, Id3v2Tag,
-    TextInformationFrame, UniqueFileIdentifierFrame, UnsynchronizedTextFrame,
+    AttachedPictureFrame, CommentFrame, ExtendedTextFrame, Frame, FrameId,
+    Id3v2Tag, TextInformationFrame, UniqueFileIdentifierFrame,
+    UnsynchronizedTextFrame,
 };
 use lofty::mpeg::MpegFile;
+use lofty::picture::Picture;
 use lofty::tag::ItemValue;
 use lofty::tag::TagExt;
 
 use super::tags::{Tags, is_replaygain};
-use super::{digest, syncsafe, unreadable};
+use super::{cover, digest, syncsafe, unreadable};
 use crate::core::{ContentHash, Error, Result, Value};
 
 /// The text frames that hold tags. Names and frames are matched as TagLib
@@ -52,9 +54,9 @@ const RECORDING: &str = "MUSICBRAINZ_TRACKID";
 /// What a file holds outside the tags that are fields, by name.
 type Extra = Vec<(String, Value)>;
 
-/// Reads the ID3v2 tags, what else the file holds that `write` removes, and
-/// the length.
-pub fn read(path: &Path) -> Result<(Tags, Extra, Duration)> {
+/// Reads the ID3v2 tags, what else the file holds that `write` removes, the
+/// pictures, and the length.
+pub fn read(path: &Path) -> Result<(Tags, Extra, Vec<Picture>, Duration)> {
     let mp3 = open(path)?;
     let mut tags = Tags::new();
     let mut extra = Extra::new();
@@ -62,7 +64,7 @@ pub fn read(path: &Path) -> Result<(Tags, Extra, Duration)> {
 
     if let Some(id3) = mp3.id3v2() {
         for frame in id3 {
-            if is_kept(frame) {
+            if is_kept(frame) || matches!(frame, Frame::Picture(_)) {
                 continue;
             }
             let Some((name, values)) = tag(id3, frame) else {
@@ -104,11 +106,32 @@ pub fn read(path: &Path) -> Result<(Tags, Extra, Duration)> {
             }
         }
     }
-    Ok((tags, extra, mp3.properties().duration()))
+    let pictures = attached(&mp3);
+    Ok((tags, extra, pictures, mp3.properties().duration()))
 }
 
-/// Replaces every tag but ReplayGain's, leaving pictures and audio alone.
-pub fn write(path: &Path, tags: Tags) -> Result<()> {
+pub fn pictures(path: &Path) -> Result<Vec<Picture>> {
+    Ok(attached(&open(path)?))
+}
+
+fn attached(mp3: &MpegFile) -> Vec<Picture> {
+    let frames = mp3.id3v2().into_iter().flatten();
+    frames
+        .filter_map(|frame| match frame {
+            Frame::Picture(frame) => Some(frame.picture.clone().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Replaces every tag but ReplayGain's, and every picture but the ones to
+/// keep.
+pub fn write(
+    path: &Path,
+    tags: Tags,
+    cover: Option<&Value>,
+    keep: &[(String, Value)],
+) -> Result<()> {
     let audio = hash(path)?;
     let mp3 = open(path)?;
     let mut id3 = Id3v2Tag::new();
@@ -119,6 +142,12 @@ pub fn write(path: &Path, tags: Tags) -> Result<()> {
     }
     for (name, values) in tags {
         id3.insert(frame(name, values));
+    }
+    let pictures = cover::arrange(attached(&mp3), |p| p, |p| p, cover, keep)?;
+    for picture in &pictures {
+        let utf8 = TextEncoding::UTF8;
+        let frame = AttachedPictureFrame::new(utf8, picture.clone());
+        id3.insert(Frame::Picture(frame));
     }
     // The new file is the tag and the audio, with nothing else.
     let mut content = Vec::new();
@@ -136,6 +165,9 @@ pub fn write(path: &Path, tags: Tags) -> Result<()> {
     let mp3 = open(path)?;
     let after = mp3.id3v2().into_iter().flatten().filter(|f| is_kept(f));
     if !after.eq(&kept) {
+        return Err(Error::invalid(path, "writing tags changed ReplayGain"));
+    }
+    if attached(&mp3) != pictures {
         return Err(Error::invalid(path, "writing tags changed a picture"));
     }
     Ok(())
@@ -177,10 +209,10 @@ fn id3v1_year(file: &mut (impl Read + Seek)) -> io::Result<Option<[u8; 4]>> {
     at(file, start + ID3V1_YEAR as u64, size)
 }
 
-/// Whether writing leaves a frame alone: pictures and ReplayGain.
+/// Whether writing leaves a frame alone, as it does ReplayGain.
 fn is_kept(frame: &Frame) -> bool {
     match frame {
-        Frame::Picture(_) | Frame::RelativeVolumeAdjustment(_) => true,
+        Frame::RelativeVolumeAdjustment(_) => true,
         Frame::UserText(text) => is_replaygain(&text.description),
         _ => false,
     }

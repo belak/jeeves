@@ -123,6 +123,12 @@ fn entry(change: &Change) -> Entry<'_> {
             before: value_lines(value),
             after: vec![],
         },
+        Change::Create { name, data } => Entry {
+            files: vec![],
+            name,
+            before: vec![],
+            after: vec![data.label.clone()],
+        },
         Change::Rename { file, from, to } => Entry {
             files: file.iter().collect(),
             name: if file.is_some() { "filename" } else { "folder" },
@@ -143,6 +149,7 @@ fn value_lines(value: &Value) -> Vec<String> {
         Value::Int(n) => vec![n.to_string()],
         Value::Bool(b) => vec![b.to_string()],
         Value::List(l) => l.clone(),
+        Value::Data(data) => vec![data.label.clone()],
     }
 }
 

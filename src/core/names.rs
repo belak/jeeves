@@ -9,7 +9,7 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use super::config::NameOverrides;
-use super::{Fields, File, Item, Role, Schema, Scope, Value};
+use super::{FieldDef, Fields, File, Item, Role, Schema, Scope, Type, Value};
 
 /// The longest name, in bytes, and the longest path below the library root,
 /// in characters. Both count the extension.
@@ -135,7 +135,9 @@ fn add(
         template.undeclared_variables(false).into_iter().collect();
     used.sort();
     for name in used {
-        let def = schema.field(&name).filter(|d| d.role != Role::Source);
+        let usable =
+            |d: &&FieldDef| d.role != Role::Source && d.ty != Type::Data;
+        let def = schema.field(&name).filter(usable);
         match def {
             None => {
                 return Err(format!("{id} template: unknown field: {name}"));
@@ -158,6 +160,7 @@ fn template_value(value: &Value) -> minijinja::Value {
         Value::Int(n) => (*n).into(),
         Value::Bool(b) => (*b).into(),
         Value::List(l) => l.clone().into(),
+        Value::Data(data) => data.label.as_str().into(),
     }
 }
 

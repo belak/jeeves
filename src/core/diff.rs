@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{FileKey, Item, Schema, Scope, Value};
+use super::{Data, FileKey, Item, Schema, Scope, Value};
 
 /// One difference between an item's current and desired state. `file` is
 /// `None` when the change is to the whole item.
@@ -18,6 +18,8 @@ pub enum Change {
         name: String,
         value: Value,
     },
+    /// Adds a file to the item's folder.
+    Create { name: String, data: Data },
     /// Renames a file within its folder, or moves the item's folder within
     /// the library.
     Rename {
@@ -80,7 +82,8 @@ pub fn diff(schema: &Schema, current: &Item, desired: &Item) -> Vec<Change> {
     }
     let files = current.files.iter().zip(&desired.files);
     for (changes, (before, after)) in per_file.iter_mut().zip(files) {
-        for (name, value) in &before.extra {
+        let lost = before.extra.iter().filter(|e| !after.extra.contains(e));
+        for (name, value) in lost {
             changes.push(Change::Drop {
                 file: before.key.clone(),
                 name: name.clone(),

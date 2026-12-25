@@ -14,7 +14,8 @@ use super::files::{Stat, exists, same};
 use super::names::fold;
 use super::pending::Pending;
 use super::{
-    ContentHash, Error, Fields, File, FileHash, Item, Library, Result, folders,
+    Additions, ContentHash, Error, Fields, File, FileHash, Folder, Item,
+    Library, NewFile, Result, Settings, Value, folders,
 };
 
 /// The changes that would make an item match its lockfile and overrides.
@@ -24,10 +25,12 @@ pub struct Plan {
     pub changes: Vec<Change>,
     /// Media in the folder that isn't in the lockfile.
     pub unmanaged: Vec<String>,
+    pub warnings: Vec<String>,
     /// What the item's lockfile and overrides are, and what they become.
     pub(super) before: Texts,
     pub(super) after: Texts,
     pub(super) desired: Item,
+    pub(super) new: Vec<NewFile>,
     /// The files on disk, in the order of the item's.
     pub(super) files: Vec<Found>,
 }
@@ -45,7 +48,33 @@ pub(super) struct Found {
 pub fn plan(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
     let before = load(library, item)?;
     let after = before.clone();
-    plan_with(library, cache, item, before, after)
+    let mut plan = plan_with(library, cache, item, before, after)?;
+    plan.forget_content();
+    Ok(plan)
+}
+
+impl Plan {
+    /// Lets go of what would be written, since `apply` works it out again. A
+    /// run on a whole library holds all of its plans at once.
+    pub(super) fn forget_content(&mut self) {
+        let forget = |value: &mut Value| {
+            if let Value::Data(data) = value {
+                data.bytes = None;
+            }
+        };
+        for change in &mut self.changes {
+            match change {
+                Change::Set { after, .. } => after.iter_mut().for_each(forget),
+                Change::Create { data, .. } => data.bytes = None,
+                Change::Drop { .. } | Change::Rename { .. } => {}
+            }
+        }
+        self.desired.fields.values_mut().for_each(forget);
+        for file in &mut self.desired.files {
+            file.fields.values_mut().for_each(forget);
+        }
+        self.new.clear();
+    }
 }
 
 /// Reads an item's lockfile and overrides, unless its files are half renamed.
@@ -77,10 +106,23 @@ pub(super) fn plan_with(
     desired.path = folders::settle(&library.root, item, &desired.path)?;
     check_free(library, item, &desired, &unmanaged)
         .map_err(|e| Error::invalid(item, e))?;
+    let paths: Vec<_> = files.iter().map(|f| f.path.as_path()).collect();
+    let folder = Folder {
+        dir: &root.join(item),
+        item: &current,
+        paths: &paths,
+        others: &unmanaged,
+        cache,
+    };
+    let (changes, additions) =
+        compare(library, &overrides, &folder, &mut desired)
+            .map_err(|e| Error::invalid(item, e))?;
 
     Ok(Plan {
         item: item.to_owned(),
-        changes: diff(schema, &current, &desired),
+        changes,
+        warnings: additions.warnings,
+        new: additions.files,
         unmanaged: unmanaged
             .into_iter()
             .filter(|name| library.kind.is_media(name))
@@ -185,15 +227,48 @@ fn read(
     Ok((item, on_disk, unmanaged))
 }
 
+/// Fills in what depends on the files, and compares them with the result.
+pub(super) fn compare(
+    library: &Library,
+    overrides: &Overrides,
+    folder: &Folder,
+    desired: &mut Item,
+) -> Result<(Vec<Change>, Additions)> {
+    let settings = settings(library, overrides);
+    let additions = library.kind.complete(folder, &settings, desired)?;
+    let mut changes = diff(library.kind.schema(), folder.item, desired);
+    for file in &additions.files {
+        let name = fold(&file.name);
+        let mut names = desired.files.iter().map(|f| &f.name);
+        if names.any(|n| fold(n) == name)
+            || folder.others.iter().any(|n| fold(n) == name)
+        {
+            let name = &file.name;
+            return Err(Error::Other(format!("the name {name} is taken")));
+        }
+        changes.push(Change::Create {
+            name: file.name.clone(),
+            data: file.data.clone(),
+        });
+    }
+    Ok((changes, additions))
+}
+
+/// The settings in effect for an item.
+fn settings(library: &Library, overrides: &Overrides) -> Settings {
+    let layers = [&library.normalize, &overrides.normalize];
+    library.kind.schema().settings(&layers)
+}
+
 /// Applies the tidy-up rules in effect for an item.
 pub(super) fn normalize(
     library: &Library,
     source: Item,
     overrides: &Overrides,
 ) -> Result<Item> {
-    let layers = [&library.normalize, &overrides.normalize];
-    let settings = library.kind.schema().settings(&layers);
-    library.kind.normalize(source, &settings)
+    library
+        .kind
+        .normalize(source, &settings(library, overrides))
 }
 
 /// An item's final field values, from the metadata source's.

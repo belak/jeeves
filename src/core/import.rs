@@ -12,13 +12,13 @@ use toml_edit::{Date, Datetime};
 use super::apply::{Guard, apply_held};
 use super::cache::Cache;
 use super::config::{DIR, Lock, NO_METADATA, Overrides, Texts, toml_value};
-use super::diff::{Change, diff};
+use super::diff::Change;
 use super::files::{Stat, crash_point, exists};
-use super::plan::{check_free, desired, plan};
+use super::plan::{check_free, compare, desired, plan};
 use super::update::{Length, compare_lengths};
 use super::{
-    ContentHash, Entry, Error, Fields, File, FileKey, InputFile, Item, Library,
-    Result, Role, Scope, Source, Value, folders,
+    ContentHash, Entry, Error, Fields, File, FileKey, Folder, InputFile, Item,
+    Library, Result, Role, Scope, Source, Value, folders,
 };
 
 /// A folder of files to import, as read.
@@ -137,6 +137,7 @@ pub struct Import<'a> {
     pub lengths: Vec<Length>,
     /// Parts of the entry that no file is.
     pub absent: Vec<FileKey>,
+    pub warnings: Vec<String>,
     /// Has the files' new names, but not their hashes.
     lock: Lock,
     overrides: Option<String>,
@@ -149,6 +150,7 @@ impl<'a> Import<'a> {
     pub fn matched(
         library: &Library,
         source: &dyn Source,
+        cache: &Cache,
         input: &'a Input,
         entry: &Entry,
     ) -> Result<Self> {
@@ -184,6 +186,7 @@ impl<'a> Import<'a> {
         }));
         let import = Self::new(
             library,
+            cache,
             input,
             files,
             Lock {
@@ -211,6 +214,7 @@ impl<'a> Import<'a> {
     pub fn unmatched(
         library: &Library,
         source: &dyn Source,
+        cache: &Cache,
         input: &'a Input,
     ) -> Result<Self> {
         let mut described = source
@@ -264,12 +268,13 @@ impl<'a> Import<'a> {
             hashes: BTreeMap::new(),
             ids: BTreeMap::new(),
         };
-        Self::new(library, input, files, lock, Some(overrides))
+        Self::new(library, cache, input, files, lock, Some(overrides))
     }
 
     /// `files` holds the input file, key, and source fields of each file.
     fn new(
         library: &Library,
+        cache: &Cache,
         input: &'a Input,
         files: Vec<(usize, FileKey, Fields)>,
         mut lock: Lock,
@@ -322,15 +327,32 @@ impl<'a> Import<'a> {
                 })
                 .collect(),
         };
+        // The copy has the same files, so planning for it gives the same.
+        let paths: Vec<_> = files
+            .iter()
+            .map(|(i, _, _)| input.dir.join(&input.files[*i].name))
+            .collect();
+        let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+        let folder = Folder {
+            dir: &input.dir,
+            item: &current,
+            paths: &paths,
+            others: &beside,
+            cache,
+        };
+        let (changes, additions) =
+            compare(library, &parsed, &folder, &mut desired)
+                .map_err(|e| Error::invalid(&input.dir, e))?;
         for (file, desired) in lock.item.files.iter_mut().zip(&desired.files) {
             file.name.clone_from(&desired.name);
         }
         Ok(Import {
             input,
-            changes: diff(schema, &current, &desired),
+            changes,
             target: desired.path,
             lengths: Vec::new(),
             absent: Vec::new(),
+            warnings: additions.warnings,
             lock,
             overrides,
             order: files.into_iter().map(|(i, _, _)| i).collect(),

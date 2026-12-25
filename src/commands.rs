@@ -209,17 +209,21 @@ impl Import {
             println!("nothing was imported");
             return Ok(true);
         };
+        let cache = Cache::open();
         let import = match choice {
             Choice::Entry(id) => {
                 let entry = source.fetch(&id)?;
                 println!("{}\n{}\n", entry.id, printable(&entry.description));
-                core::Import::matched(&library, source, &input, &entry)?
+                core::Import::matched(&library, source, &cache, &input, &entry)?
             }
             Choice::KeepTags => {
-                core::Import::unmatched(&library, source, &input)?
+                core::Import::unmatched(&library, source, &cache, &input)?
             }
         };
 
+        for warning in &import.warnings {
+            eprintln!("warning: {}", printable(warning));
+        }
         warn_lengths(&import.lengths);
         if !import.absent.is_empty() {
             let absent: Vec<_> =
@@ -232,7 +236,7 @@ impl Import {
         if !self.approval.given("Import this?")? {
             return Ok(true);
         }
-        let item = import.run(&library, source, &Cache::open())?;
+        let item = import.run(&library, source, &cache)?;
         println!("imported {}", show(&item));
         Ok(true)
     }
@@ -637,6 +641,10 @@ fn warn(plan: &Plan) {
     for name in &plan.unmanaged {
         let path = plan.item.join(name);
         eprintln!("warning: not in the lockfile: {}", show(&path));
+    }
+    for warning in &plan.warnings {
+        let item = show(&plan.item);
+        eprintln!("warning: {item}: {}", printable(warning));
     }
 }
 

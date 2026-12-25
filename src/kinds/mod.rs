@@ -1,5 +1,6 @@
 mod books;
 mod music;
+mod picture;
 
 use crate::core::{Fields, Kind, Value};
 

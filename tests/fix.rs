@@ -229,11 +229,8 @@ fn mp3() {
         ("REPLAYGAIN_TRACK_GAIN", "-1.00 dB"),
     ]);
     library.mp3("in/bonus.MP3", 3, &before);
-    common::taglib(
-        "cover",
-        &library.root.join("in/bonus.MP3"),
-        vec!["not really a PNG".into()],
-    );
+    let cover = common::jpeg(300, 300, 1);
+    library.embed("in/bonus.MP3", &[("Front Cover", &cover)]);
     library.write("in/.jeeves/lock.toml", BONUS);
     library.correct_hash("in");
 
@@ -264,9 +261,8 @@ fn mp3() {
             "TRACKTOTAL=1",
         ]
     );
-    let path = library.root.join(ALBUM).join("01. Bönus.mp3");
-    let covers = common::taglib("covers", &path, vec![]);
-    assert_eq!(covers, "Front Cover not really a PNG\n");
+    let covers = library.covers(&format!("{ALBUM}/01. Bönus.mp3"));
+    assert_eq!(covers, common::front(&cover));
 }
 
 /// Lame writes ID3v2.3, which keeps the year apart from the rest of the date
@@ -317,29 +313,6 @@ fn mp3_hashes_are_cached() {
     // One that can't be read is the same as none.
     fs::write(&cached.0, "nonsense").unwrap();
     library.fix(".");
-}
-
-#[test]
-fn covers_are_kept() {
-    let library = messy();
-    let png = library.root.join("cover.png");
-    let mut image =
-        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
-    image.extend(b"\x08\x02\0\0\0\x90wS\xde\0\0\0\0IEND\xaeB`\x82");
-    fs::write(&png, &image).unwrap();
-    let import = format!("--import-picture-from={}", png.display());
-    let status = Command::new("metaflac")
-        .arg(import)
-        .arg(library.root.join("incoming/kob/a.flac"))
-        .status();
-    assert!(status.unwrap().success());
-    library.fix(".");
-    let out = Command::new("metaflac")
-        .arg("--export-picture-to=-")
-        .arg(library.root.join(FIRST))
-        .output()
-        .unwrap();
-    assert_eq!(out.stdout, image);
 }
 
 #[test]

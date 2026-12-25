@@ -12,7 +12,7 @@ use super::files::{exists, write_small};
 use super::names::Names;
 use super::{
     ContentHash, Error, Fields, File, FileKey, Item, Kind, Result, Role,
-    Schema, Scope, Value,
+    Schema, Scope, Type, Value,
 };
 
 pub const DIR: &str = ".jeeves";
@@ -441,6 +441,7 @@ pub fn toml_value(v: &Value) -> toml_edit::Value {
         Value::Int(n) => (*n).into(),
         Value::Bool(b) => (*b).into(),
         Value::List(l) => l.iter().collect::<Array>().into(),
+        Value::Data(data) => data.label.as_str().into(),
     }
 }
 
@@ -581,7 +582,7 @@ impl<'a> Section<'a> {
             let def = schema
                 .field(name)
                 .ok_or_else(|| self.error(format!("unknown field: {name}")))?;
-            if !roles.contains(&def.role) {
+            if !roles.contains(&def.role) || def.ty == Type::Data {
                 return Err(self.error(format!("{name} can't be set here")));
             }
             let value = def.parse(value).map_err(|e| self.error(e))?;

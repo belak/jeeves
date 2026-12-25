@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{ContentHash, Error, Fields, FileKey, Item, Result, Value};
+use super::{
+    Cache, ContentHash, Data, Error, Fields, FileKey, Item, Result, Value,
+};
 
 /// What core needs to know about one kind of media.
 pub trait Kind {
@@ -24,10 +26,15 @@ pub trait Kind {
     /// Whether `write` works yet.
     fn can_write(&self) -> bool;
 
-    /// Makes a file hold exactly these fields. `path` is a copy, which is
-    /// thrown away on an error. Must fail if anything else would be lost
-    /// without `read` having returned it in `extra`.
-    fn write(&self, path: &Path, fields: &Fields) -> Result<()>;
+    /// Makes a file hold exactly these fields, and of what `read` returned in
+    /// `extra` only what is in `keep`. `path` is a copy, which is thrown away
+    /// on an error. Must fail if anything else would be lost.
+    fn write(
+        &self,
+        path: &Path,
+        fields: &Fields,
+        keep: &[(String, Value)],
+    ) -> Result<()>;
 
     /// Applies the tidy-up rules to the metadata source's values.
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
@@ -36,8 +43,44 @@ pub trait Kind {
     /// that they count.
     fn derive(&self, item: Item) -> Item;
 
+    /// Fills in what depends on the files themselves, such as a cover. Runs
+    /// last, on the item as it will be. Must not use the network.
+    fn complete(
+        &self,
+        _folder: &Folder,
+        _settings: &Settings,
+        _item: &mut Item,
+    ) -> Result<Additions> {
+        Ok(Additions::default())
+    }
+
     /// Where metadata comes from, if this kind can be imported yet.
     fn source(&self) -> Option<&'static dyn Source>;
+}
+
+/// An item's folder as it is now.
+pub struct Folder<'a> {
+    pub dir: &'a Path,
+    /// The item as read. Its files are in the same order as the desired ones.
+    pub item: &'a Item,
+    /// Where each of the item's files is.
+    pub paths: &'a [&'a Path],
+    /// The names of everything else in the folder.
+    pub others: &'a [String],
+    pub cache: &'a Cache,
+}
+
+/// What an item needs besides changes to its files.
+#[derive(Default)]
+pub struct Additions {
+    /// Files to add to the folder. They never replace one that is there.
+    pub files: Vec<NewFile>,
+    pub warnings: Vec<String>,
+}
+
+pub struct NewFile {
+    pub name: String,
+    pub data: Data,
 }
 
 /// Finds an item's metadata, and matches files to it.
@@ -163,6 +206,8 @@ pub enum Type {
     Int,
     Bool,
     List,
+    /// Only in files, so it can't be set or used in a name.
+    Data,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +269,7 @@ impl FieldDef {
                 }),
                 "a list of strings",
             ),
+            Type::Data => (None, "left out"),
         };
         parsed.ok_or_else(|| format!("{} must be {wanted}", self.name))
     }

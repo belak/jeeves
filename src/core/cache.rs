@@ -1,4 +1,4 @@
-//! Remembers hashes that are slow to calculate. Losing it only costs time.
+//! Remembers what is slow to work out. Losing it only costs time.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,7 +25,7 @@ impl Cache {
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from(var("HOME")?).join(".cache")));
         Cache {
-            dir: base.map(|dir| dir.join("jeeves/hashes")),
+            dir: base.map(|dir| dir.join("jeeves")),
         }
     }
 
@@ -41,8 +41,7 @@ impl Cache {
         (cached == numbers(stat)).then_some(hash)
     }
 
-    /// Records hashes for an item's files, replacing what it had. Failing to
-    /// is no reason to stop.
+    /// Records hashes for an item's files, replacing what it had.
     pub fn put(&self, item: &Path, files: &[(String, Stat, ContentHash)]) {
         let Some(path) = self.path(item) else {
             return;
@@ -54,12 +53,24 @@ impl Cache {
             entry["hash"] = value(hash.to_string());
             doc[name] = toml_edit::Item::Table(entry);
         }
-        let staged = path.with_extension(std::process::id().to_string());
-        let _ = path
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&staged, doc.to_string()))
-            .and_then(|()| fs::rename(&staged, &path));
+        save(&path, &doc.to_string());
+    }
+
+    /// What was noted under a key, which has to name everything that the note
+    /// depends on.
+    pub fn recall(&self, key: &str) -> Option<String> {
+        fs::read_to_string(self.note_path(key)?).ok()
+    }
+
+    pub fn note(&self, key: &str, text: &str) {
+        if let Some(path) = self.note_path(key) {
+            save(&path, text);
+        }
+    }
+
+    fn note_path(&self, key: &str) -> Option<PathBuf> {
+        let id = ContentHash::digest("md5", &Md5::digest(key));
+        Some(self.dir.as_ref()?.join("notes").join(id.hex()))
     }
 
     fn load(&self, item: &Path) -> Option<Entries> {
@@ -79,8 +90,19 @@ impl Cache {
     fn path(&self, item: &Path) -> Option<PathBuf> {
         let id = Md5::digest(item.as_os_str().as_encoded_bytes());
         let id = ContentHash::digest("md5", &id);
-        Some(self.dir.as_ref()?.join(format!("{}.toml", id.hex())))
+        let name = format!("{}.toml", id.hex());
+        Some(self.dir.as_ref()?.join("hashes").join(name))
     }
+}
+
+/// Replaces a file in one step. Failing to is no reason to stop.
+fn save(path: &Path, text: &str) {
+    let staged = path.with_extension(std::process::id().to_string());
+    let _ = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&staged, text))
+        .and_then(|()| fs::rename(&staged, path));
 }
 
 fn numbers(stat: &Stat) -> Vec<i64> {

@@ -24,10 +24,11 @@ pub use config::{Library, init};
 pub use edit::Edit;
 pub use error::{Error, Result};
 pub use import::{Import, Input};
-pub use item::{ContentHash, Fields, File, FileKey, Item, Value};
+pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
-    Candidate, Entry, FieldDef, FileData, FileHash, InputFile, Kind, Part,
-    Role, Schema, Scope, Setting, Settings, Source, Type, is_date,
+    Additions, Candidate, Entry, FieldDef, FileData, FileHash, Folder,
+    InputFile, Kind, NewFile, Part, Role, Schema, Scope, Setting, Settings,
+    Source, Type, is_date,
 };
 pub use plan::{Plan, plan};
 pub use remove::Removal;

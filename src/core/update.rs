@@ -102,7 +102,8 @@ pub fn update(
         lock: new.to_text(schema),
         overrides: text,
     };
-    let plan = plan_with(library, cache, item, before, after)?;
+    let mut plan = plan_with(library, cache, item, before, after)?;
+    plan.forget_content();
     let lengths = match new.metadata == old.metadata {
         true => Vec::new(),
         false => {

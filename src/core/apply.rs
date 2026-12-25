@@ -1,6 +1,7 @@
 //! Carries out a plan.
 
 use std::fs::{self, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::cache::Cache;
@@ -9,7 +10,9 @@ use super::diff::Change;
 use super::files::{self, Stat, crash_point, publish};
 use super::pending::{Pending, Rename};
 use super::plan::{Found, Plan, load, plan_with};
-use super::{Error, Fields, File, FileHash, Item, Library, Result};
+use super::{
+    Data, Error, Fields, File, FileHash, Item, Library, NewFile, Result,
+};
 
 /// Makes the changes in an approved plan, if they are still the ones needed.
 /// Returns the item's path afterwards.
@@ -43,13 +46,17 @@ pub(super) fn apply_held(
 
     let staging = files::create_staging(&dir)?;
     now.after.save(&dir, &now.before)?;
+    // These can hold what writing the files removes from them.
+    for new in &now.new {
+        create(&dir, new, &staging)?;
+    }
     for (file, found) in now.desired.files.iter().zip(&now.files) {
         let written = now.changes.iter().any(|change| match change {
             Change::Set { file: key, .. } => {
                 key.as_ref().is_none_or(|key| *key == file.key)
             }
             Change::Drop { file: key, .. } => *key == file.key,
-            Change::Rename { .. } => false,
+            Change::Create { .. } | Change::Rename { .. } => false,
         });
         if written {
             write(library, &now.desired, file, found, &staging)?;
@@ -116,6 +123,26 @@ pub fn recover(library: &Library, item: &Path) -> Result<(PathBuf, bool)> {
     Ok((item, pending))
 }
 
+/// Adds a file to an item's folder, unless something has its name by now.
+fn create(dir: &Path, new: &NewFile, staging: &Path) -> Result<()> {
+    let staged = staging.join(&new.name);
+    let bytes = new.data.bytes.as_deref().unwrap_or_default();
+    let write = || {
+        let mut file = fs::File::create(&staged)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::read(&staged)
+    };
+    let written = write().map_err(|e| Error::io(&staged, e))?;
+    if Data::hash(&written) != new.data.hash {
+        return Err(Error::invalid(&staged, "didn't read back as written"));
+    }
+    crash_point();
+    files::rename_new(&staged, &dir.join(&new.name))?;
+    files::sync_dir(dir);
+    Ok(())
+}
+
 /// Writes one file's fields to a copy, checks it, and swaps it in.
 fn write(
     library: &Library,
@@ -141,7 +168,7 @@ fn write(
             Some((def.name.to_owned(), value.clone()))
         })
         .collect();
-    kind.write(&staged, &fields)?;
+    kind.write(&staged, &fields, &file.extra)?;
     crash_point();
 
     let mut data = kind.read(&staged)?;
@@ -150,10 +177,16 @@ fn write(
         FileHash::Quick(hash) => hash,
         _ => kind.hash(&staged)?,
     };
+    // Whatever is on only one side.
+    let (kept, left) = (&file.extra, &data.extra);
+    let odd = kept
+        .iter()
+        .filter(|e| !left.contains(e))
+        .chain(left.iter().filter(|e| !kept.contains(e)));
     let field = kind.schema().fields.iter().map(|def| def.name);
     let differs = field
         .filter(|name| data.fields.get(*name) != fields.get(*name))
-        .chain(data.extra.iter().map(|(name, _)| name.as_str()))
+        .chain(odd.map(|(name, _)| name.as_str()))
         .chain((hash != found.hash).then_some("the audio"))
         .next();
     if let Some(name) = differs {

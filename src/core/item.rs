@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use md5::{Digest, Md5};
 
 /// One field's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,6 +12,7 @@ pub enum Value {
     Int(i64),
     Bool(bool),
     List(Vec<String>),
+    Data(Data),
 }
 
 impl Value {
@@ -20,11 +24,51 @@ impl Value {
             Value::Int(_) => false,
             Value::Bool(b) => !b,
             Value::List(l) => l.is_empty(),
+            Value::Data(_) => false,
         }
     }
 
     pub fn cleared() -> Self {
         Value::List(Vec::new())
+    }
+}
+
+/// Content that is too long to show, such as an image. Two are the same if
+/// their hashes are.
+#[derive(Clone)]
+pub struct Data {
+    pub hash: ContentHash,
+    /// Describes it for the review.
+    pub label: String,
+    /// The content, when it is needed to write it.
+    pub bytes: Option<Arc<[u8]>>,
+}
+
+impl Data {
+    pub fn new(bytes: Vec<u8>, label: String) -> Self {
+        Data {
+            hash: Self::hash(&bytes),
+            label,
+            bytes: Some(bytes.into()),
+        }
+    }
+
+    pub fn hash(bytes: &[u8]) -> ContentHash {
+        ContentHash::digest("md5", &Md5::digest(bytes))
+    }
+}
+
+impl PartialEq for Data {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
+
+impl Eq for Data {}
+
+impl fmt::Debug for Data {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.hash, self.label)
     }
 }
 
@@ -87,7 +131,8 @@ pub struct File {
     /// Values for this file alone. They win over the item's, and an empty
     /// one hides the item's.
     pub fields: Fields,
-    /// What the file holds outside the schema that writing would remove.
+    /// What the file holds outside the schema. Writing removes it, except for
+    /// what the desired state has here too.
     pub extra: Vec<(String, Value)>,
 }
 

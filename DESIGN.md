@@ -74,8 +74,8 @@ Deriving fills in fields that are calculated from others, such as `year` from
 changing a date also changes the year.
 
 Everything needed to work out the changes is gathered while reading, so
-nothing is "known after apply". ReplayGain is measured at this point, cached
-by audio hash, and added to the desired values.
+nothing is "known after apply". At this point covers are chosen, and ReplayGain
+is measured, cached by audio hash, and added to the desired values.
 
 Approval is checked again before writing: Jeeves recomputes the changes and
 stops if they differ from what was approved.
@@ -112,6 +112,7 @@ kind = "music"
 
 [normalize]
 featured_artists = "artist"   # or "title", "none"
+art = "album"   # or "track", to keep each file's own cover
 
 [names]
 # One template per folder level, then the file name.
@@ -344,6 +345,7 @@ be opened again, and otherwise the error says where the text is.
   yet: until milestone 4, music in other formats is refused.
 - Every copy is read back and compared, and FLACs are decoded to check them
   against their audio MD5.
+- Covers follow the same rules as in `fix`, applied to the input.
 - Uses the release ID in the input's tags if there is one. Otherwise it searches
   and asks which match is right. `--metadata ID` answers in advance, and also
   takes a URL. `--keep-tags` uses no metadata source.
@@ -473,9 +475,27 @@ replaces.
   like any other tag, and shown first.
 - **ReplayGain:** track and album values, following the same standard as
   `rsgain`.
-- **Cover:** `cover.jpg` or `cover.png` in the item folder is the original.
-  Every file embeds a copy up to 1024 pixels. Without one, use the largest of
-  the embedded covers and the Cover Art Archive's.
+- **Cover:** `cover.jpg` or `cover.png` in the item folder is the original, and is
+  never changed. Every file embeds one picture, a baseline JPEG of up to 1024
+  pixels. An original that already is one is embedded as it is. Files must hold
+  exactly those bytes. Other pictures, such as back covers, are removed.
+  - Without a cover file, the largest of these becomes it, unchanged: images in
+    the item folder named `cover`, `front`, `art`, `album`, or `folder` (`.jpg`,
+    `.jpeg`, or `.png`, in any letter case), the embedded front covers, and the
+    Cover Art Archive's. The named image stays where it is. `status` and `fix`
+    don't ask the Cover Art Archive.
+  - The largest has the longest shorter side, so that a wide scan doesn't beat a
+    square front. In a tie, the first in that order wins.
+  - One of these that can't be read is skipped with a warning. That includes
+    images that take over 1 GiB of memory to decode, such as one of 17000x17000
+    pixels with transparency.
+  - If no cover is left, the pictures in the files stay as they are.
+  - A `cover.jpg` or `cover.png` that can't be read is an error, and so is having
+    both.
+  - With `art = "track"`, for folders of unrelated tracks, each file keeps a copy
+    of its own front cover, and the cover file isn't used. A file with other
+    pictures but no front cover loses them, as in turnip. One whose front cover
+    can't be read keeps its pictures, with a warning.
 - **File names:** use turnip's replacement rules for characters that Windows and
   SMB don't allow, and its length limits. These are in core, since every kind
   needs them.
@@ -519,10 +539,15 @@ pub struct File {
 }
 ```
 
+A value can also be `Data`, for content such as an image. It holds a hash to
+compare, a label such as `600x600 JPEG, 81234 bytes` to show, and the content
+itself only when it is about to be written.
+
 Files are read one at a time, and each holds its own copy of the album's name, so
 what is read goes in the file's `fields`. Core compares the value that applies to
 each file, and shows a change once when it is the same for all of them. `extra`
-holds what a file has outside the schema that writing would remove.
+holds what a file has outside the schema. Writing removes it, except for what the
+desired item has in `extra` too.
 
 A field that has no value in the lockfile or overrides is removed from the files,
 for every kind, so that unwanted metadata doesn't linger. An item with
@@ -542,9 +567,12 @@ pub trait Kind {
     fn read(&self, path: &Path) -> Result<FileData>;
     fn hash(&self, path: &Path) -> Result<ContentHash>;
     fn can_write(&self) -> bool;
-    fn write(&self, path: &Path, fields: &Fields) -> Result<()>;
+    fn write(&self, path: &Path, fields: &Fields, keep: &[(String, Value)])
+        -> Result<()>;
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
     fn derive(&self, item: Item) -> Item;
+    fn complete(&self, folder: &Folder, settings: &Settings, item: &mut Item)
+        -> Result<Additions>;
     fn source(&self) -> Option<&'static dyn Source>;
 
     // Still a sketch, for milestone 4:
@@ -577,6 +605,11 @@ which files are managed and what their keys are. It returns the file's fields, a
 its hash only if that is quick to read. `write` is given a copy, and core reads it
 back before using it.
 
+`complete` fills in what depends on the files themselves, such as covers. It runs
+last, sees the folder as it is, and never uses the network. It returns files to
+add to the folder, such as a cover, and warnings. A kind that needs nothing from
+the files leaves it out.
+
 The schema lists a kind's fields and their types, which ones describe the whole
 item, which are required, which are calculated, and the settings `[normalize]`
 accepts. Core rejects fields that
@@ -589,13 +622,15 @@ pub enum Change {
     Set { file: Option<FileKey>, field: &'static str,
           before: Option<Value>, after: Option<Value> },
     Drop { file: FileKey, name: String, value: Value },
+    Create { name: String, data: Data },
     Rename { file: Option<FileKey>, from: PathBuf, to: PathBuf },
 }
 ```
 
 - A change without a file is to the whole item, and renaming the item moves its
   folder.
-- `Drop` is a tag outside the schema, which has no field to set.
+- `Drop` is a tag or picture outside the schema, which has no field to set.
+- `Create` adds a file to the item's folder. It never replaces one.
 - Changes hold data, never display text. One renderer draws them for every
   command.
 - Match quality, such as track lengths against the release, is evidence. It is
@@ -610,11 +645,12 @@ Copy to staging, write, verify, then rename over the original. A crash leaves
 the old file or the new one, never a mix. Refuse files that changed since they
 were read. Hold a per-item guard while writing.
 
-The order is: save a changed lockfile, then changed overrides, write the files,
-save their new hashes, then rename them. After a crash, `fix` carries on from the
-new lockfile. Writing music tags doesn't change the hashes, so there is nothing
-to save for music. `rm` deletes the files first and changes the lockfile last, so
-that it can be run again.
+The order is: save a changed lockfile, then changed overrides, add new files,
+write the files, save their new hashes, then rename them. New files come first
+because a cover file can hold what writing the others removes from them. After a
+crash, `fix` carries on from the new lockfile. Writing music tags doesn't change
+the hashes, so there is nothing to save for music. `rm` deletes the files first
+and changes the lockfile last, so that it can be run again.
 
 Renames are written to the item's `.jeeves/pending.toml` first and removed from
 it once the lockfile is updated. They must handle files swapping names, and
@@ -638,6 +674,7 @@ can be replaced.
 |---|---|
 | Tags | `lofty`, tested against TagLib |
 | FLAC decoding | `symphonia` |
+| Images | `image`, with only JPEG and PNG |
 | Loudness | `ebur128` |
 | HTTP | `ureq` |
 | JSON | `serde_json` |
@@ -720,8 +757,7 @@ Each milestone is usable or testable by itself. Stop after each one for review.
    doesn't drift towards music.
 2. **`init`, `status`, and `fix` for music**, including MP3, with safe writes
    and the review screen. Done when the settled, crash, and no-guessing
-   tests pass. Existing covers and ReplayGain values are left alone until
-   milestone 4.
+   tests pass. Existing ReplayGain values are left alone until milestone 4.
 3. **`import`, `edit`, `update`, and `rm` for music**, with MusicBrainz.
    Done when an album can go from a rip to a settled item.
 4. **Cover art, ReplayGain, compression, and conversion** of other lossless

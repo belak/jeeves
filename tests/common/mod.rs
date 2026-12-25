@@ -124,6 +124,23 @@ impl Library {
         taglib("set", &path, tags.collect());
     }
 
+    /// Embeds pictures in a file with TagLib, replacing what it has.
+    pub fn embed(&self, path: &str, pictures: &[(&str, &[u8])]) {
+        let mut args = Vec::new();
+        for (i, (kind, image)) in pictures.iter().enumerate() {
+            let name = format!("../embed-{i}");
+            self.write(&name, image);
+            args.push(format!("{kind}={}", self.root.join(name).display()));
+        }
+        taglib("cover", &self.root.join(path), args);
+    }
+
+    /// A file's pictures as TagLib sees them: type, MIME type, and MD5.
+    pub fn covers(&self, path: &str) -> Vec<String> {
+        let out = taglib("covers", &self.root.join(path), vec![]);
+        out.lines().map(str::to_owned).collect()
+    }
+
     /// Replaces the hash in an item's lockfile with the one its only file has,
     /// which the error about a wrong one says.
     pub fn correct_hash(&self, item: &str) {
@@ -186,6 +203,40 @@ pub fn taglib(command: &str, path: &Path, tags: Vec<String>) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// An image that differs with `seed`.
+pub fn image(
+    width: u32,
+    height: u32,
+    seed: u8,
+    format: image::ImageFormat,
+) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([(x / 4) as u8, (y / 4) as u8, seed])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, format).unwrap();
+    out.into_inner()
+}
+
+pub fn jpeg(width: u32, height: u32, seed: u8) -> Vec<u8> {
+    image(width, height, seed, image::ImageFormat::Jpeg)
+}
+
+pub fn png(width: u32, height: u32, seed: u8) -> Vec<u8> {
+    image(width, height, seed, image::ImageFormat::Png)
+}
+
+/// How `Library::covers` shows a file whose only picture is this cover.
+pub fn front(image: &[u8]) -> Vec<String> {
+    vec![format!("Front Cover, image/jpeg, {}", md5(image))]
+}
+
+pub fn md5(data: &[u8]) -> String {
+    use md5::Digest;
+    let digest = md5::Md5::digest(data);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Every file below a folder, with its content.
