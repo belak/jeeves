@@ -213,6 +213,11 @@ recompressing changes it. If the encoder left it out, it is calculated. `mpeg-md
 turnip. Retagging doesn't change it either, so it can tell that two files were
 swapped. Other files use `sha256` of the whole file.
 
+Books will use `epub-sha256` *(later)*. It covers every file in the EPUB, but leaves
+out the `<metadata>` element of the package document. A book whose metadata was
+edited in another tool is then a change to review, not a possible swap, and `sync`
+doesn't convert it again.
+
 Other hashes, and that of a FLAC without an MD5, need the whole file, which is
 slow over a network, so they are only computed:
 
@@ -456,9 +461,12 @@ when the library is mounted somewhere else.
   with a fresh conversion.
 - A converted file is tracked by its source's hash and the conversion settings, so
   its own hash may change when it is rebuilt.
-- Lossy files, and all files when `convert` isn't set, are copied as they are.
+- Files that `convert` doesn't apply to, such as lossy music, and all files when it
+  isn't set, are copied as they are.
 - The encoder version is recorded, but a new version doesn't trigger a rebuild.
 - Files the manifest doesn't list are left alone.
+- A synced library for a Kobo could convert EPUB to KEPUB by running `kepubify`.
+  *(later)* *(proposed)*
 
 **Syncing from a synced library** works the same way, so albums can be encoded
 once and then copied to each device:
@@ -604,6 +612,43 @@ replaces.
 - **Disc folders:** an input split into `CD1/`, `CD2/` becomes one item. The folder
   has to be named like that, or with `Disc` or `Disk`, so that a folder of several
   albums isn't mistaken for one. Its logs and cue sheets stay in it.
+
+## Books
+
+*(later)* The archive format is plain EPUB. `import` makes two changes to a book
+to get there. Like other format conversion, they never happen in `fix`. They run in
+staging, and the input is left alone.
+
+**KEPUB.** Kobo's version of EPUB adds markup for its own reader. `import` accepts
+`.epub`, `.kepub`, and `.kepub.epub`, and always saves a book as `.epub`. It detects
+a KEPUB by the book's contents, not the file name, and undoes only this:
+
+- `<span class="koboSpan" id="kobo.N.N">` is unwrapped. If the span has other
+  classes or attributes, it stays and only Kobo's are removed.
+- `div#book-columns` and `div#book-inner` are unwrapped.
+- `<style>` elements with the ID or class `kobostylehacks` are removed.
+
+The text of every chapter must be the same before and after, and every link must
+still have its target. Otherwise the import fails.
+
+This list is what `kepubify` adds to match Kobo's own files. It still needs a
+check against real Kobo books, which may contain more.
+
+**Obfuscated fonts.** Some books scramble their embedded fonts with one of two
+standard methods, IDPF's or Adobe's. `import` restores them:
+
+- The key comes from the book's identifiers, so this happens before any metadata
+  changes. Changing an identifier first would break the fonts for good.
+- For IDPF's method, it is the identifier marked as unique, without white space.
+  For Adobe's, it is the UUID, which may be a different identifier: one with the
+  scheme `UUID`, or starting with `urn:uuid:`. If the one needed is missing or
+  isn't valid, the import fails and says so.
+- Each restored font must start with a valid font signature. Otherwise the import
+  fails.
+- The font's entry is removed from `META-INF/encryption.xml`, and so is the file
+  once it has no entries left.
+- Any other kind of entry means that the book is protected. The import fails and
+  says so plainly, since Jeeves doesn't remove DRM.
 
 ## Code
 
@@ -825,6 +870,7 @@ can be replaced.
 | Command line | `clap` |
 | FLAC encoding | `flac`, then decode the result and compare |
 | MP3 encoding | `lame` |
+| EPUB to KEPUB *(later)* *(proposed)* | `kepubify` |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
 
 The crates are candidates. Check each one is maintained before adopting it.
@@ -901,6 +947,10 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   the same. MP3s may differ by 0.01 dB, and one step of 16 bits in the peak.
 - **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is
   either a bug or a deliberate choice.
+- **KEPUB** *(later)*: importing a KEPUB made from a known EPUB gives back the same
+  text and links. Generate the books.
+- **Obfuscated fonts** *(later)*: a book that had them keeps working fonts after
+  its metadata changes. Generate the books.
 
 ## Build order
 
@@ -921,9 +971,10 @@ Each milestone is usable or testable by itself. Stop after each one for review.
 5. **`sync`**, converting to MP3 and copying from another synced library. Done
    when it can replace turnip's `mirror` and then fill a device from the result.
    This completes the MVP.
-6. **Later:** books, which should also remove metadata outside the schema except
-   what the EPUB format requires, `--json`, choosing what to sync, comics,
-   video, and a web app.
+6. **Later:** books, including turning KEPUBs into plain EPUBs and restoring
+   obfuscated fonts on import. Books should also remove metadata outside the schema
+   except what the EPUB format requires. Then `--json`, choosing what to sync,
+   comics, video, and a web app.
 
 ## Working on this
 
@@ -1011,6 +1062,7 @@ flake packages for now.
 | One plain item type | Core only needs named fields | Generics throughout core |
 | One comparison | Less to learn and maintain | Separate tag, art, gain, and rename stages |
 | Blocking HTTP | Simpler, and MusicBrainz is rate limited anyway | tokio |
+| Plain EPUB as the archive format for books | Works in any reader, and a KEPUB can be made from it again | Archiving KEPUBs as they are |
 | Jinja | Widely known, and could handle filters later | CEL, a custom format |
 
 ## Open questions
