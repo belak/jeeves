@@ -1,0 +1,671 @@
+# Jeeves design
+
+Jeeves is a command-line tool that keeps folders of media matching their
+metadata. It imports music, books, and eventually video into a tidy archive,
+and builds smaller converted copies for players and e-readers.
+
+Status: design only, nothing is built yet. Anything marked *(proposed)* fills
+a gap and hasn't been discussed in detail.
+
+The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
+for music. Anything marked *(later)* is recorded so the design allows for it,
+and shouldn't be built yet.
+
+## Goals
+
+- Simple to explain: one comparison, eight commands.
+- Safe: every change is shown before it is made, and originals are not touched.
+- Durable: metadata choices survive renames, retags, and changes upstream.
+- No central database. Copying a folder copies everything known about it.
+- Adding a kind of media doesn't change the shared code.
+
+## Not goals
+
+- Browsing, reading, or playing media.
+- Reading turnip's files. Any migration is a separate, one-time process.
+- Plugins.
+- Removing DRM. Input must already be readable, and Jeeves says so plainly when
+  it isn't. A separate tool ("wooster") may handle this, but Jeeves doesn't
+  know about it.
+- A built-in web server. A web app would be separate and use `--json` *(later)*.
+
+## Rules
+
+1. **The item folder holds the truth.** Everything else can be rebuilt.
+2. **Nothing changes without showing the changes first.**
+3. **Core knows nothing about any kind.** Kinds never depend on each other.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Library | A root folder holding one kind of item |
+| Kind | Music, books, or video |
+| Item | One folder with one metadata entry: an album, book, movie, or season |
+| Input | Files being imported |
+| Metadata source | MusicBrainz and similar services |
+| Lockfile | Saved copy of what the metadata source said, and the list of managed files |
+| Overrides | Values the user chose |
+| Normalize | Apply tidy-up rules, such as how featured artists are written |
+| Current | What the files contain now |
+| Desired | What the files should contain |
+| Changes | The difference between current and desired |
+| Synced library | A library built from another one, such as the music on an iPod |
+
+## How it works
+
+```
+current = read(folder)
+desired = name(override(normalize(lockfile)))
+changes = diff(current, desired)
+apply(changes)              # after approval
+```
+
+For example, with the genre set as an override:
+
+| Field | Current | Desired | Change |
+|---|---|---|---|
+| Album | Kind Of Blue | Kind of Blue | yes |
+| Genre | *(none)* | Jazz | yes |
+| Date | 1959 | 1959 | no |
+
+Everything needed to work out the changes is gathered while reading, so
+nothing is "known after apply". ReplayGain is measured at this point, cached
+by audio hash, and added to the desired values.
+
+Approval is checked again before writing: Jeeves recomputes the changes and
+stops if they differ from what was approved.
+
+## Files on disk
+
+```
+music/
+  .jeeves/
+    library.toml
+  Miles Davis/
+    Kind of Blue (1959)/
+      .jeeves/
+        lock.toml
+        overrides.toml      # only if something is overridden
+      cover.jpg
+      01. So What.flac
+```
+
+- Items can't be nested. Discs of one album share its folder.
+- Files Jeeves doesn't recognize, such as subtitles, are left as they are and
+  move with the folder.
+- Every managed item has a lockfile. A folder without one is never changed.
+- Absolute paths are never stored, except `sync_from` in a synced library.
+
+### library.toml
+
+Marks the library root and sets its kind. Commands refuse to use a root
+without it, so an unmounted drive isn't mistaken for an empty library.
+
+```toml
+version = 1
+kind = "music"
+
+[normalize]
+featured_artists = "artist"   # or "title", "none"
+
+[names]
+# One template per folder level, then the file name.
+path = [
+  "{{ albumartist }}",
+  "{{ album }}{% if year %} ({{ year }}){% endif %}",
+]
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}"
+```
+
+Templates use Jinja syntax through MiniJinja. Each level is rendered and made
+safe separately, so a `/` in a title can't create a folder. Field names not in
+the schema are errors. A field the item doesn't have is empty, and a name that
+comes out empty is an error. Two files with the same name are an error too.
+Templates should stick to values, `if`, and simple filters. The file extension
+is added automatically.
+
+### lock.toml
+
+Written only by Jeeves, never by hand. It holds the metadata source's values
+*before* normalizing, so a change to the tidy-up rules can be applied without
+fetching anything.
+
+```toml
+version = 1
+metadata = "musicbrainz:7e2d1c3a-..."
+fetched = 2026-12-24
+
+[item]
+album = "Kind of Blue"
+albumartist = "Miles Davis"
+date = "1959-08-17"
+
+[file."1-03"]
+name = "03. Blue in Green.flac"
+hash = "flac-md5:60303ae22b998861bce3b28f33eec1be"
+metadata_id = "..."
+title = "Blue in Green"
+number = 3
+```
+
+Each file has a **key**, such as `1-03` (disc 1, track 3) or `s01e03` (season 1,
+episode 3). Jeeves picks it at import from the file's position, and it never
+changes afterwards, even if the file is renumbered. It is only a label that
+overrides use to refer to the file.
+
+**Finding files.** There is one rule: a file is found by the `name` in the
+lockfile. Jeeves never guesses.
+
+| Situation | Result |
+|---|---|
+| Name exists | That's the file |
+| Name exists, but a FLAC's audio MD5 is different | Error. Two files may have been swapped |
+| Name is missing | Error. Nothing in the item is changed |
+| File isn't in the lockfile | Listed as unmanaged and left alone |
+
+Renaming managed files outside Jeeves isn't supported. The error lists the
+missing name and any unmanaged files in the folder, so the user can rename the
+file back, or use `jeeves rm` if it was deleted on purpose. Jeeves doesn't
+suggest a match.
+
+```
+error: files don't match the lockfile: Miles Davis/Kind of Blue (1959)
+  missing: 03. Blue in Green.flac (1-03)
+  unmanaged: blue in green.flac
+help: restore missing files, or remove them with `jeeves rm`
+```
+
+To change a name on purpose, override the field it comes from or change the
+library's template. Editing tags in another tool is fine: it shows up as a
+change to review.
+
+**Hashes.** The prefix says how the hash was made. `flac-md5` is the audio MD5
+stored in the FLAC header, so reading it is instant and retagging doesn't
+change it. Other files use `sha256` of the whole file.
+
+Whole-file hashes are slow over a network, so they are only computed:
+
+- during import, while the file is being copied anyway
+- after Jeeves writes to the file
+- by `sync`, for files whose size or modified time differs from the cache
+
+An item with no entry in any metadata source uses `metadata = "none"` and gets
+its values from overrides. *(proposed)*
+
+### overrides.toml
+
+Belongs to the user, and holds only what they chose. Jeeves edits it only for
+`jeeves edit`, and keeps comments and formatting when it does.
+
+```toml
+[item]
+genre = "Jazz"
+
+[file."1-03"]   # Blue in Green
+composer = "Bill Evans"
+```
+
+A key that isn't in the lockfile is an error. Setting a field to an empty value
+clears it. Removing the line goes back to the lockfile's value.
+
+Two more tables cover cases turnip needed: *(proposed)*
+
+```toml
+[normalize]             # replaces the library's setting for this item
+featured_artists = "none"
+
+[names]                 # what templates see; tags keep the real value
+album = "Cross"
+```
+
+### What is stored where
+
+| Data | Where | If it's lost |
+|---|---|---|
+| Media, lockfile, overrides | Item folder | Real loss |
+| Fetched metadata, measurements, file stats | Cache | Rebuilt |
+| Converted copies | Synced library | Built again by `sync` |
+| Its settings | Its `library.toml` | Set again with `init` |
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `init` | Creates a library in the current folder |
+| `import INPUT` | Converts to the archive format, finds a match, writes the lockfile, and adds the item |
+| `status` | Lists items that are out of date or have missing files |
+| `edit ITEM` | Changes overrides, showing every field, its value, and where it came from |
+| `fix` | Makes files match their lockfile and overrides |
+| `update` | Fetches metadata again and shows what changed |
+| `rm FILE...` | Removes files, their lockfile entries, and their overrides |
+| `sync` | Updates a synced library from the one it came from |
+
+Commands that change files show the changes and ask first. `--yes` skips the
+question, and `--dry-run` stops after showing them. Without a terminal and
+without `--yes`, they stop with an error.
+
+Exit codes: 0 for success, 1 for an error, 2 for wrong usage. *(proposed)*
+
+### Where commands work
+
+Jeeves finds the library by looking upward from the current folder for
+`.jeeves/library.toml`, as Git does for a repository. There is no list of
+libraries to configure.
+
+- `status`, `fix`, and `update` cover the current folder and everything below
+  it. Inside an item, they cover that item. A path narrows or changes this.
+- `import` adds to the current library.
+- `-C DIR` runs as if started in `DIR`, for scripts.
+
+### init
+
+```sh
+jeeves init music                   # a new library
+jeeves init --from ~/media/music    # a synced library
+```
+
+Writes `.jeeves/library.toml` with default settings to edit. It refuses a
+folder that is already inside a library.
+
+### status
+
+Changes nothing and uses no network. It gives one summary per item; `fix`
+shows the details.
+
+### rm
+
+Also works when the file is already gone, like `git rm`. To remove a whole
+item, delete its folder.
+
+### import
+
+- Works in a staging folder on the same filesystem as the library.
+- Leaves the input alone. Jeeves doesn't keep a copy of the original.
+- Compression and format conversion happen here, never in `fix`.
+- Uses the release ID in the input's tags if there is one. Otherwise it searches
+  and asks which match is right. `--metadata ID` answers in advance.
+- `--yes` never picks a match. Without an ID, it stops with an error.
+- Other files in the input, such as logs and cue sheets, are copied too.
+- If the item's folder already exists, it stops with an error.
+
+The `--metadata` and `--yes` behavior is *(proposed)*.
+
+### fix
+
+Uses only the lockfile and overrides for metadata, so an edit on MusicBrainz
+never changes a library unexpectedly.
+
+### update
+
+Compares the old lockfile, the new values, and the overrides:
+
+| Metadata source | Override | Result |
+|---|---|---|
+| Changed | None | Offer the new value |
+| Changed | Different | Keep the override and mention the change |
+| Changed | Now the same | Offer to remove the override |
+
+If the metadata source has deleted its entry, the lockfile still works.
+
+`update` only refreshes files already in the lockfile, so it never brings back
+a removed one. `update --metadata ID` switches the item to a different release.
+*(proposed)*
+
+### sync
+
+A synced library is a library with `sync_from` in its `library.toml`. It pulls
+from that library, much like a Git clone pulls from its origin:
+
+```sh
+cd /Volumes/IPOD/Music
+jeeves sync
+```
+
+```toml
+version = 1
+kind = "music"
+sync_from = "/path/to/music"
+convert = "mp3-v0"
+
+[names]
+path = [
+  "{{ albumartist }}",
+  "{{ album }}{% if year %} ({{ year }}){% endif %}",
+]
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}"
+```
+
+Everything in the library is synced. It has its own templates, so a device can
+use a different layout. `jeeves sync --from DIR` uses another path once, for
+when the library is mounted somewhere else.
+
+| | Library | Synced library |
+|---|---|---|
+| Holds | The archive | Converted copies |
+| Metadata comes from | Lockfiles and overrides | The library it syncs from |
+| If lost | Real loss | Run `sync` again |
+| Commands | All except `sync` | `sync` and `status` only |
+
+- `sync` only writes to a synced library, and never changes the one it reads.
+- `import` refuses files from a synced library, so a converted file never
+  replaces an original.
+- A manifest in `.jeeves/` records each item's final field values and what each
+  file was built from. Items have no lockfiles or overrides of their own.
+- A file is rebuilt when its source content or conversion settings change.
+  A metadata change only rewrites tags. Converted files are never compared
+  with a fresh conversion.
+- Lossy files, and all files when `convert` isn't set, are copied as they are.
+- The encoder version is recorded, but a new version doesn't trigger a rebuild.
+- Files the manifest doesn't list are left alone.
+
+**Syncing from a synced library** works the same way, so albums can be encoded
+once and then copied to each device:
+
+```
+music (FLAC) -> music-mp3 (MP3) -> iPod
+                                -> DAP
+```
+
+- `sync` only looks at the library named in `sync_from`. It never follows that
+  library's own `sync_from`, so update `music-mp3` first, then the devices.
+- Field values come from the manifest of the library being read, so the archive
+  doesn't have to be available.
+
+## Music
+
+Turnip is the reference for how music should behave. Match it unless this
+document says otherwise. Use it for behavior and test cases, not for structure:
+its separate stages, which each build their own screen, are what Jeeves
+replaces.
+
+- **Formats:** FLAC, plus MP3 for music only released that way. MP3s are never
+  converted.
+- **Metadata:** MusicBrainz, at no more than one request per second, with a
+  User-Agent that identifies Jeeves.
+- **Matching:** files map to tracks by disc and number. Lengths that differ by
+  more than 3 seconds are shown as a warning.
+- **Tags:** fields in the schema are written, and any other tag is removed. The
+  review shows every value that would be lost.
+- **ReplayGain:** track and album values, following the same standard as
+  `rsgain`.
+- **Cover:** `cover.jpg` or `cover.png` in the item folder is the original.
+  Every file embeds a copy up to 1024 pixels. Without one, use the largest of
+  the embedded covers and the Cover Art Archive's.
+- **File names:** use turnip's replacement rules for characters that Windows and
+  SMB don't allow.
+- **Disc folders:** an input split into `CD1/`, `CD2/` becomes one item.
+
+## Code
+
+One Rust binary, with no async runtime. Start as a single crate:
+
+```
+src/
+  main.rs       command line
+  core/         items, diff, review screen, templates, safe writes, sync
+  kinds/
+    music/
+    books/
+```
+
+Split it into several crates once builds slow down or the boundaries need
+enforcing.
+
+### Items
+
+Core works with one plain type for every kind. Each item holds exactly one
+kind.
+
+```rust
+pub struct Item {
+    pub fields: Fields,     // name -> values
+    pub files: Vec<File>,
+}
+
+pub struct File {
+    pub key: FileKey,
+    pub name: PathBuf,
+    pub hash: ContentHash,
+    pub fields: Fields,
+}
+```
+
+Core needs fields by name to apply overrides, compare, display, and save them.
+Inside a kind, real types such as `Album` and `Book` are used for matching and
+normalizing, then converted at the edge.
+
+### Kinds
+
+A sketch, to be settled by the first milestone:
+
+```rust
+pub trait Kind {
+    fn schema(&self) -> &Schema;
+    fn read(&self, dir: &Path) -> Result<Item>;
+    fn convert(&self, input: &Path, staging: &Path) -> Result<()>;
+    fn search(&self, current: &Item) -> Result<Vec<Candidate>>;
+    fn fetch(&self, id: &MetadataId) -> Result<Item>;
+    fn normalize(&self, item: Item) -> Result<Item>;
+    fn write(&self, path: &Path, file: &File) -> Result<()>;
+}
+```
+
+The schema lists a kind's fields and their types. Core rejects fields that
+aren't in it, which catches typos in overrides and templates.
+
+### Changes
+
+```rust
+pub enum Change {
+    Set { file: Option<PathBuf>, field: Field, before: Value, after: Value },
+    Rename { from: PathBuf, to: PathBuf },
+    Remove { path: PathBuf },
+}
+```
+
+- Changes hold data, never display text. One renderer draws them for every
+  command.
+- Match quality, such as track lengths against the release, is evidence. It is
+  shown beside the changes but isn't one.
+- The screen shows shared changes once, then per-file exceptions, then a count
+  of what is hidden.
+
+### Safe writes
+
+Copy to staging, write, verify, then rename over the original. A crash leaves
+the old file or the new one, never a mix. Refuse files that changed since they
+were read. Hold a per-item guard while writing.
+
+The order is: write the files, save their new hashes, then rename them.
+
+Renames are written to the item's `.jeeves/pending.toml` first and removed from
+it once the lockfile is updated. They must handle files swapping names, and
+changes of letter case on macOS. If Jeeves is interrupted, the next run finishes them.
+
+Copying a large video just to change its tags is slow, so Jeeves doesn't write
+tags to video files. Their metadata lives in the file name and lockfile.
+*(proposed)*
+
+### Libraries and external programs
+
+Use Rust where the result can be checked. Use the established program where
+quality is a judgment. Each format's encoder sits behind one function, so it
+can be replaced.
+
+| Job | Use |
+|---|---|
+| Tags | `lofty`, tested against TagLib |
+| FLAC decoding | `symphonia` |
+| Loudness | `ebur128` |
+| HTTP | `ureq` |
+| Config | `serde`, `toml_edit` |
+| Templates | `minijinja` |
+| Command line | `clap` |
+| FLAC encoding | `flac`, then verify the audio MD5 |
+| MP3 encoding | `lame` |
+| Video *(later)* | `mkvtoolnix`, `ffmpeg` |
+
+The crates are candidates. Check each one is maintained before adopting it.
+
+### Output
+
+Follow what `diff`, `git`, and Cargo already do:
+
+- `-` for old values and `+` for new ones, each on its own line.
+- `error:`, `warning:`, and `help:` prefixes. Help text is fixed; details go in
+  the lines above it.
+- Indent to show structure, never to line up columns. Don't truncate.
+- Results go to stdout, and errors to stderr. Color is optional.
+
+```
+Miles Davis/Kind of Blue (1959)
+  album:
+    - Kind Of Blue
+    + Kind of Blue
+  genre:
+    + Jazz
+  1-03 filename:
+    - 3 blue in green.flac
+    + 03. Blue in Green.flac
+
+3 changes
+```
+
+This is a starting point, not a specification.
+
+### JSON
+
+*(later)* Until then, keep changes and errors as data that could be serialized.
+
+`--json` has to be complete enough to build a web app on.
+
+```sh
+jeeves status --json                    # items that need attention
+jeeves fix --json --dry-run ALBUM       # changes and their hash
+jeeves fix --json --expect HASH ALBUM   # apply only if they still match
+```
+
+- Never prompts. When a choice is needed, it returns the options.
+- Reports progress as one JSON object per line.
+- Includes a format version.
+
+## Testing
+
+- **Settled:** running `fix` twice changes nothing the second time.
+- **No hidden state:** deleting the cache and running `fix` changes nothing.
+- **Portable:** a copied or moved item folder keeps its overrides.
+- **No guessing:** renaming a file outside Jeeves gives an error and changes
+  nothing. Restoring the name or running `jeeves rm` fixes it.
+- **Crashes:** killing Jeeves mid-write never damages a file.
+- **FLAC:** decoded audio must match exactly.
+- **MP3:** check length, tags, and that it decodes. Don't compare hashes.
+- **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is
+  either a bug or a deliberate choice.
+
+## Build order
+
+Each milestone is usable or testable by itself. Stop after each one for review.
+
+1. **Compare, without writing.** Read, normalize, and diff one album and one
+   EPUB, from hand-written lockfiles. Done when both convert to and from `Item`
+   without special cases in core. Keep the EPUB as a permanent test, so core
+   doesn't drift towards music.
+2. **`init`, `status`, and `fix` for music**, with safe writes and the review
+   screen. Done when the settled, crash, and no-guessing tests pass.
+3. **`import`, `edit`, `update`, and `rm` for music**, with MusicBrainz.
+   Done when an album can go from a rip to a settled item.
+4. **Cover art, ReplayGain, and compression.** Done when every difference from
+   turnip is explained.
+5. **`sync`**, converting to MP3 and copying from another synced library. Done
+   when it can replace turnip's `mirror` and then fill a device from the result.
+   This completes the MVP.
+6. **Later:** books, `--json`, choosing what to sync, comics,
+   video, and a web app.
+
+## Working on this
+
+- Build one milestone at a time, and nothing marked *(later)*.
+- If the right behavior isn't clear from this document or turnip, ask.
+- If the code shows that the design is wrong, say so and update this document
+  in the same change.
+- Generate test media during tests. Never read or write a real library.
+- Tests never contact real services. Use a local fake server.
+- Every tool needed to build, test, or run Jeeves comes from the flake's dev
+  shell. Don't rely on anything installed globally.
+
+### Dev shell
+
+Use a minimal flake with flake-parts. Start with this, and add a dependency
+only in the change that needs it. No overlays, extra Rust toolchain inputs, or
+flake packages for now.
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    inputs@{ flake-parts, ... }:
+    flake-parts.lib.mkFlake { inherit inputs; } {
+      systems = [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+
+      perSystem =
+        { pkgs, ... }:
+        {
+          devShells.default = pkgs.mkShell {
+            packages = with pkgs; [
+              cargo
+              clippy
+              rust-analyzer
+              rustc
+              rustfmt
+
+              # Programs Jeeves runs
+              flac
+              lame
+            ];
+          };
+        };
+    };
+}
+```
+
+## Decisions
+
+| Decision | Why | Instead of |
+|---|---|---|
+| New repo | Turnip's plans and screens are intertwined, and it keeps working meanwhile | Changing turnip in place |
+| Rust | Good fit for the data model, and `toml_edit` keeps comments | Go, Zig, Python |
+| One binary | Same commands for every kind | A tool per kind |
+| Metadata in each item folder | Folders can be copied and moved freely, with no IDs to track | One `.jeeves` per library, a database |
+| Library found from the current folder | Nothing to configure, and familiar from Git | A config file listing libraries |
+| Synced libraries point to their original | The archive needs no list of devices, and `sync` works from the current folder | The archive listing its destinations |
+| Lockfile plus overrides | Separates what was fetched from what was chosen | Overrides alone, one combined file |
+| Files found by name only | Predictable, and no hashing in everyday use | Falling back to hashes or embedded IDs |
+| Fixed key per file | Readable, and works for every format | Overrides keyed by hash, name, or metadata ID |
+| One plain item type | Core only needs named fields | Generics throughout core |
+| One comparison | Less to learn and maintain | Separate tag, art, gain, and rename stages |
+| Blocking HTTP | Simpler, and MusicBrainz is rate limited anyway | tokio |
+| Jinja | Widely known, and could handle filters later | CEL, a custom format |
+
+## Open questions
+
+None of these affect the MVP.
+
+- **Book metadata.** Start with what's in the EPUB. Which source comes next?
+- **Comics.** Deferred. A series can be a folder of several files, and a
+  collected edition a folder with one.
+- **Adding files.** How does an existing item gain a new comic volume or
+  episode?
+- **Shared values.** Seasons of one show would each repeat its overrides.
