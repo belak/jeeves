@@ -1,14 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
-use lofty::config::{ParseOptions, ParsingMode};
-use lofty::file::AudioFile;
-use lofty::flac::FlacFile;
-
-use crate::core::{
-    ContentHash, Error, FieldDef, Fields, FileData, Result, Schema, Type, Value,
-};
+use crate::core::{FieldDef, Fields, Schema, Type, Value};
 
 /// The tags that hold each field. The first is the one to write, and the
 /// rest are spellings other programs use.
@@ -41,48 +33,38 @@ const TAGS: &[(&str, &[&str])] = &[
     ("mb_artistid", &["MUSICBRAINZ_ARTISTID"]),
 ];
 
-/// ReplayGain values are measured rather than compared with the lockfile.
-const REPLAYGAIN: &str = "REPLAYGAIN_";
+/// A file's tags, by name in upper case.
+pub type Tags = BTreeMap<String, Vec<String>>;
 
-pub fn read(path: &Path, schema: &Schema) -> Result<FileData> {
-    let is_flac = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"));
-    if !is_flac {
-        return Err(Error::invalid(path, "only FLAC files are supported"));
+/// ReplayGain values are measured rather than taken from the lockfile, so
+/// they are neither compared nor written.
+pub fn is_replaygain(tag: &str) -> bool {
+    let prefix = tag.get(..11);
+    prefix.is_some_and(|p| p.eq_ignore_ascii_case("REPLAYGAIN_"))
+}
+
+/// The tags that hold these fields.
+pub fn join(fields: &Fields) -> Tags {
+    let mut tags = Tags::new();
+    for (name, spellings) in TAGS {
+        let values = match fields.get(*name) {
+            None => continue,
+            Some(Value::Text(s)) => vec![s.clone()],
+            Some(Value::Int(n)) => vec![n.to_string()],
+            Some(Value::Bool(b)) => vec![u8::from(*b).to_string()],
+            Some(Value::List(l)) => l.clone(),
+        };
+        tags.insert(spellings[0].to_owned(), values);
     }
-
-    // Strict, since Lofty otherwise drops comments it can't read, and they
-    // have to be shown before they are lost.
-    let options = ParseOptions::new()
-        .parsing_mode(ParsingMode::Strict)
-        .implicit_conversions(false)
-        .read_cover_art(false);
-    let mut file = fs::File::open(path).map_err(|e| Error::io(path, e))?;
-    let flac = FlacFile::read_from(&mut file, options)
-        .map_err(|e| Error::invalid(path, e))?;
-
-    let mut tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Some(comments) = flac.vorbis_comments() {
-        for (name, value) in comments.items() {
-            let values = tags.entry(name.to_ascii_uppercase()).or_default();
-            values.push(value.to_owned());
-        }
-    }
-    let (fields, extra) = split(tags, schema);
-    Ok(FileData {
-        hash: Some(ContentHash::flac_md5(flac.properties().signature())),
-        fields,
-        extra,
-    })
+    tags
 }
 
 /// Sorts tags into the schema's fields and those that belong to none.
-fn split(
-    mut tags: BTreeMap<String, Vec<String>>,
+pub fn split(
+    mut tags: Tags,
     schema: &Schema,
 ) -> (Fields, Vec<(String, Value)>) {
-    tags.retain(|name, _| !name.starts_with(REPLAYGAIN));
+    tags.retain(|name, _| !is_replaygain(name));
 
     let mut fields = Fields::new();
     for (name, spellings) in TAGS {

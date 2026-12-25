@@ -1,0 +1,265 @@
+//! Libraries of generated media for tests.
+
+// Each test file uses its own part of this.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use tempfile::TempDir;
+
+pub const MUSIC: &str = r#"
+version = 1
+kind = "music"
+
+[names]
+path = [
+  "{{ albumartist }}",
+  "{{ album }}{% if year %} ({{ year }}){% endif %}",
+]
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}"
+"#;
+
+pub const ALBUM: &str = "Miles Davis/Kind of Blue (1959)";
+
+pub struct Library {
+    // Holds the folder open until the test ends.
+    _dir: TempDir,
+    pub root: PathBuf,
+    pub cache: PathBuf,
+}
+
+impl Library {
+    pub fn new(config: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // Resolved, since macOS keeps temporary folders behind a link.
+        let base = dir.path().canonicalize().unwrap();
+        let library = Library {
+            _dir: dir,
+            root: base.join("library"),
+            cache: base.join("cache"),
+        };
+        library.write(".jeeves/library.toml", config);
+        library
+    }
+
+    pub fn write(&self, path: &str, content: impl AsRef<[u8]>) {
+        let path = self.root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    pub fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.root.join(path)).unwrap()
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        self.root.join(path).exists()
+    }
+
+    /// A command to run on this library, from its root.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jeeves"));
+        command
+            .args(args)
+            .current_dir(&self.root)
+            .env("XDG_CACHE_HOME", &self.cache)
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Runs a command. Returns what it printed, or its errors if it failed.
+    pub fn jeeves(&self, args: &[&str]) -> Result<String, String> {
+        let out = self.command(args).output().unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        match out.status.code() {
+            Some(0) => Ok(stdout),
+            Some(1) => Err(stderr),
+            _ => panic!("{args:?}: {}\n{stderr}", out.status),
+        }
+    }
+
+    /// Runs a dry run on an item, and checks that it writes nothing.
+    pub fn run(&self, item: &str) -> Result<String, String> {
+        let before = snapshot(&self.root);
+        let out = self.jeeves(&["fix", "--dry-run", item]);
+        assert_eq!(snapshot(&self.root), before, "a dry run wrote something");
+        out
+    }
+
+    /// Fixes an item, and checks that doing it again changes nothing.
+    pub fn fix(&self, path: &str) -> String {
+        let out = self.jeeves(&["fix", "--yes", path]).unwrap();
+        self.assert_settled();
+        out
+    }
+
+    pub fn assert_settled(&self) {
+        let before = snapshot(&self.root);
+        let out = self.jeeves(&["fix", "--yes"]).unwrap();
+        assert_eq!(out, "no changes\n");
+        assert_eq!(snapshot(&self.root), before);
+    }
+
+    /// Writes an MP3 with the given tags.
+    pub fn mp3(&self, path: &str, tone: i16, tags: &[(&str, &str)]) {
+        self.write(path, "");
+        let path = self.root.join(path);
+        let pcm = path.with_extension("pcm");
+        fs::write(&pcm, samples(tone)).unwrap();
+        let mut lame = Command::new("lame");
+        lame.args(["--silent", "-r", "-s", "44.1", "-m", "m"])
+            .args([&pcm, &path]);
+        assert!(lame.status().expect("lame is on PATH").success());
+        fs::remove_file(pcm).unwrap();
+        let tags = tags.iter().map(|(k, v)| format!("{k}={v}"));
+        taglib("set", &path, tags.collect());
+    }
+
+    /// Replaces the hash in an item's lockfile with the one its only file has,
+    /// which the error about a wrong one says.
+    pub fn correct_hash(&self, item: &str) {
+        let path = format!("{item}/.jeeves/lock.toml");
+        let err = self.run(item).unwrap_err();
+        let line = |label| {
+            let rest = err.split_once(label).expect(&err).1;
+            rest.lines().next().unwrap()
+        };
+        let lock = self.read(&path);
+        self.write(&path, lock.replace(line("expected: "), line("found: ")));
+    }
+
+    /// A file's tags as TagLib sees them.
+    pub fn tags(&self, path: &str) -> Vec<String> {
+        let out = taglib("get", &self.root.join(path), vec![]);
+        out.lines().map(str::to_owned).collect()
+    }
+
+    /// Writes a FLAC with the given tags, and returns its audio MD5.
+    pub fn flac(&self, path: &str, tone: i16, tags: &[(&str, &str)]) -> String {
+        self.write(path, "");
+        let path = self.root.join(path);
+        let pcm = path.with_extension("pcm");
+        fs::write(&pcm, samples(tone)).unwrap();
+
+        let mut flac = Command::new("flac");
+        flac.args(["--silent", "--force", "--force-raw-format"])
+            .args(["--sign=signed", "--endian=little", "--channels=1"])
+            .args(["--bps=16", "--sample-rate=44100"])
+            .args(tags.iter().map(|(k, v)| format!("--tag={k}={v}")))
+            .arg("-o")
+            .args([&path, &pcm]);
+        assert!(flac.status().expect("flac is on PATH").success());
+        fs::remove_file(pcm).unwrap();
+
+        let out = Command::new("metaflac")
+            .arg("--show-md5sum")
+            .arg(&path)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+}
+
+/// Raw audio, different for each tone.
+fn samples(tone: i16) -> Vec<u8> {
+    let samples = (0..4410).map(|i| (i % 100) * tone);
+    samples.flat_map(i16::to_le_bytes).collect()
+}
+
+pub fn taglib(command: &str, path: &Path, tags: Vec<String>) -> String {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/taglib.py");
+    let out = Command::new("python3")
+        .args(["-I", script, command])
+        .arg(path)
+        .args(tags)
+        .output()
+        .expect("python3 is on PATH");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Every file below a folder, with its content.
+pub fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(snapshot(&path));
+        } else {
+            out.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    out
+}
+
+/// Tags that already match the lockfile `kind_of_blue` writes.
+pub fn tags<'a>(number: &'a str, title: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("ALBUM", "Kind of Blue"),
+        ("ALBUMARTIST", "Miles Davis"),
+        ("DATE", "1959-08-17"),
+        ("DISCTOTAL", "1"),
+        ("TITLE", title),
+        ("ARTIST", "Miles Davis"),
+        ("DISCNUMBER", "1"),
+        ("TRACKNUMBER", number),
+        ("TRACKTOTAL", "2"),
+    ]
+}
+
+/// A library with an album of two tracks in `folder`, whose files have the
+/// given names and tags.
+pub fn kind_of_blue(
+    folder: &str,
+    files: [(&str, Vec<(&str, &str)>); 2],
+) -> Library {
+    let library = Library::new(MUSIC);
+    let mut lock = String::from(
+        r#"
+version = 1
+metadata = "musicbrainz:7e2d1c3a"
+fetched = 2026-12-24
+
+[item]
+album = "Kind of Blue"
+albumartist = "Miles Davis"
+date = "1959-08-17"
+"#,
+    );
+    let titles = ["So What", "Blue in Green"];
+    for (i, (name, tags)) in files.iter().enumerate() {
+        let number = i + 1;
+        let path = format!("{folder}/{name}");
+        let md5 = library.flac(&path, number as i16, tags);
+        let title = titles[i];
+        lock += &format!(
+            r#"
+[file."1-0{number}"]
+name = "{name}"
+hash = "flac-md5:{md5}"
+metadata_id = "track-{number}"
+title = "{title}"
+artist_credit = ["Miles Davis"]
+disc = 1
+number = {number}
+"#
+        );
+    }
+    library.write(&format!("{folder}/.jeeves/lock.toml"), lock);
+    library
+}
+
+pub fn settled() -> Library {
+    kind_of_blue(
+        ALBUM,
+        [
+            ("01. So What.flac", tags("1", "So What")),
+            ("02. Blue in Green.flac", tags("2", "Blue in Green")),
+        ],
+    )
+}

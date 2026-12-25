@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{Document, TableLike};
 
+use super::files::exists;
 use super::names::Names;
 use super::{
     ContentHash, Error, Fields, File, FileKey, Item, Kind, Result, Role,
@@ -53,7 +54,7 @@ impl Library {
         let names = top
             .table("names")?
             .ok_or_else(|| top.error("names is missing"))?;
-        names.only(&["path", "file"])?;
+        names.only(&["path", "file", "ascii"])?;
         let folders = names
             .table
             .get("path")
@@ -66,8 +67,14 @@ impl Library {
             .filter(|folders| !folders.is_empty())
             .ok_or_else(|| names.error("path must be a list of templates"))?;
         let file = names.string("file")?;
-        let names =
-            Names::new(&folders, &file, schema).map_err(|e| names.error(e))?;
+        let ascii = match names.table.get("ascii") {
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| names.error("ascii must be true or false"))?,
+            None => false,
+        };
+        let names = Names::new(&folders, &file, ascii, schema)
+            .map_err(|e| names.error(e))?;
 
         Ok(Library {
             root: root.to_owned(),
@@ -77,17 +84,94 @@ impl Library {
         })
     }
 
-    /// Finds the item holding `start`, as a path relative to the root.
-    pub fn find_item(&self, start: &Path) -> Result<PathBuf> {
+    /// Finds the item holding `start`, or else the items below it. Paths
+    /// are relative to the root.
+    pub fn items(&self, start: &Path) -> Result<Vec<PathBuf>> {
         let start = fs::canonicalize(start).map_err(|e| Error::io(start, e))?;
-        start
-            .ancestors()
-            .take_while(|dir| *dir != self.root)
-            .find(|dir| dir.join(DIR).join("lock.toml").is_file())
-            .and_then(|dir| dir.strip_prefix(&self.root).ok())
-            .map(Path::to_owned)
-            .ok_or_else(|| Error::invalid(&start, "not inside an item"))
+        let relative = start.strip_prefix(&self.root).map_err(|_| {
+            let root = self.root.display();
+            Error::invalid(&start, format!("not in the library {root}"))
+        })?;
+        for dir in relative.ancestors() {
+            if self.is_item(dir)? {
+                return Ok(vec![dir.to_owned()]);
+            }
+        }
+        let mut items = Vec::new();
+        self.walk(relative, None, &mut items)?;
+        Ok(items)
     }
+
+    fn is_item(&self, dir: &Path) -> Result<bool> {
+        Ok(!dir.as_os_str().is_empty()
+            && exists(&lock_path(&self.root.join(dir)))?)
+    }
+
+    /// Adds the items in `dir` in order of name, leaving out hidden folders.
+    /// `inside` is the item `dir` is part of.
+    fn walk(
+        &self,
+        dir: &Path,
+        inside: Option<&Path>,
+        items: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        let is_item = self.is_item(dir)?;
+        if let Some(outer) = inside.filter(|_| is_item) {
+            let outer = outer.display();
+            return Err(Error::invalid(
+                dir,
+                format!("is an item inside another one, {outer}"),
+            ));
+        }
+        if is_item {
+            items.push(dir.to_owned());
+        }
+
+        let path = self.root.join(dir);
+        let below = || {
+            let mut names = Vec::new();
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let hidden = name.as_encoded_bytes().starts_with(b".");
+                if !hidden && entry.file_type()?.is_dir() {
+                    names.push(name);
+                }
+            }
+            names.sort();
+            Ok(names)
+        };
+        for name in below().map_err(|e| Error::io(&path, e))? {
+            let inside = if is_item { Some(dir) } else { inside };
+            self.walk(&dir.join(name), inside, items)?;
+        }
+        Ok(())
+    }
+}
+
+/// Makes `dir` the root of a new library.
+pub fn init(dir: &Path, kind: &str, find_kind: FindKind) -> Result<PathBuf> {
+    let kind = find_kind(kind)
+        .ok_or_else(|| Error::Other(format!("unknown kind: {kind}")))?;
+    let dir = fs::canonicalize(dir).map_err(|e| Error::io(dir, e))?;
+    for above in dir.ancestors() {
+        if exists(&above.join(DIR).join("library.toml"))? {
+            let root = above.display();
+            return Err(Error::invalid(
+                &dir,
+                format!("already in the library {root}"),
+            ));
+        }
+    }
+    let folder = dir.join(DIR);
+    let path = folder.join("library.toml");
+    fs::create_dir_all(&folder).map_err(|e| Error::io(&folder, e))?;
+    fs::write(&path, kind.default_config()).map_err(|e| Error::io(&path, e))?;
+    Ok(path)
+}
+
+pub fn lock_path(item: &Path) -> PathBuf {
+    item.join(DIR).join("lock.toml")
 }
 
 /// An item's lock.toml.
@@ -99,7 +183,7 @@ pub struct Lock {
 
 impl Lock {
     pub fn load(root: &Path, item: &Path, schema: &Schema) -> Result<Self> {
-        let path = root.join(item).join(DIR).join("lock.toml");
+        let path = lock_path(&root.join(item));
         let doc = parse(&path)?;
         let top = Section::top(&path, &doc)?;
         top.only(&["version", "metadata", "fetched", "item", "file"])?;
@@ -172,7 +256,7 @@ impl Overrides {
     /// Reads the overrides of the item `lock` belongs to, if it has any.
     pub fn load(root: &Path, lock: &Lock, schema: &Schema) -> Result<Self> {
         let path = root.join(&lock.item.path).join(DIR).join("overrides.toml");
-        if !path.try_exists().map_err(|e| Error::io(&path, e))? {
+        if !exists(&path)? {
             return Ok(Self::default());
         }
         let doc = parse(&path)?;
@@ -211,13 +295,13 @@ impl Overrides {
     }
 }
 
-fn parse(path: &Path) -> Result<Document<String>> {
+pub fn parse(path: &Path) -> Result<Document<String>> {
     let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
     Document::parse(text).map_err(|e| Error::invalid(path, e))
 }
 
 /// Whether a name stays inside the folder it is joined to.
-fn is_file_name(name: &str) -> bool {
+pub fn is_file_name(name: &str) -> bool {
     !matches!(name, "" | "." | ".." | DIR) && !name.contains(['/', '\\', '\0'])
 }
 

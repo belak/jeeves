@@ -1,59 +1,63 @@
+mod commands;
 mod core;
 mod kinds;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::core::{Error, Library, Result, compare, render};
+use crate::core::{Error, Result};
 
 /// Keeps folders of media matching their metadata.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
+    /// Run as if started in this folder
+    #[arg(short = 'C', value_name = "DIR", global = true)]
+    dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Make an item's files match its lockfile and overrides
-    Fix {
-        /// Stop after showing the changes
-        #[arg(long)]
-        dry_run: bool,
-        /// The item's folder, or anything inside it
-        #[arg(default_value = ".")]
-        item: PathBuf,
+    /// Make the current folder a library
+    Init {
+        /// What it holds: music
+        kind: String,
     },
+    /// List items that are out of date or have missing files
+    Status {
+        /// Folders to look in
+        #[arg(default_value = ".")]
+        paths: Vec<PathBuf>,
+    },
+    /// Make files match their lockfile and overrides
+    Fix(commands::Fix),
 }
 
 fn main() -> ExitCode {
-    let Command::Fix { dry_run, item } = Cli::parse().command;
-    match fix(&item, dry_run) {
-        Ok(screen) => {
-            print!("{screen}");
-            ExitCode::SUCCESS
-        }
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("error: {e}");
-            if let Some(help) = e.help() {
-                eprintln!("help: {help}");
-            }
+            commands::report(&e);
             ExitCode::FAILURE
         }
     }
 }
 
-fn fix(item: &Path, dry_run: bool) -> Result<String> {
-    if !dry_run {
-        return Err(Error::Other(
-            "writing isn't supported yet, only --dry-run".into(),
-        ));
+/// Returns whether everything went well. Errors about single items have been
+/// reported already.
+fn run(cli: Cli) -> Result<bool> {
+    if let Some(dir) = cli.dir {
+        std::env::set_current_dir(&dir).map_err(|e| Error::io(&dir, e))?;
     }
-    let library = Library::find(item, kinds::find)?;
-    let item = library.find_item(item)?;
-    let changes = compare(&library, &item)?;
-    Ok(render(&item, &changes))
+    match cli.command {
+        Command::Init { kind } => commands::init(&kind),
+        Command::Status { paths } => commands::status(&paths),
+        Command::Fix(fix) => fix.run(),
+    }
 }

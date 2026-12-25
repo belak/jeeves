@@ -46,7 +46,7 @@ pub fn diff(schema: &Schema, current: &Item, desired: &Item) -> Vec<Change> {
             .collect();
 
         let same = values.windows(2).all(|pair| pair[0] == pair[1]);
-        if def.scope == Scope::Item && same {
+        if def.scope != Scope::File && same {
             if let Some((before, after)) = values.into_iter().next()
                 && before != after
             {

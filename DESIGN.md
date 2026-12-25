@@ -4,7 +4,7 @@ Jeeves is a command-line tool that keeps folders of media matching their
 metadata. It imports music, books, and eventually video into a tidy archive,
 and builds smaller converted copies for players and e-readers.
 
-Status: the first milestone is built. Anything marked *(proposed)* fills
+Status: the first two milestones are built. Anything marked *(proposed)* fills
 a gap and hasn't been discussed in detail.
 
 The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
@@ -119,8 +119,11 @@ path = [
   "{{ albumartist }}",
   "{{ album }}{% if year %} ({{ year }}){% endif %}",
 ]
-file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}"
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}{% if compilation and artist %} ({{ artist }}){% endif %}"
+ascii = false   # true spells names without accents or other scripts
 ```
+
+As in turnip, `ascii` changes names but not tags: `Ágætis` becomes `Agaetis`.
 
 Templates use Jinja syntax through MiniJinja. Each level is rendered and made
 safe separately, so a `/` in a title can't create a folder. Field names not in
@@ -176,7 +179,7 @@ lockfile. Jeeves never guesses.
 | Name exists | That's the file |
 | Name exists, but its audio hash is different | Error. Two files may have been swapped |
 | Name is missing | Error. Nothing in the item is changed |
-| File isn't in the lockfile | Listed as unmanaged and left alone |
+| File isn't in the lockfile | Left alone, with a warning if it is media |
 
 Renaming managed files outside Jeeves isn't supported. The error lists the
 missing name and any unmanaged files in the folder, so the user can rename the
@@ -298,7 +301,8 @@ folder that is already inside a library.
 ### status
 
 Changes nothing and uses no network. It gives one summary per item; `fix`
-shows the details.
+shows the details. An item with an error doesn't stop the others, here or in
+`fix`, but the exit code is 1.
 
 ### rm
 
@@ -322,6 +326,11 @@ The `--metadata` and `--yes` behavior is *(proposed)*.
 
 Uses only the lockfile and overrides for metadata, so an edit on MusicBrainz
 never changes a library unexpectedly.
+
+An item isn't moved to a folder that already exists, into itself, or into another
+item. Parent folders left empty are removed. On a filesystem that ignores letter
+case, a parent folder that other items share keeps the spelling it has, since
+items that disagree would otherwise rename it back and forth.
 
 ### update
 
@@ -416,6 +425,8 @@ replaces.
   more than 3 seconds are shown as a warning.
 - **Tags:** fields in the schema are written, and any other tag is removed. The
   review shows every value that would be lost.
+- **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1 and APE tags are removed
+  like any other tag, and shown first.
 - **ReplayGain:** track and album values, following the same standard as
   `rsgain`.
 - **Cover:** `cover.jpg` or `cover.png` in the item folder is the original.
@@ -480,7 +491,12 @@ normalizing, then converted at the edge.
 ```rust
 pub trait Kind {
     fn schema(&self) -> &'static Schema;
+    fn default_config(&self) -> &'static str;       // for `init`
+    fn is_media(&self, name: &str) -> bool;
     fn read(&self, path: &Path) -> Result<FileData>;
+    fn hash(&self, path: &Path) -> Result<ContentHash>;
+    fn can_write(&self) -> bool;
+    fn write(&self, path: &Path, fields: &Fields) -> Result<()>;
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
     fn derive(&self, item: Item) -> Item;
 
@@ -488,13 +504,13 @@ pub trait Kind {
     fn convert(&self, input: &Path, staging: &Path) -> Result<()>;
     fn search(&self, current: &Item) -> Result<Vec<Candidate>>;
     fn fetch(&self, id: &MetadataId) -> Result<Item>;
-    fn write(&self, path: &Path, file: &File) -> Result<()>;
 }
 ```
 
 `read` takes one file rather than the folder, because only the lockfile knows
 which files are managed and what their keys are. It returns the file's fields, and
-its hash only if that is quick to read.
+its hash only if that is quick to read. `write` is given a copy, and core reads it
+back before using it.
 
 The schema lists a kind's fields and their types, which ones describe the whole
 item, which are required, which are calculated, and the settings `[normalize]`
@@ -520,7 +536,8 @@ pub enum Change {
 - Match quality, such as track lengths against the release, is evidence. It is
   shown beside the changes but isn't one.
 - The screen shows shared changes once, then per-file exceptions, then a count
-  of what is hidden.
+  of what is hidden. IDs, sort names, and totals are hidden unless a value would
+  be lost. `--all` shows them.
 
 ### Safe writes
 
@@ -528,11 +545,16 @@ Copy to staging, write, verify, then rename over the original. A crash leaves
 the old file or the new one, never a mix. Refuse files that changed since they
 were read. Hold a per-item guard while writing.
 
-The order is: write the files, save their new hashes, then rename them.
+The order is: write the files, save their new hashes, then rename them. Writing
+music tags doesn't change the hashes, so there is nothing to save for music.
 
 Renames are written to the item's `.jeeves/pending.toml` first and removed from
 it once the lockfile is updated. They must handle files swapping names, and
-changes of letter case on macOS. If Jeeves is interrupted, the next run finishes them.
+changes of letter case on macOS, so every file first moves to a folder in
+`.jeeves` and then to its new name. `pending.toml` says which of the two steps is
+under way, which is enough to tell where each file is. If Jeeves is interrupted,
+the next `fix` finishes them. Until then, `status` and `--dry-run` report the item
+as interrupted.
 
 Copying a large video just to change its tags is slow, so Jeeves doesn't write
 tags to video files. Their metadata lives in the file name and lockfile.
@@ -551,8 +573,10 @@ can be replaced.
 | Loudness | `ebur128` |
 | HTTP | `ureq` |
 | Config | `toml_edit` |
+| Audio hashes | `md-5` |
+| Renames that never replace a file | `rustix` |
 | Templates | `minijinja` |
-| File names | `regex`, `unicode-normalization` |
+| File names | `any_ascii`, `regex`, `unicode-normalization` |
 | EPUB | `zip`, `quick-xml` |
 | Command line | `clap` |
 | FLAC encoding | `flac`, then verify the audio MD5 |
@@ -626,8 +650,9 @@ Each milestone is usable or testable by itself. Stop after each one for review.
    FLAC only. Keep the EPUB as a permanent test, so core
    doesn't drift towards music.
 2. **`init`, `status`, and `fix` for music**, including MP3, with safe writes
-   and the review screen. Done when the settled, crash, and no-guessing tests
-   pass.
+   and the review screen. Done when the settled, crash, and no-guessing
+   tests pass. Existing covers and ReplayGain values are left alone until
+   milestone 4.
 3. **`import`, `edit`, `update`, and `rm` for music**, with MusicBrainz.
    Done when an album can go from a rip to a settled item.
 4. **Cover art, ReplayGain, and compression.** Done when every difference from

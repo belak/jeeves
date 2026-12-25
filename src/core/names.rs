@@ -22,12 +22,14 @@ const FILE: &str = "file";
 pub struct Names {
     env: Environment<'static>,
     folders: Vec<String>,
+    ascii: bool,
 }
 
 impl Names {
     pub fn new(
         folders: &[String],
         file: &str,
+        ascii: bool,
         schema: &Schema,
     ) -> Result<Self, String> {
         let mut env = Environment::new();
@@ -38,7 +40,11 @@ impl Names {
             ids.push(id);
         }
         add(&mut env, FILE, file, schema, false)?;
-        Ok(Names { env, folders: ids })
+        Ok(Names {
+            env,
+            folders: ids,
+            ascii,
+        })
     }
 
     /// Sets the item's folder and its files' names from their fields, with
@@ -51,7 +57,7 @@ impl Names {
         let mut path = PathBuf::new();
         for id in &self.folders {
             let name = self.render(id, &item.fields, &overrides.item)?;
-            path.push(checked(&name, "")?);
+            path.push(checked(&name, "", self.ascii)?);
         }
 
         let mut names = Vec::new();
@@ -65,7 +71,7 @@ impl Names {
             }
             let name = self
                 .render(FILE, &fields, &seen_as)
-                .and_then(|name| checked(&name, &extension(file)))
+                .and_then(|name| checked(&name, &extension(file), self.ascii))
                 .map_err(|e| format!("{}: {e}", file.key))?;
 
             if let Some(other) = seen.insert(fold(&name), &file.key) {
@@ -164,11 +170,14 @@ fn extension(file: &File) -> String {
 }
 
 /// Makes one rendered name safe, adds the extension, and checks the length.
-fn checked(rendered: &str, ext: &str) -> Result<String, String> {
+fn checked(rendered: &str, ext: &str, ascii: bool) -> Result<String, String> {
     if rendered.is_empty() {
         return Err("name is empty".into());
     }
-    let name = safe(rendered) + ext;
+    let name = match ascii {
+        true => safe(&to_ascii(rendered)),
+        false => safe(rendered),
+    } + ext;
     if name.len() > MAX_NAME_BYTES {
         return Err(format!(
             "name is {} bytes, over the limit of {MAX_NAME_BYTES}: {name}",
@@ -198,6 +207,39 @@ static REPLACE: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .into()
 });
 
+/// Spells a name in ASCII, as in "Agaetis" for "Ágætis". A symbol becomes its
+/// name, set apart from the letters beside it: "I❤NY" is "I Heart NY".
+fn to_ascii(name: &str) -> String {
+    let mut out = String::new();
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        let ascii = any_ascii::any_ascii_char(c);
+        let symbol = ascii
+            .strip_prefix(':')
+            .and_then(|s| s.strip_suffix(':'))
+            .filter(|s| !s.is_empty() && !s.contains([':', ' ']));
+        let Some(symbol) = symbol else {
+            out.push_str(ascii);
+            continue;
+        };
+        if out.ends_with(|c: char| c.is_ascii_alphanumeric()) {
+            out.push(' ');
+        }
+        for (i, word) in symbol.split('_').enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            let (first, rest) = word.split_at(word.len().min(1));
+            out.push_str(&first.to_ascii_uppercase());
+            out.push_str(rest);
+        }
+        if chars.peek().is_some_and(|c| c.is_alphanumeric()) {
+            out.push(' ');
+        }
+    }
+    out
+}
+
 fn safe(name: &str) -> String {
     let mut out = name.to_owned();
     for (pattern, with) in REPLACE.iter() {
@@ -211,7 +253,7 @@ fn safe(name: &str) -> String {
 
 /// A form in which names that some filesystems treat as the same are equal.
 /// Going through upper case makes "ß" match "SS".
-fn fold(name: &str) -> String {
+pub fn fold(name: &str) -> String {
     name.nfc().collect::<String>().to_uppercase().to_lowercase()
 }
 
@@ -251,11 +293,31 @@ mod tests {
         }
     }
 
+    /// Cases from turnip's `TestASCII`.
+    #[test]
+    fn ascii_matches_turnip() {
+        for (name, want) in [
+            ("Sigur Rós", "Sigur Ros"),
+            ("Ágætis byrjun", "Agaetis byrjun"),
+            ("Straße ½", "Strasse 1-2"),
+            ("\u{271d}", "Cross"),
+            ("\u{271d} (2007)", "Cross (2007)"),
+            ("I \u{2764} NY", "I Heart NY"),
+            ("I\u{2764}NY", "I Heart NY"),
+            ("I \u{2764}\u{fe0f} NY", "I Heart NY"),
+            ("(\u{271d})", "(Cross)"),
+            ("\u{2605}", "_"),
+            ("?", "_"),
+        ] {
+            assert_eq!(checked(name, "", true).unwrap(), want, "{name:?}");
+        }
+    }
+
     #[test]
     fn length_limit_counts_the_extension() {
-        assert!(checked(&"a".repeat(195), ".flac").is_ok());
-        assert!(checked(&"a".repeat(196), ".flac").is_err());
-        assert!(checked(&"\u{e9}".repeat(98), ".flac").is_err());
+        assert!(checked(&"a".repeat(195), ".flac", false).is_ok());
+        assert!(checked(&"a".repeat(196), ".flac", false).is_err());
+        assert!(checked(&"\u{e9}".repeat(98), ".flac", false).is_err());
     }
 
     #[test]

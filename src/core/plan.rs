@@ -2,28 +2,74 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::config::{DIR, Lock, Overrides};
+use super::cache::Cache;
+use super::config::{DIR, Lock, Overrides, lock_path};
 use super::diff::{Change, diff};
-use super::{Error, Fields, File, Item, Library, Result};
+use super::files::{Stat, exists, same};
+use super::names::fold;
+use super::pending::Pending;
+use super::{
+    ContentHash, Error, Fields, File, FileHash, Item, Library, Result, folders,
+};
 
 /// The changes that would make an item match its lockfile and overrides.
-/// `item` is relative to the library root.
-pub fn compare(library: &Library, item: &Path) -> Result<Vec<Change>> {
+pub struct Plan {
+    /// The item's folder, relative to the library root.
+    pub item: PathBuf,
+    pub changes: Vec<Change>,
+    /// Media in the folder that isn't in the lockfile.
+    pub unmanaged: Vec<String>,
+    pub(super) desired: Item,
+    /// The files on disk, in the order of the item's.
+    pub(super) files: Vec<Found>,
+}
+
+/// A managed file as it was when read.
+pub(super) struct Found {
+    pub path: PathBuf,
+    pub stat: Stat,
+    pub hash: ContentHash,
+    /// Whether calculating the hash is worth avoiding.
+    pub slow: bool,
+}
+
+pub fn plan(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
+    let dir = library.root.join(item);
+    if Pending::exists(&dir)? {
+        return Err(Error::Interrupted(item.to_owned()));
+    }
     let schema = library.kind.schema();
     let lock = Lock::load(&library.root, item, schema)?;
     let overrides = Overrides::load(&library.root, &lock, schema)?;
-    let current = read(library, &lock)?;
-    let desired = desired(library, lock.item, &overrides)
+    let (current, files, unmanaged) = read(library, cache, &lock)?;
+
+    let mut desired = desired(library, lock.item, &overrides)
         .map_err(|e| Error::invalid(item, e))?;
-    Ok(diff(schema, &current, &desired))
+    desired.path = folders::settle(&library.root, item, &desired.path)?;
+    check_free(library, item, &desired, &unmanaged)?;
+
+    Ok(Plan {
+        item: item.to_owned(),
+        changes: diff(schema, &current, &desired),
+        unmanaged: unmanaged
+            .into_iter()
+            .filter(|name| library.kind.is_media(name))
+            .collect(),
+        desired,
+        files,
+    })
 }
 
-/// Reads the files the lockfile names.
-fn read(library: &Library, lock: &Lock) -> Result<Item> {
+/// Reads the files the lockfile names. Also returns the names of the others.
+fn read(
+    library: &Library,
+    cache: &Cache,
+    lock: &Lock,
+) -> Result<(Item, Vec<Found>, Vec<String>)> {
     let item = &lock.item;
     let dir = library.root.join(&item.path);
 
@@ -46,19 +92,37 @@ fn read(library: &Library, lock: &Lock) -> Result<Item> {
             None => missing.push((file.key.clone(), file.name.clone())),
         }
     }
+    let unmanaged: Vec<_> = found.into_keys().collect();
     if !missing.is_empty() {
         return Err(Error::Mismatch {
             item: item.path.clone(),
             missing,
-            unmanaged: found.into_keys().collect(),
+            unmanaged,
         });
     }
 
     let mut files = Vec::new();
+    let mut on_disk = Vec::new();
+    let mut hashed = Vec::new();
     for (file, path) in managed {
+        // Taken first, so that a change while reading isn't missed.
+        let stat = Stat::of(&path)?;
         let data = library.kind.read(&path)?;
         let expected = &lock.hashes[&file.key];
-        if let Some(hash) = data.hash.filter(|hash| hash != expected) {
+        let slow = matches!(data.hash, FileHash::Slow);
+        let hash = match data.hash {
+            FileHash::Quick(hash) => Some(hash),
+            FileHash::Slow => {
+                let hash = match cache.get(&dir, &file.name, &stat) {
+                    Some(hash) => hash,
+                    None => library.kind.hash(&path)?,
+                };
+                hashed.push((file.name.clone(), stat, hash.clone()));
+                Some(hash)
+            }
+            FileHash::Unstable => None,
+        };
+        if let Some(hash) = hash.filter(|hash| hash != expected) {
             return Err(Error::WrongContent {
                 path: item.path.join(&file.name),
                 key: file.key.clone(),
@@ -72,12 +136,24 @@ fn read(library: &Library, lock: &Lock) -> Result<Item> {
             fields: data.fields,
             extra: data.extra,
         });
+        on_disk.push(Found {
+            path,
+            stat,
+            hash: expected.clone(),
+            slow,
+        });
     }
-    Ok(Item {
-        path: item.path.clone(),
+    if !hashed.is_empty() {
+        cache.put(&dir, &hashed);
+    }
+
+    let path = item.path.to_string_lossy().nfc().collect::<String>();
+    let item = Item {
+        path: path.into(),
         fields: Fields::new(),
         files,
-    })
+    };
+    Ok((item, on_disk, unmanaged))
 }
 
 /// What an item should be, from the metadata source's values.
@@ -121,4 +197,45 @@ fn override_fields(item: &mut Item, overrides: &Overrides) {
             file.fields.extend(fields.clone());
         }
     }
+}
+
+/// Checks that nothing else has the names an item is about to get.
+fn check_free(
+    library: &Library,
+    item: &Path,
+    desired: &Item,
+    unmanaged: &[String],
+) -> Result<()> {
+    for file in &desired.files {
+        let name = fold(&file.name);
+        if let Some(other) = unmanaged.iter().find(|n| fold(n) == name) {
+            return Err(Error::invalid(
+                item,
+                format!("{} needs a name that is taken: {other}", file.key),
+            ));
+        }
+    }
+
+    let root = &library.root;
+    let target = &desired.path;
+    let taken = |problem: &str| {
+        let target = target.display();
+        Err(Error::invalid(item, format!("{problem}: {target}")))
+    };
+    if exists(&root.join(target))?
+        && !same(&root.join(target), &root.join(item))
+    {
+        return taken("the folder it needs already exists");
+    }
+    for above in target.ancestors().skip(1) {
+        if above == item {
+            return taken("its folder can't move inside itself");
+        }
+        if !above.as_os_str().is_empty()
+            && exists(&lock_path(&root.join(above)))?
+        {
+            return taken("the folder it needs is inside another item");
+        }
+    }
+    Ok(())
 }

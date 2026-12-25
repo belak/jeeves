@@ -54,8 +54,14 @@ impl ContentHash {
         ok.then(|| ContentHash(s.to_owned()))
     }
 
-    pub fn flac_md5(md5: u128) -> Self {
-        ContentHash(format!("flac-md5:{md5:032x}"))
+    pub fn digest(method: &str, digest: &[u8]) -> Self {
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        ContentHash(format!("{method}:{hex}"))
+    }
+
+    /// The digest, without the prefix.
+    pub fn hex(&self) -> &str {
+        self.0.split_once(':').map_or("", |(_, digest)| digest)
     }
 }
 

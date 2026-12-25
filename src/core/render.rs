@@ -1,48 +1,111 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use super::Value;
 use super::diff::Change;
+use super::{FileKey, Schema, Value};
 
-/// Draws the changes to one item.
-pub fn render(item: &Path, changes: &[Change]) -> String {
-    let mut out = format!("{}\n", printable(&item.to_string_lossy()));
+/// One change as drawn, for every file that has it.
+struct Entry<'a> {
+    /// Empty when the change is to the whole item.
+    files: Vec<&'a FileKey>,
+    name: &'a str,
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
+/// Draws the changes to one item: those to all of it, then those that several
+/// files share, then the rest by file. Bookkeeping is only counted, unless
+/// `all` is set or a value would be lost.
+pub fn render(
+    schema: &Schema,
+    item: &Path,
+    changes: &[Change],
+    all: bool,
+) -> String {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut hidden = 0;
     for change in changes {
-        let (file, name, before, after) = match change {
-            Change::Set {
-                file,
-                field,
-                before,
-                after,
-            } => (file.as_ref(), *field, lines(before), lines(after)),
-            Change::Drop { file, name, value } => {
-                (Some(file), name.as_str(), value_lines(value), vec![])
-            }
-            Change::Rename { file, from, to } => (
-                file.as_ref(),
-                if file.is_some() { "filename" } else { "folder" },
-                vec![from.to_string_lossy().into_owned()],
-                vec![to.to_string_lossy().into_owned()],
-            ),
-        };
-
-        out.push_str("  ");
-        if let Some(key) = file {
-            let _ = write!(out, "{} ", printable(&key.0));
+        let entry = entry(change);
+        let detail = schema.field(entry.name).is_some_and(|f| f.detail);
+        if detail && !all && !entry.after.is_empty() {
+            hidden += 1;
+            continue;
         }
-        let _ = writeln!(out, "{}:", printable(name));
-        for (sign, values) in [('-', before), ('+', after)] {
+        let shared = entries.iter_mut().find(|e| {
+            !e.files.is_empty()
+                && !entry.files.is_empty()
+                && e.name == entry.name
+                && e.before == entry.before
+                && e.after == entry.after
+        });
+        match shared {
+            Some(shared) => shared.files.extend(entry.files),
+            None => entries.push(entry),
+        }
+    }
+    entries.sort_by_key(|e| match e.files.len() {
+        0 => 0,
+        1 => 2,
+        _ => 1,
+    });
+
+    let mut out = format!("{}\n", printable(&item.to_string_lossy()));
+    for entry in entries {
+        let keys: Vec<_> =
+            entry.files.iter().map(|key| printable(&key.0)).collect();
+        out.push_str("  ");
+        if !keys.is_empty() {
+            let _ = write!(out, "{} ", keys.join(", "));
+        }
+        let _ = writeln!(out, "{}:", printable(entry.name));
+        for (sign, values) in [('-', entry.before), ('+', entry.after)] {
             for value in values {
                 let _ = writeln!(out, "    {sign} {}", printable(&value));
             }
         }
     }
-    let _ = match changes.len() {
-        0 => writeln!(out, "\nno changes"),
-        1 => writeln!(out, "\n1 change"),
-        n => writeln!(out, "\n{n} changes"),
-    };
+    let _ = write!(out, "\n{}", count(changes.len(), "change"));
+    if hidden > 0 {
+        let _ = write!(out, ", {hidden} not shown (use --all)");
+    }
+    out.push('\n');
     out
+}
+
+/// "1 change", "2 changes".
+pub fn count(n: usize, noun: &str) -> String {
+    match n {
+        1 => format!("1 {noun}"),
+        _ => format!("{n} {noun}s"),
+    }
+}
+
+fn entry(change: &Change) -> Entry<'_> {
+    match change {
+        Change::Set {
+            file,
+            field,
+            before,
+            after,
+        } => Entry {
+            files: file.iter().collect(),
+            name: field,
+            before: lines(before),
+            after: lines(after),
+        },
+        Change::Drop { file, name, value } => Entry {
+            files: vec![file],
+            name,
+            before: value_lines(value),
+            after: vec![],
+        },
+        Change::Rename { file, from, to } => Entry {
+            files: file.iter().collect(),
+            name: if file.is_some() { "filename" } else { "folder" },
+            before: vec![from.to_string_lossy().into_owned()],
+            after: vec![to.to_string_lossy().into_owned()],
+        },
+    }
 }
 
 fn lines(value: &Option<Value>) -> Vec<String> {
@@ -61,7 +124,7 @@ fn value_lines(value: &Value) -> Vec<String> {
 
 /// Indents text of several lines, and escapes control characters so that a
 /// tag can't drive the terminal.
-fn printable(s: &str) -> String {
+pub fn printable(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         match c {

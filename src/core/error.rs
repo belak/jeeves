@@ -21,6 +21,10 @@ pub enum Error {
         expected: String,
         found: String,
     },
+    /// Renames were cut short, and `fix` has to finish them.
+    Interrupted(PathBuf),
+    /// Something changed after its changes were worked out.
+    Changed(PathBuf),
     /// A file that can't be used as it is.
     Invalid {
         path: PathBuf,
@@ -58,6 +62,10 @@ impl Error {
             Error::WrongContent { .. } => {
                 Some("check whether two files were swapped")
             }
+            Error::Interrupted(_) => {
+                Some("run `jeeves fix` to finish renaming its files")
+            }
+            Error::Changed(_) => Some("run it again to see what is needed now"),
             _ => None,
         }
     }
@@ -92,6 +100,12 @@ impl fmt::Display for Error {
                  \n  expected: {expected}\n  found: {found}",
                 path.display()
             ),
+            Error::Interrupted(path) => {
+                write!(f, "{}: an earlier run was interrupted", path.display())
+            }
+            Error::Changed(path) => {
+                write!(f, "{}: changed since it was read", path.display())
+            }
             Error::Invalid { path, problem } => {
                 write!(f, "{}: {problem}", path.display())
             }

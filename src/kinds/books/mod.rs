@@ -6,7 +6,8 @@ mod epub;
 use std::path::Path;
 
 use crate::core::{
-    FieldDef, FileData, Item, Kind, Result, Role, Schema, Scope, Settings, Type,
+    ContentHash, Error, FieldDef, Fields, FileData, FileHash, Item, Kind,
+    Result, Role, Schema, Scope, Settings, Type,
 };
 use book::Book;
 
@@ -19,6 +20,7 @@ const fn field(name: &'static str, ty: Type) -> FieldDef {
         scope: Scope::Item,
         role: Role::Stored,
         required: false,
+        detail: false,
     }
 }
 
@@ -48,13 +50,34 @@ impl Kind for Books {
         &SCHEMA
     }
 
+    fn default_config(&self) -> &'static str {
+        include_str!("library.toml")
+    }
+
+    fn is_media(&self, name: &str) -> bool {
+        let ext = Path::new(name).extension().unwrap_or_default();
+        ext.eq_ignore_ascii_case("epub")
+    }
+
     fn read(&self, path: &Path) -> Result<FileData> {
         let book = epub::read(path)?;
         Ok(FileData {
-            hash: None,
+            hash: FileHash::Unstable,
             fields: book.into(),
             extra: Vec::new(),
         })
+    }
+
+    fn hash(&self, path: &Path) -> Result<ContentHash> {
+        Err(Error::invalid(path, "books can't be hashed yet"))
+    }
+
+    fn can_write(&self) -> bool {
+        false
+    }
+
+    fn write(&self, path: &Path, _: &Fields) -> Result<()> {
+        Err(Error::invalid(path, "books can't be written yet"))
     }
 
     /// Books have no tidy-up rules yet.

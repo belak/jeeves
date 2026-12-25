@@ -1,14 +1,19 @@
-//! Albums of FLAC files.
+//! Albums of FLAC files, and MP3s for what was only released that way.
 
 mod album;
+mod flac;
+mod mp3;
 mod tags;
 
 use std::collections::BTreeMap;
+use std::io::{self, Read};
 use std::path::Path;
 
+use md5::{Digest, Md5};
+
 use crate::core::{
-    FieldDef, FileData, Item, Kind, Result, Role, Schema, Scope, Setting,
-    Settings, Type, Value,
+    ContentHash, Error, FieldDef, Fields, FileData, FileHash, Item, Kind,
+    Result, Role, Schema, Scope, Setting, Settings, Type, Value,
 };
 use album::Album;
 
@@ -21,12 +26,20 @@ const fn field(name: &'static str, ty: Type, scope: Scope) -> FieldDef {
         scope,
         role: Role::Stored,
         required: false,
+        detail: false,
     }
 }
 
 const fn required(field: FieldDef) -> FieldDef {
     FieldDef {
         required: true,
+        ..field
+    }
+}
+
+const fn detail(field: FieldDef) -> FieldDef {
+    FieldDef {
+        detail: true,
         ..field
     }
 }
@@ -41,17 +54,21 @@ static SCHEMA: Schema = Schema {
     fields: &[
         required(field("album", Type::Text, Scope::Item)),
         required(field("albumartist", Type::Text, Scope::Item)),
-        field("albumartist_sort", Type::Text, Scope::Item),
+        detail(field("albumartist_sort", Type::Text, Scope::Item)),
         field("genre", Type::Text, Scope::Item),
         field("date", Type::Date, Scope::Item),
         role(Role::NameOnly, field("year", Type::Int, Scope::Item)),
         field("original_date", Type::Date, Scope::Item),
+        role(
+            Role::NameOnly,
+            field("original_year", Type::Int, Scope::Item),
+        ),
         field("compilation", Type::Bool, Scope::Item),
         // The release's disc count. Without one, the highest disc number.
-        field("discs", Type::Int, Scope::Item),
-        field("mb_albumid", Type::Text, Scope::Item),
-        field("mb_albumartistid", Type::List, Scope::Item),
-        field("mb_releasegroupid", Type::Text, Scope::Item),
+        detail(field("discs", Type::Int, Scope::Item)),
+        detail(field("mb_albumid", Type::Text, Scope::Item)),
+        detail(field("mb_albumartistid", Type::List, Scope::Item)),
+        detail(field("mb_releasegroupid", Type::Text, Scope::Item)),
         required(field("title", Type::Text, Scope::File)),
         field("artist", Type::Text, Scope::Shared),
         // Names and the phrases joining them, alternating, as in
@@ -61,18 +78,18 @@ static SCHEMA: Schema = Schema {
             field("artist_credit", Type::List, Scope::Shared),
         ),
         field("composer", Type::Text, Scope::Shared),
-        field("composer_sort", Type::Text, Scope::Shared),
+        detail(field("composer_sort", Type::Text, Scope::Shared)),
         field("disc", Type::Int, Scope::Shared),
         field("number", Type::Int, Scope::File),
-        role(
+        detail(role(
             Role::Derived,
             field("disc_tracks", Type::Int, Scope::Shared),
-        ),
+        )),
         field("lyrics", Type::Text, Scope::File),
         field("comment", Type::Text, Scope::Shared),
-        field("mb_trackid", Type::Text, Scope::File),
-        field("mb_releasetrackid", Type::Text, Scope::File),
-        field("mb_artistid", Type::List, Scope::Shared),
+        detail(field("mb_trackid", Type::Text, Scope::File)),
+        detail(field("mb_releasetrackid", Type::Text, Scope::File)),
+        detail(field("mb_artistid", Type::List, Scope::Shared)),
     ],
     settings: &[Setting {
         name: FEATURED,
@@ -85,8 +102,51 @@ impl Kind for Music {
         &SCHEMA
     }
 
+    fn default_config(&self) -> &'static str {
+        include_str!("library.toml")
+    }
+
+    fn is_media(&self, name: &str) -> bool {
+        Format::of(Path::new(name)).is_ok()
+    }
+
     fn read(&self, path: &Path) -> Result<FileData> {
-        tags::read(path, &SCHEMA)
+        let (tags, mut more, hash) = match Format::of(path)? {
+            Format::Flac => {
+                let (tags, hash) = flac::read(path)?;
+                (tags, Vec::new(), FileHash::Quick(hash))
+            }
+            Format::Mp3 => {
+                let (tags, more) = mp3::read(path)?;
+                (tags, more, FileHash::Slow)
+            }
+        };
+        let (fields, mut extra) = tags::split(tags, &SCHEMA);
+        extra.append(&mut more);
+        Ok(FileData {
+            hash,
+            fields,
+            extra,
+        })
+    }
+
+    fn hash(&self, path: &Path) -> Result<ContentHash> {
+        match Format::of(path)? {
+            Format::Flac => Ok(flac::read(path)?.1),
+            Format::Mp3 => mp3::hash(path),
+        }
+    }
+
+    fn can_write(&self) -> bool {
+        true
+    }
+
+    fn write(&self, path: &Path, fields: &Fields) -> Result<()> {
+        let tags = tags::join(fields);
+        match Format::of(path)? {
+            Format::Flac => flac::write(path, tags),
+            Format::Mp3 => mp3::write(path, tags),
+        }
     }
 
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item> {
@@ -125,17 +185,61 @@ impl Kind for Music {
                 .entry("discs".into())
                 .or_insert(Value::Int(last));
         }
-        if let Some(year) = item.fields.get("date").and_then(super::year) {
-            item.fields.insert("year".into(), year);
+        for (date, name) in
+            [("date", "year"), ("original_date", "original_year")]
+        {
+            if let Some(year) = item.fields.get(date).and_then(super::year) {
+                item.fields.insert(name.into(), year);
+            }
         }
         item
     }
 }
 
+enum Format {
+    Flac,
+    Mp3,
+}
+
+impl Format {
+    fn of(path: &Path) -> Result<Self> {
+        let ext = path.extension().unwrap_or_default();
+        if ext.eq_ignore_ascii_case("flac") {
+            Ok(Format::Flac)
+        } else if ext.eq_ignore_ascii_case("mp3") {
+            Ok(Format::Mp3)
+        } else {
+            Err(Error::invalid(path, "not a FLAC or MP3 file"))
+        }
+    }
+}
+
+fn unreadable(problem: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, problem)
+}
+
+/// The MD5 of the rest of a file.
+fn digest(file: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut hash = Md5::new();
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok(hash.finalize().to_vec()),
+            n => hash.update(&buffer[..n]),
+        }
+    }
+}
+
+/// The size in an ID3v2 header, which uses seven bits of each byte.
+fn syncsafe(bytes: &[u8]) -> u64 {
+    let bytes = bytes[..4].iter();
+    bytes.fold(0, |n, b| n << 7 | u64::from(b & 0x7f))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{Fields, File, FileKey};
+    use crate::core::{File, FileKey};
 
     fn text(s: &str) -> Value {
         Value::Text(s.into())

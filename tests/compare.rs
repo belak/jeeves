@@ -1,26 +1,13 @@
 //! Compares generated media with hand-written lockfiles, through the binary.
 
-use std::collections::BTreeMap;
+mod common;
+
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use tempfile::TempDir;
+use common::{ALBUM, Library, MUSIC, kind_of_blue, settled, tags};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
-
-const MUSIC: &str = r#"
-version = 1
-kind = "music"
-
-[names]
-path = [
-  "{{ albumartist }}",
-  "{{ album }}{% if year %} ({{ year }}){% endif %}",
-]
-file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}"
-"#;
 
 const BOOKS: &str = r#"
 version = 1
@@ -31,165 +18,10 @@ path = ["{{ author | join(', ') }}", "{{ title }}"]
 file = "{{ title }}"
 "#;
 
-const ALBUM: &str = "Miles Davis/Kind of Blue (1959)";
-
-struct Library {
-    // Holds the folder open until the test ends.
-    _dir: TempDir,
-    root: PathBuf,
-}
-
-impl Library {
-    fn new(config: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_owned();
-        let library = Library { _dir: dir, root };
-        library.write(".jeeves/library.toml", config);
-        library
-    }
-
-    fn write(&self, path: &str, content: impl AsRef<[u8]>) {
-        let path = self.root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-
-    /// Runs a dry run on an item, and checks that it writes nothing.
-    fn run(&self, item: &str) -> Result<String, String> {
-        let before = snapshot(&self.root);
-        let out = Command::new(env!("CARGO_BIN_EXE_jeeves"))
-            .args(["fix", "--dry-run"])
-            .arg(self.root.join(item))
-            .output()
-            .unwrap();
-        assert_eq!(snapshot(&self.root), before, "a dry run wrote something");
-
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        if out.status.success() {
-            assert_eq!(stderr, "");
-            Ok(stdout)
-        } else {
-            assert_eq!(out.status.code(), Some(1), "{stderr}");
-            assert_eq!(stdout, "");
-            Err(stderr)
-        }
-    }
-
-    /// Writes a FLAC with the given tags, and returns its audio MD5.
-    fn flac(&self, path: &str, tone: i16, tags: &[(&str, &str)]) -> String {
-        self.write(path, "");
-        let path = self.root.join(path);
-        let pcm = path.with_extension("pcm");
-        let samples = (0..4410).map(|i| (i % 100) * tone);
-        let bytes: Vec<u8> = samples.flat_map(i16::to_le_bytes).collect();
-        fs::write(&pcm, bytes).unwrap();
-
-        let mut flac = Command::new("flac");
-        flac.args(["--silent", "--force", "--force-raw-format"])
-            .args(["--sign=signed", "--endian=little", "--channels=1"])
-            .args(["--bps=16", "--sample-rate=44100"])
-            .args(tags.iter().map(|(k, v)| format!("--tag={k}={v}")))
-            .arg("-o")
-            .args([&path, &pcm]);
-        assert!(flac.status().expect("flac is on PATH").success());
-        fs::remove_file(pcm).unwrap();
-
-        let out = Command::new("metaflac")
-            .arg("--show-md5sum")
-            .arg(&path)
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    }
-}
-
-/// Every file below a folder, with its content.
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            out.extend(snapshot(&path));
-        } else {
-            out.insert(path.clone(), fs::read(path).unwrap());
-        }
-    }
-    out
-}
-
-/// Tags that already match the lockfile `kind_of_blue` writes.
-fn tags<'a>(number: &'a str, title: &'a str) -> Vec<(&'a str, &'a str)> {
-    vec![
-        ("ALBUM", "Kind of Blue"),
-        ("ALBUMARTIST", "Miles Davis"),
-        ("DATE", "1959-08-17"),
-        ("DISCTOTAL", "1"),
-        ("TITLE", title),
-        ("ARTIST", "Miles Davis"),
-        ("DISCNUMBER", "1"),
-        ("TRACKNUMBER", number),
-        ("TRACKTOTAL", "2"),
-    ]
-}
-
-/// A library with an album of two tracks in `folder`, whose files have the
-/// given names and tags.
-fn kind_of_blue(
-    folder: &str,
-    files: [(&str, Vec<(&str, &str)>); 2],
-) -> Library {
-    let library = Library::new(MUSIC);
-    let mut lock = String::from(
-        r#"
-version = 1
-metadata = "musicbrainz:7e2d1c3a"
-fetched = 2026-12-24
-
-[item]
-album = "Kind of Blue"
-albumartist = "Miles Davis"
-date = "1959-08-17"
-"#,
-    );
-    let titles = ["So What", "Blue in Green"];
-    for (i, (name, tags)) in files.iter().enumerate() {
-        let number = i + 1;
-        let path = format!("{folder}/{name}");
-        let md5 = library.flac(&path, number as i16, tags);
-        let title = titles[i];
-        lock += &format!(
-            r#"
-[file."1-0{number}"]
-name = "{name}"
-hash = "flac-md5:{md5}"
-metadata_id = "track-{number}"
-title = "{title}"
-artist_credit = ["Miles Davis"]
-disc = 1
-number = {number}
-"#
-        );
-    }
-    library.write(&format!("{folder}/.jeeves/lock.toml"), lock);
-    library
-}
-
-fn settled() -> Library {
-    kind_of_blue(
-        ALBUM,
-        [
-            ("01. So What.flac", tags("1", "So What")),
-            ("02. Blue in Green.flac", tags("2", "Blue in Green")),
-        ],
-    )
-}
-
 #[test]
 fn settled_album_has_no_changes() {
     let library = settled();
-    let want = format!("{ALBUM}\n\nno changes\n");
-    assert_eq!(library.run(ALBUM).unwrap(), want);
+    assert_eq!(library.run(ALBUM).unwrap(), "no changes\n");
 }
 
 #[test]
@@ -238,6 +70,7 @@ Miles Davis/kob
     + 02. Blue in Green.flac
 
 8 changes
+
 ";
     assert_eq!(library.run("Miles Davis/kob").unwrap(), want);
 }
@@ -274,21 +107,14 @@ Miles Davis/Kind of Blue (1959)
   1-01 artist:
     - Miles Davis
     + Miles Davis Sextet
-  1-01 disc_tracks:
-    - 2
-    + 1
-  1-02 albumartist_sort:
-    + Evans, Bill
   1-02 artist:
     - Miles Davis
     + Bill Evans
   1-02 disc:
     - 1
-  1-02 disc_tracks:
-    - 2
-    + 1
 
-8 changes
+7 changes, 2 not shown (use --all)
+
 ";
     assert_eq!(library.run(ALBUM).unwrap(), want);
 }
@@ -310,7 +136,7 @@ fn item_settings_replace_the_library_settings() {
         &format!("{ALBUM}/.jeeves/overrides.toml"),
         "[normalize]\nfeatured_artists = \"none\"\n",
     );
-    assert!(library.run(ALBUM).unwrap().ends_with("\nno changes\n"));
+    assert!(library.run(ALBUM).unwrap().ends_with("no changes\n"));
 }
 
 #[test]
@@ -325,6 +151,7 @@ Miles Davis/Kind of Blue (1959)
     + 02. Blue.flac
 
 1 change
+
 ";
     assert_eq!(library.run(ALBUM).unwrap(), want);
 
@@ -332,6 +159,91 @@ Miles Davis/Kind of Blue (1959)
     let err = library.run(ALBUM).unwrap_err();
     let want = "[file.\"1-02\".names] unknown field: titel";
     assert!(err.contains(want), "{err}");
+}
+
+/// The rules of the library turnip manages, which have to give the same names.
+#[test]
+fn names_can_match_turnip() {
+    let library = settled();
+    let config = r#"
+version = 1
+kind = "music"
+
+[normalize]
+featured_artists = "title"
+
+[names]
+ascii = true
+path = [
+  """
+{%- if genre in ["Musical", "Soundtrack"] -%} Soundtracks
+{%- elif genre == "Video Game Music" -%} Game Soundtracks
+{%- else -%} {{ albumartist }}
+{%- endif -%}
+""",
+  """
+{{- album }}
+{%- set released = original_year or year %}
+{%- if released and album != "[Non-Album Tracks]" %} ({{ released }}){% endif -%}
+""",
+]
+file = """
+{%- if discs > 1 %}{{ disc }}.{% endif %}
+{%- if number is defined %}{{ '%02d' | format(number) }}. {% endif %}
+{{- title }}
+{%- if artist and artist not in [albumartist, "[unknown]"] %} ({{ artist }}){% endif -%}
+"""
+"#;
+    library.write(".jeeves/library.toml", config);
+    assert_eq!(library.run(ALBUM).unwrap(), "no changes\n");
+
+    for (item, track, folder, name) in [
+        (
+            "date = \"1997\"\noriginal_date = \"1959-08-17\"",
+            "artist = \"Bill Evans\"",
+            "Miles Davis/Kind of Blue (1959)",
+            "02. Blue in Green (Bill Evans)",
+        ),
+        (
+            "genre = \"Musical\"",
+            "artist = \"[unknown]\"",
+            "Soundtracks/Kind of Blue (1959)",
+            "02. Blue in Green",
+        ),
+        (
+            "genre = \"Video Game Music\"\nalbum = \"Ágætis\"",
+            "disc = 2",
+            "Game Soundtracks/Agaetis (1959)",
+            "2.02. Blue in Green",
+        ),
+        (
+            "album = \"[Non-Album Tracks]\"",
+            "number = \"\"",
+            "Miles Davis/[Non-Album Tracks]",
+            "Blue in Green",
+        ),
+    ] {
+        library.write(
+            &format!("{ALBUM}/.jeeves/overrides.toml"),
+            format!("[item]\n{item}\n[file.\"1-02\"]\n{track}\n"),
+        );
+        let screen = library.run(ALBUM).unwrap();
+        for (label, old, want) in [
+            ("  folder:\n", ALBUM, folder.to_owned()),
+            (
+                "  1-02 filename:\n",
+                "02. Blue in Green.flac",
+                format!("{name}.flac"),
+            ),
+        ] {
+            let change = format!("{label}    - {old}\n    + {want}\n");
+            if want == old {
+                assert!(!screen.contains(label), "{screen}");
+            } else {
+                assert!(screen.contains(&change), "{change}\n{screen}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -398,7 +310,7 @@ fn unmanaged_files_are_left_alone() {
     let library = settled();
     library.write(&format!("{ALBUM}/rip.log"), "log");
     library.write(&format!("{ALBUM}/Scans/back.jpg"), "jpg");
-    assert!(library.run(ALBUM).unwrap().ends_with("\nno changes\n"));
+    assert!(library.run(ALBUM).unwrap().ends_with("no changes\n"));
 }
 
 #[test]
@@ -406,8 +318,7 @@ fn works_from_inside_an_item() {
     let library = settled();
     library.write(&format!("{ALBUM}/Scans/back.jpg"), "jpg");
     assert!(library.run(&format!("{ALBUM}/Scans")).is_ok());
-    let err = library.run("Miles Davis").unwrap_err();
-    assert!(err.contains("not inside an item"), "{err}");
+    assert!(library.run("Miles Davis").is_ok());
 }
 
 #[test]
@@ -546,6 +457,7 @@ Austen/P&P
     + Pride & Prejudice.epub
 
 6 changes
+
 ";
     assert_eq!(library.run(item).unwrap(), want);
 }

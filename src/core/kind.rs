@@ -7,9 +7,26 @@ use super::{ContentHash, Error, Fields, Item, Result, Value};
 pub trait Kind {
     fn schema(&self) -> &'static Schema;
 
-    /// Reads one file's content hash and fields. Core finds the files, since
-    /// only the lockfile knows which ones are managed.
+    /// The library.toml that `init` writes.
+    fn default_config(&self) -> &'static str;
+
+    /// Whether a file looks like this kind's media, from its name.
+    fn is_media(&self, name: &str) -> bool;
+
+    /// Reads one file's fields. Core finds the files, since only the lockfile
+    /// knows which ones are managed.
     fn read(&self, path: &Path) -> Result<FileData>;
+
+    /// Calculates the content hash that `read` found too slow to return.
+    fn hash(&self, path: &Path) -> Result<ContentHash>;
+
+    /// Whether `write` works yet.
+    fn can_write(&self) -> bool;
+
+    /// Makes a file hold exactly these fields. `path` is a copy, which is
+    /// thrown away on an error. Must fail if anything else would be lost
+    /// without `read` having returned it in `extra`.
+    fn write(&self, path: &Path, fields: &Fields) -> Result<()>;
 
     /// Applies the tidy-up rules to the metadata source's values.
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
@@ -21,10 +38,18 @@ pub trait Kind {
 
 /// One file as read.
 pub struct FileData {
-    /// Set only when it can be read without hashing the whole file.
-    pub hash: Option<ContentHash>,
+    pub hash: FileHash,
     pub fields: Fields,
     pub extra: Vec<(String, Value)>,
+}
+
+/// What is known of a file's content hash after reading its fields.
+pub enum FileHash {
+    Quick(ContentHash),
+    /// `Kind::hash` has to read the whole file for it.
+    Slow,
+    /// It changes with the fields, so it says nothing about swapped files.
+    Unstable,
 }
 
 /// The `[normalize]` settings in effect for an item. Holds every setting the
@@ -49,6 +74,8 @@ pub struct FieldDef {
     pub scope: Scope,
     pub role: Role,
     pub required: bool,
+    /// Bookkeeping, such as IDs, that the review only counts.
+    pub detail: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

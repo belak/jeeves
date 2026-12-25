@@ -1,0 +1,14 @@
+version = 1
+kind = "music"
+
+[normalize]
+featured_artists = "artist"   # or "title", "none"
+
+[names]
+# One template per folder level, then the file name.
+path = [
+  "{{ albumartist }}",
+  "{{ album }}{% if year %} ({{ year }}){% endif %}",
+]
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}{% if compilation and artist %} ({{ artist }}){% endif %}"
+ascii = false   # true spells names without accents or other scripts
