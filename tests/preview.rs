@@ -132,7 +132,7 @@ fn a_small_cover_is_sent_exactly() {
     let caption = format!("\n\n  cover.png:{room}\x1b[12A    ");
     assert!(before.ends_with(&caption), "{before:?}");
     assert!(after.starts_with("a=T,f=100,C=1,r=12,q=2,m=0;iVBORw0KGgo"));
-    let end = "\x1b\\\r\x1b[12B\nImport this? [y/N] ";
+    let end = "\x1b\\\r\x1b[12B\nImport this? [Y/n/e] ";
     assert!(after.contains(end), "{after:?}");
 }
 

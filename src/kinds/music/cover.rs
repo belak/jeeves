@@ -33,14 +33,19 @@ pub fn wants_offers(
         && (importing || !others.iter().any(|name| is_cover(name)))
 }
 
-/// Checks an image that the user chose as the cover of a new album.
-pub fn check(bytes: Vec<u8>, settings: &Settings) -> Result<Data> {
+/// Checks that the user can choose the cover of a new album.
+pub fn allowed(settings: &Settings) -> Result<()> {
     if settings[ART] == "track" {
-        return Err(Error::Other(format!(
+        return Err(Error::overridable(format!(
             "can't be the cover, since {ART} is \"track\", so each file keeps \
              its own"
         )));
     }
+    Ok(())
+}
+
+/// Checks an image that the user chose as the cover of a new album.
+pub fn check(bytes: Vec<u8>) -> Result<Data> {
     // Decodes all of it, to find damage.
     embedded(bytes.clone()).map_err(Error::Other)?;
     let label = describe(&bytes);
@@ -188,7 +193,9 @@ fn check_room(
                 "its {what} takes {size} bytes, but a FLAC can only hold \
                  {MAX_SIZE}, so make it smaller or remove it"
             );
-            return Err(Error::invalid(Path::new(&now.name), problem));
+            // The other choice of `art` can do without it.
+            let problem = Error::overridable(problem);
+            return Err(problem.within(Path::new(&now.name)));
         }
     }
     Ok(())
@@ -360,11 +367,12 @@ fn choose(
                 });
                 return Ok(Some(copy));
             }
-            Err(e)
-                if folder.cover.is_some()
-                    || candidate.file.is_some_and(is_cover) =>
-            {
+            Err(e) if folder.cover.is_some() => {
                 return Err(unreadable(&candidate.from, e));
+            }
+            Err(e) if candidate.file.is_some_and(is_cover) => {
+                // With `art = "track"`, it isn't used.
+                return Err(Error::overridable(unreadable(&candidate.from, e)));
             }
             Err(e) => out.warnings.push(skipped(&candidate.from, e)),
         }

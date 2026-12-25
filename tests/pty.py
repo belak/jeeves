@@ -27,7 +27,7 @@ def main() -> int:
             break
         sys.stdout.buffer.write(output)
         seen += output
-        if meanwhile and b"[y/N]" in seen:
+        if meanwhile and (b"[y/N" in seen or b"[Y/n/e" in seen):
             subprocess.run(["sh", "-c", meanwhile], check=True)
             meanwhile = None
             os.write(terminal, answers.encode())

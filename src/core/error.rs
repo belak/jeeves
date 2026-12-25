@@ -39,6 +39,9 @@ pub enum Error {
     },
     /// A problem that isn't about one file.
     Other(String),
+    /// A problem that other overrides could solve, such as a name that is too
+    /// long.
+    Overridable(Box<Error>),
     Io {
         path: PathBuf,
         source: io::Error,
@@ -57,6 +60,19 @@ impl Error {
         Error::Io {
             path: path.to_owned(),
             source,
+        }
+    }
+
+    pub fn overridable(problem: impl fmt::Display) -> Self {
+        Error::Overridable(Box::new(Error::Other(problem.to_string())))
+    }
+
+    /// Adds where a problem is.
+    pub fn within(self, path: &Path) -> Self {
+        let error = Error::invalid(path, &self);
+        match self {
+            Error::Overridable(_) => Error::Overridable(Box::new(error)),
+            _ => error,
         }
     }
 
@@ -128,6 +144,7 @@ impl fmt::Display for Error {
                 Ok(())
             }
             Error::Other(problem) => f.write_str(problem),
+            Error::Overridable(e) => e.fmt(f),
             Error::Io { path, source } => {
                 write!(f, "{}: {source}", path.display())
             }

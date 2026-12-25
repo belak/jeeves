@@ -279,8 +279,12 @@ impl Kind for Music {
         cover::wants_offers(others, importing, settings)
     }
 
-    fn check_cover(&self, bytes: Vec<u8>, settings: &Settings) -> Result<Data> {
-        cover::check(bytes, settings)
+    fn check_cover(&self, bytes: Vec<u8>) -> Result<Data> {
+        cover::check(bytes)
+    }
+
+    fn allows_cover(&self, settings: &Settings) -> Result<()> {
+        cover::allowed(settings)
     }
 
     fn conversion(&self, name: &Path) -> Option<Conversion> {

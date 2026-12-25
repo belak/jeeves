@@ -3,11 +3,10 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 
 use common::musicbrainz::{ID, OTHER, Server, release};
-use common::{ALBUM, Library, MUSIC, settled, snapshot};
+use common::{ALBUM, Library, MUSIC, editor, settled, snapshot, uncomment};
 
 const IMPORTED: &str = "The Band & Guest/Test Release (2001)";
 
@@ -25,18 +24,6 @@ fn overrides(library: &Library, item: &str) -> String {
     library.read(&format!("{item}/.jeeves/overrides.toml"))
 }
 
-/// Writes a script to use as the editor. It gets the file's path as $1, and
-/// keeps a copy of what it was shown.
-fn editor(library: &Library, script: &str) -> String {
-    library.write(
-        "../editor",
-        format!("#!/bin/sh\ncp \"$1\" \"$0.shown\"\n{script}\n"),
-    );
-    let path = library.root.join("../editor").canonicalize().unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path.to_str().unwrap().to_owned()
-}
-
 fn edit(
     library: &Library,
     script: &str,
@@ -52,15 +39,6 @@ fn edit(
         true => Ok(String::from_utf8(out.stdout).unwrap()),
         false => Err(String::from_utf8(out.stderr).unwrap()),
     }
-}
-
-/// Turns a line of the reference into an override.
-fn uncomment(field: &str, value: &str) -> String {
-    format!(
-        "awk -v v='{field} = {value}' \
-         '!done && /^#= {field} = / {{ print v; done = 1; next }} 1' \
-         \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\""
-    )
 }
 
 #[test]

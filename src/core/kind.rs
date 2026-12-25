@@ -72,12 +72,13 @@ pub trait Kind: Sync {
 
     /// Checks a cover that the user chose for a new item, given its content.
     /// Only a kind that has covers accepts one.
-    fn check_cover(
-        &self,
-        _bytes: Vec<u8>,
-        _settings: &Settings,
-    ) -> Result<Data> {
+    fn check_cover(&self, _bytes: Vec<u8>) -> Result<Data> {
         Err(Error::Other("this kind of library has no covers".into()))
+    }
+
+    /// Checks that these settings let the user choose an item's cover.
+    fn allows_cover(&self, _settings: &Settings) -> Result<()> {
+        Ok(())
     }
 
     /// Makes a small copy of an image to show, if it is one.

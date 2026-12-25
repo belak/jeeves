@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::core::{
-    self, Cache, Error, Input, Length, Library, Plan, Preview, Previews,
+    self, Cache, Draft, Error, Input, Length, Library, Plan, Preview, Previews,
     Removal, Result, Source, Spool, apply, chosen_cover, count,
     init as init_library, plan, plan_shown, printable, recover, render,
     render_masked, render_previews, size,
@@ -71,19 +71,35 @@ struct Approval {
 impl Approval {
     /// Asks whether to go on, unless that is settled already.
     fn given(&self, question: &str) -> Result<bool> {
+        let question = format!("{question} [y/N] ");
+        let answer = self.answer(&question, Answer::No, false)?;
+        Ok(answer == Answer::Yes)
+    }
+
+    /// Like `given`, but just Enter means `default`, and if `editable` is set,
+    /// the user can also ask to edit the overrides first.
+    fn answer(
+        &self,
+        question: &str,
+        default: Answer,
+        editable: bool,
+    ) -> Result<Answer> {
         if self.dry_run {
-            return Ok(false);
+            return Ok(Answer::No);
         }
         if self.yes {
-            return Ok(true);
+            return Ok(Answer::Yes);
         }
-        let question = format!("{question} [y/N] ");
-        let answer = ask(&question)?.unwrap_or_default();
-        let yes = matches!(answer.as_str(), "y" | "Y" | "yes");
-        if !yes {
+        let answer = decide(question, default, editable)?;
+        if answer == Answer::No {
             println!("nothing was changed");
         }
-        Ok(yes)
+        Ok(answer)
+    }
+
+    /// Whether the user can be asked.
+    fn interactive(&self) -> bool {
+        !self.dry_run && !self.yes && io::stdin().is_terminal()
     }
 
     /// Finishes what an interrupted run left, and returns where the item is.
@@ -97,6 +113,13 @@ impl Approval {
         }
         Ok(now_at)
     }
+}
+
+#[derive(PartialEq)]
+enum Answer {
+    Yes,
+    No,
+    Edit,
 }
 
 const CHANGE: &str = "Make these changes?";
@@ -202,7 +225,8 @@ impl Import {
     pub fn run(&self) -> Result<bool> {
         let library = Library::find(Path::new("."), kinds::find)?;
         let cover = self.cover.as_deref();
-        let cover = cover.map(|path| chosen_cover(&library, path));
+        let editable = self.approval.interactive();
+        let cover = cover.map(|path| chosen_cover(&library, path, editable));
         let cover = cover.transpose()?;
         let source = source(&library)?;
         let input = Input::read(&library, source, &self.input, cover)?;
@@ -219,18 +243,82 @@ impl Import {
             println!("nothing was imported");
             return Ok(true);
         };
-        let cache = Cache::open();
-        let import = match choice {
+        let mut draft = match choice {
             Choice::Entry(id) => {
                 let entry = source.fetch(&id)?;
                 println!("{}\n{}\n", entry.id, printable(&entry.description));
-                core::Import::matched(&library, source, &cache, &input, &entry)?
+                Draft::matched(&library, source, &input, &entry)?
             }
-            Choice::KeepTags => {
-                core::Import::unmatched(&library, source, &cache, &input)?
-            }
+            Choice::KeepTags => Draft::unmatched(&library, source, &input)?,
         };
+        self.review(&library, source, &mut draft)
+    }
 
+    /// Shows what the import would do and asks about it, again after each time
+    /// that the user edits the overrides.
+    fn review(
+        &self,
+        library: &Library,
+        source: &dyn Source,
+        draft: &mut Draft,
+    ) -> Result<bool> {
+        let cache = Cache::open();
+        loop {
+            let import = match draft.import(library, source, &cache) {
+                Ok(import) => import,
+                Err(e @ Error::Overridable(_))
+                    if self.approval.interactive() =>
+                {
+                    report(&e);
+                    let edit = agreed("Edit the overrides? [Y/n] ")
+                        .map_err(|e| keep_edits(draft, e))?;
+                    if !edit {
+                        return match draft.edited() {
+                            Some(text) => Err(Editor::with(text)?.kept()),
+                            None => Ok(false),
+                        };
+                    }
+                    edit_draft(library, draft)?;
+                    continue;
+                }
+                Err(e) => return Err(keep_edits(draft, e)),
+            };
+            self.show(library, &import);
+            loop {
+                let answer = self
+                    .approval
+                    .answer("Import this? [Y/n/e] ", Answer::Yes, true)
+                    .map_err(|e| keep_edits(draft, e))?;
+                match answer {
+                    Answer::Yes => {}
+                    Answer::No => {
+                        if let Some(text) = draft.edited() {
+                            Editor::with(text)?.say_kept();
+                        }
+                        if !self.approval.dry_run && import.chose_cover() {
+                            eprintln!(
+                                "help: choose another cover with --cover FILE"
+                            );
+                        }
+                        return Ok(true);
+                    }
+                    Answer::Edit if edit_draft(library, draft)? => break,
+                    // The review still holds.
+                    Answer::Edit => continue,
+                }
+                let (item, saved) = import
+                    .run(library, source, &cache)
+                    .map_err(|e| keep_edits(draft, e))?;
+                println!("imported {}", show(&item));
+                if saved > 0 {
+                    println!("saved {}", size(saved));
+                }
+                return Ok(true);
+            }
+        }
+    }
+
+    fn show(&self, library: &Library, import: &core::Import) {
         for warning in &import.warnings {
             eprintln!("warning: {}", printable(warning));
         }
@@ -244,24 +332,12 @@ impl Import {
         let target = &import.target;
         let (changes, unused) = (&import.changes, &import.unused);
         println!("{}", render(schema, target, changes, unused, self.all));
-        for (what, files) in import.conversions(&library) {
+        for (what, files) in import.conversions(library) {
             println!("{} will be {what}\n", count(files, "file"));
         }
         let mut previews = Previews::new();
-        draw(&import.previews(&library, &mut previews));
+        draw(&import.previews(library, &mut previews));
         note_undrawn(&previews);
-        if !self.approval.given("Import this?")? {
-            if !self.approval.dry_run && import.chose_cover() {
-                eprintln!("help: choose another cover with --cover FILE");
-            }
-            return Ok(true);
-        }
-        let (item, saved) = import.run(&library, source, &cache)?;
-        println!("imported {}", show(&item));
-        if saved > 0 {
-            println!("saved {}", size(saved));
-        }
-        Ok(true)
     }
 
     /// Asks which entry the input is. Returns `None` if the user gives up.
@@ -322,6 +398,30 @@ impl Import {
     }
 }
 
+/// Opens an import's overrides in the editor. Returns whether they changed.
+fn edit_draft(library: &Library, draft: &mut Draft) -> Result<bool> {
+    let text = draft.to_edit(library).map_err(|e| keep_edits(draft, e))?;
+    let Some((editor, changed)) =
+        edit_text(text, |saved| draft.edit(library, saved))?
+    else {
+        return Ok(false);
+    };
+    editor.discard();
+    if !changed {
+        println!("no changes to the overrides");
+    }
+    Ok(changed)
+}
+
+/// Saves the overrides that the user edited for an import which `error` stops.
+fn keep_edits(draft: &Draft, error: Error) -> Error {
+    let Some(text) = draft.edited() else {
+        return error;
+    };
+    report(&error);
+    Editor::with(text).map_or_else(|e| e, |editor| editor.kept())
+}
+
 #[derive(clap::Args)]
 pub struct Edit {
     #[command(flatten)]
@@ -342,33 +442,16 @@ impl Edit {
         let cache = Cache::open();
         let edit = core::Edit::new(&library, &cache, &item)?;
 
-        let editor = Editor::new()?;
-        let mut text = edit.text.clone();
         let mut previews = Previews::new();
-        let plan = loop {
-            let saved = match editor.run(&text) {
-                Ok(saved) => saved,
-                Err(e) => {
-                    editor.discard();
-                    return Err(e);
-                }
-            };
-            match edit.plan(&library, &cache, &mut previews, &saved) {
-                Ok(Some(plan)) => break plan,
-                Ok(None) => {
-                    println!("no changes");
-                    editor.discard();
-                    return Ok(true);
-                }
-                Err(e) => report(&e),
-            }
-            let again = io::stdin().is_terminal()
-                && ask("Edit it again? [Y/n] ")?
-                    .is_some_and(|a| matches!(a.as_str(), "" | "y" | "Y"));
-            if !again {
-                return Err(editor.kept());
-            }
-            text = saved;
+        let plan =
+            |saved: &str| edit.plan(&library, &cache, &mut previews, saved);
+        let Some((editor, plan)) = edit_text(edit.text.clone(), plan)? else {
+            return Ok(false);
+        };
+        let Some(plan) = plan else {
+            println!("no changes");
+            editor.discard();
+            return Ok(true);
         };
 
         warn(&plan);
@@ -399,7 +482,7 @@ impl Edit {
                 Ok(true)
             }
             Ok(None) => {
-                println!("your edit is kept in {}", editor.path().display());
+                editor.say_kept();
                 Ok(true)
             }
             Err(e) => {
@@ -407,6 +490,47 @@ impl Edit {
                 Err(editor.kept())
             }
         }
+    }
+}
+
+/// Lets the user edit text until `take` accepts it or they give up. Returns
+/// `None` if the editor fails, and otherwise the editor, which still has the
+/// text.
+fn edit_text<T>(
+    mut text: String,
+    mut take: impl FnMut(&str) -> Result<T>,
+) -> Result<Option<(Editor, T)>> {
+    let editor = Editor::new()?;
+    let mut refused = false;
+    loop {
+        let saved = match editor.run(&text) {
+            Ok(Some(saved)) => saved,
+            Ok(None) if refused => {
+                editor.write(&text)?;
+                return Err(editor.kept());
+            }
+            Ok(None) => {
+                editor.discard();
+                return Ok(None);
+            }
+            Err(e) => {
+                report(&e);
+                // Whatever the editor did leave is newer.
+                if fs::read(editor.path()).is_err() {
+                    editor.write(&text)?;
+                }
+                return Err(editor.kept());
+            }
+        };
+        match take(&saved) {
+            Ok(taken) => return Ok(Some((editor, taken))),
+            Err(e) => report(&e),
+        }
+        if !io::stdin().is_terminal() || !agreed("Edit it again? [Y/n] ")? {
+            return Err(editor.kept());
+        }
+        text = saved;
+        refused = true;
     }
 }
 
@@ -423,14 +547,27 @@ impl Editor {
         Ok(Editor { dir })
     }
 
+    /// One whose file holds this text.
+    fn with(text: &str) -> Result<Self> {
+        let editor = Self::new()?;
+        editor.write(text)?;
+        Ok(editor)
+    }
+
+    fn write(&self, text: &str) -> Result<()> {
+        let path = self.path();
+        fs::write(&path, text).map_err(|e| Error::io(&path, e))
+    }
+
     fn path(&self) -> PathBuf {
         self.dir.join("overrides.toml")
     }
 
-    /// Returns the text as the user saved it.
-    fn run(&self, text: &str) -> Result<String> {
+    /// Returns the text as the user saved it, or reports that the editor failed
+    /// and returns `None`.
+    fn run(&self, text: &str) -> Result<Option<String>> {
+        self.write(text)?;
         let path = self.path();
-        fs::write(&path, text).map_err(|e| Error::io(&path, e))?;
         let set = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
         let editor = set("VISUAL")
             .or_else(|| set("EDITOR"))
@@ -442,15 +579,21 @@ impl Editor {
             .status()
             .map_err(|e| Error::io(Path::new("sh"), e))?;
         if !status.success() {
-            return Err(Error::Other(format!(
+            report(&Error::Other(format!(
                 "the editor failed, so nothing was changed: {editor}"
             )));
+            return Ok(None);
         }
-        fs::read_to_string(&path).map_err(|e| Error::io(&path, e))
+        let saved = fs::read_to_string(&path);
+        saved.map(Some).map_err(|e| Error::io(&path, e))
     }
 
     fn discard(&self) {
         let _ = fs::remove_dir_all(&self.dir);
+    }
+
+    fn say_kept(&self) {
+        println!("your edit is kept in {}", self.path().display());
     }
 
     fn kept(&self) -> Error {
@@ -706,6 +849,29 @@ fn warn_about(item: &Path, warnings: &[String]) {
 
 fn show(path: &Path) -> String {
     printable(&path.to_string_lossy())
+}
+
+/// Asks a question whose answer is yes unless the user says otherwise.
+fn agreed(question: &str) -> Result<bool> {
+    Ok(decide(question, Answer::Yes, false)? == Answer::Yes)
+}
+
+/// Asks until the answer is one that is known. Just Enter means `default`, and
+/// the end of the input means no.
+fn decide(question: &str, default: Answer, editable: bool) -> Result<Answer> {
+    loop {
+        let Some(answer) = ask(question)? else {
+            return Ok(Answer::No);
+        };
+        match answer.to_lowercase().as_str() {
+            "" => return Ok(default),
+            "y" | "yes" => return Ok(Answer::Yes),
+            "n" | "no" => return Ok(Answer::No),
+            "e" | "edit" if editable => return Ok(Answer::Edit),
+            _ if editable => println!("answer yes, no, or edit"),
+            _ => println!("answer yes or no"),
+        }
+    }
 }
 
 /// Asks for a line of text. Returns `None` at the end of the input.

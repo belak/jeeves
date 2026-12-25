@@ -52,8 +52,8 @@ impl Edit {
                 {
                     return Err(e);
                 }
-                let tables = tables(library, &lock, &overrides)?;
-                annotate(&text, &tables).map_err(|e| Error::invalid(item, e))?
+                to_edit(library, &lock, &text, &overrides)
+                    .map_err(|e| Error::invalid(item, e))?
             }
             // Editing is how to fix them, so they are shown as they are.
             Err(_) => text,
@@ -74,11 +74,12 @@ impl Edit {
         previews: &mut Previews,
         saved: &str,
     ) -> Result<Option<Plan>> {
-        let text = strip(saved).map_err(|e| Error::invalid(&self.item, e))?;
         let old = self.before.overrides.as_deref().unwrap_or_default();
-        if text.trim_end() == old.trim_end() {
+        let text =
+            edited(old, saved).map_err(|e| Error::invalid(&self.item, e))?;
+        let Some(text) = text else {
             return Ok(None);
-        }
+        };
         let after = Texts {
             lock: self.before.lock.clone(),
             overrides: Some(text),
@@ -89,6 +90,24 @@ impl Edit {
         plan.preview(library, previews);
         Ok(Some(plan))
     }
+}
+
+/// What to show in the editor for overrides, which `text` holds.
+pub(super) fn to_edit(
+    library: &Library,
+    lock: &Lock,
+    text: &str,
+    overrides: &Overrides,
+) -> Result<String> {
+    let tables = tables(library, lock, overrides)?;
+    annotate(text, &tables).map_err(Error::Other)
+}
+
+/// The overrides that the user saved, or `None` if they are still the `old`
+/// ones.
+pub(super) fn edited(old: &str, saved: &str) -> Result<Option<String>, String> {
+    let text = strip(saved)?;
+    Ok((text.trim_end() != old.trim_end()).then_some(text))
 }
 
 /// What the editor shows for one table.
@@ -197,7 +216,7 @@ fn line(
         (_, _, Some(value)) => {
             let from = match (above, source) {
                 (true, _) => "from [item]".to_owned(),
-                (_, Some(_)) => format!("from {from}"),
+                (_, Some(source)) if source == value => format!("from {from}"),
                 _ => "calculated".to_owned(),
             };
             format!("{name} = {}   # {from}", shown(value))

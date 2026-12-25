@@ -26,7 +26,7 @@ pub use cache::Cache;
 pub use config::{Library, init};
 pub use edit::Edit;
 pub use error::{Error, Result};
-pub use import::{Import, Input, chosen_cover};
+pub use import::{Draft, Import, Input, chosen_cover};
 pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
     Additions, Candidate, Conversion, Entry, FieldDef, FileData, FileHash,

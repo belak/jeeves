@@ -380,3 +380,24 @@ pub fn settled() -> Library {
         ],
     )
 }
+
+/// Writes a script to use as the editor. It gets the file's path as $1, and
+/// keeps a copy of what it was shown.
+pub fn editor(library: &Library, script: &str) -> String {
+    library.write(
+        "../editor",
+        format!("#!/bin/sh\ncp \"$1\" \"$0.shown\"\n{script}\n"),
+    );
+    let path = library.root.join("../editor").canonicalize().unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+/// Turns a line of the reference into an override.
+pub fn uncomment(field: &str, value: &str) -> String {
+    format!(
+        "awk -v v='{field} = {value}' \
+         '!done && /^#= {field} = / {{ print v; done = 1; next }} 1' \
+         \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\""
+    )
+}

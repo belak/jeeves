@@ -29,6 +29,10 @@ asking.
 asks, unless `--metadata` gives a release's ID or URL. `--keep-tags` uses the
 rip's own tags instead, and saves them as overrides.
 
+At its review, Enter or `y` imports, and `n` stops. Answer `e` to set overrides
+before anything is copied, then check the new review. It also offers this if a
+title is too long for a file name.
+
 It takes FLAC, MP3, WAV, and AIFF files. FLACs are recompressed with `flac -8`, and
 WAVs and AIFFs with integer samples are converted to FLAC. The result is decoded,
 to check that the audio is exactly the same.

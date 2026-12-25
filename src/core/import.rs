@@ -13,8 +13,11 @@ use super::apply::{Guard, apply_held, create};
 use super::cache::Cache;
 use super::config::{DIR, Lock, NO_METADATA, Overrides, Texts, toml_value};
 use super::diff::{Change, diff};
+use super::edit::{edited, to_edit};
 use super::files::{self, Stat, crash_point, exists};
-use super::plan::{ask, check_free, compare, desired, plan};
+use super::plan::{
+    ask, check_free, compare, desired, plan, settings, wants_offers,
+};
 use super::update::{Length, compare_lengths};
 use super::{
     ContentHash, Entry, Error, Fields, File, FileHash, FileKey, Folder, Hashed,
@@ -34,14 +37,20 @@ pub struct Input {
 }
 
 /// Reads an image file that the user chose as the cover of a new item. It is
-/// only read once, so what is approved is what is used.
-pub fn chosen_cover(library: &Library, path: &Path) -> Result<Offer> {
-    let settings = library.kind.schema().settings(&[&library.normalize]);
+/// only read once, so what is approved is what is used. If overrides can still
+/// be set, whether the settings allow a cover is only checked with them.
+pub fn chosen_cover(
+    library: &Library,
+    path: &Path,
+    editable: bool,
+) -> Result<Offer> {
+    let kind = library.kind;
+    let settings = kind.schema().settings(&[&library.normalize]);
     let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
-    let data = library
-        .kind
-        .check_cover(bytes, &settings)
-        .map_err(|e| Error::invalid(path, e))?;
+    if !editable {
+        kind.allows_cover(&settings).map_err(|e| e.within(path))?;
+    }
+    let data = kind.check_cover(bytes).map_err(|e| e.within(path))?;
     Ok(Offer {
         from: path.to_string_lossy().into_owned(),
         data,
@@ -175,6 +184,30 @@ fn walk(root: &Path, below: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// What the metadata source had for an entry, or `None` if asking failed, and
+/// warnings about it.
+type Offered = (Option<Vec<Offer>>, Vec<String>);
+
+/// An input with its metadata, whose overrides can still be edited.
+pub struct Draft<'a> {
+    input: &'a Input,
+    /// Has no real hashes. Its files have the names of the input's until their
+    /// new ones are known.
+    lock: Lock,
+    /// These can always be parsed.
+    overrides: Option<String>,
+    edited: bool,
+    /// Which input file each of the item's files is.
+    order: Vec<usize>,
+    lengths: Vec<Length>,
+    absent: Vec<FileKey>,
+    /// Warnings about files that could be cut short.
+    unchecked: Vec<String>,
+    /// Kept, so that nothing is downloaded again after an edit. `None` until
+    /// it is needed.
+    offered: Option<Offered>,
+}
+
 /// An item to be added, for review.
 pub struct Import<'a> {
     input: &'a Input,
@@ -202,12 +235,11 @@ pub struct Import<'a> {
     left_out: Vec<PathBuf>,
 }
 
-impl<'a> Import<'a> {
+impl<'a> Draft<'a> {
     /// Imports the input as an entry in the metadata source.
     pub fn matched(
         library: &Library,
         source: &dyn Source,
-        cache: &Cache,
         input: &'a Input,
         entry: &Entry,
     ) -> Result<Self> {
@@ -246,30 +278,22 @@ impl<'a> Import<'a> {
         let unchecked = input.unchecked(
             files.iter().map(|(file, key, _)| (*file, expected(key))),
         );
-        let mut import = Self::new(
-            library,
-            source,
-            cache,
-            input,
-            files,
-            Lock {
-                metadata: entry.id.clone(),
-                fetched: Some(today()),
-                item: Item {
-                    path: PathBuf::new(),
-                    fields: entry.fields.clone(),
-                    files: Vec::new(),
-                },
-                hashes: BTreeMap::new(),
-                ids,
+        let lock = Lock {
+            metadata: entry.id.clone(),
+            fetched: Some(today()),
+            item: Item {
+                path: PathBuf::new(),
+                fields: entry.fields.clone(),
+                files: Vec::new(),
             },
-            None,
-        )?;
-        import.warnings.extend(unchecked);
-        Ok(Import {
+            hashes: BTreeMap::new(),
+            ids,
+        };
+        Ok(Draft {
             lengths,
             absent,
-            ..import
+            unchecked,
+            ..Self::new(library, input, files, lock, None)
         })
     }
 
@@ -278,7 +302,6 @@ impl<'a> Import<'a> {
     pub fn unmatched(
         library: &Library,
         source: &dyn Source,
-        cache: &Cache,
         input: &'a Input,
     ) -> Result<Self> {
         let mut described = source
@@ -333,28 +356,24 @@ impl<'a> Import<'a> {
             ids: BTreeMap::new(),
         };
         let unchecked = input.unchecked(files.iter().map(|f| (f.0, None)));
-        let overrides = Some(overrides);
-        let mut import =
-            Self::new(library, source, cache, input, files, lock, overrides)?;
-        import.warnings.extend(unchecked);
-        Ok(import)
+        Ok(Draft {
+            unchecked,
+            ..Self::new(library, input, files, lock, Some(overrides))
+        })
     }
 
     /// `files` holds the input file, key, and source fields of each file.
     fn new(
         library: &Library,
-        source: &dyn Source,
-        cache: &Cache,
         input: &'a Input,
         files: Vec<(usize, FileKey, Fields)>,
         mut lock: Lock,
         overrides: Option<String>,
-    ) -> Result<Self> {
-        let schema = library.kind.schema();
-        let staged = staging(&input.dir);
-        lock.item.path = staged.clone();
-        for (i, key, fields) in &files {
-            let name = &input.files[*i].name;
+    ) -> Self {
+        lock.item.path = staging(&input.dir);
+        let mut order = Vec::new();
+        for (i, key, fields) in files {
+            let name = &input.files[i].name;
             let name = match library.kind.conversion(name) {
                 Some(to) => name.with_extension(to.extension),
                 None => name.clone(),
@@ -364,67 +383,154 @@ impl<'a> Import<'a> {
             let unknown = ContentHash::digest("none", &[]);
             lock.hashes.insert(key.clone(), unknown);
             lock.item.files.push(File {
-                key: key.clone(),
+                key,
                 name: name.to_string_lossy().into_owned(),
-                fields: fields.clone(),
+                fields,
                 extra: Vec::new(),
             });
+            order.push(i);
+        }
+        Draft {
+            input,
+            lock,
+            overrides,
+            edited: false,
+            order,
+            lengths: Vec::new(),
+            absent: Vec::new(),
+            unchecked: Vec::new(),
+            offered: None,
+        }
+    }
+
+    fn parse(
+        &self,
+        library: &Library,
+        text: Option<&str>,
+    ) -> Result<Overrides> {
+        let schema = library.kind.schema();
+        let parsed = Overrides::parse(&library.root, &self.lock, text, schema);
+        // They have no path yet.
+        parsed.map_err(|e| match e {
+            Error::Invalid { problem, .. } => invalid_overrides(problem),
+            e => e,
+        })
+    }
+
+    /// The overrides, as `Edit` shows them.
+    pub fn to_edit(&self, library: &Library) -> Result<String> {
+        let text = self.overrides.as_deref();
+        let overrides = self.parse(library, text)?;
+        to_edit(library, &self.lock, text.unwrap_or_default(), &overrides)
+    }
+
+    /// Takes the overrides that the user saved, if they can be parsed. Returns
+    /// whether they are different.
+    pub fn edit(&mut self, library: &Library, saved: &str) -> Result<bool> {
+        let old = self.overrides.as_deref().unwrap_or_default();
+        let Some(text) = edited(old, saved).map_err(invalid_overrides)? else {
+            return Ok(false);
+        };
+        self.parse(library, Some(&text))?;
+        self.overrides = Some(text).filter(|text| !text.trim().is_empty());
+        self.edited = true;
+        Ok(true)
+    }
+
+    /// The overrides, if the user edited them.
+    pub fn edited(&self) -> Option<&str> {
+        let text = self.overrides.as_deref().unwrap_or_default();
+        self.edited.then_some(text)
+    }
+
+    /// Works out the new item, from the input as it was read and the overrides
+    /// as they are now.
+    pub fn import(
+        &mut self,
+        library: &Library,
+        source: &dyn Source,
+        cache: &Cache,
+    ) -> Result<Import<'a>> {
+        let input = self.input;
+        let lock = self.lock.clone();
+        let staged = &lock.item.path;
+        let parsed = self.parse(library, self.overrides.as_deref())?;
+        let settings = settings(library, &parsed);
+        if let Some(cover) = &input.cover {
+            let allowed = library.kind.allows_cover(&settings);
+            allowed.map_err(|e| e.within(Path::new(&cover.from)))?;
         }
 
-        let invalid = |e| Error::invalid(&input.dir, e);
-        let parsed = Overrides::parse(
-            &library.root,
-            &lock,
-            overrides.as_deref(),
-            schema,
-        )?;
+        let within = |e: Error| e.within(&input.dir);
         let mut desired =
-            desired(library, lock.item.clone(), &parsed).map_err(invalid)?;
-        desired.path = folders::settle(&library.root, &staged, &desired.path)?;
+            desired(library, lock.item.clone(), &parsed).map_err(within)?;
+        desired.path = folders::settle(&library.root, staged, &desired.path)?;
         let beside: Vec<_> = input
             .others
             .iter()
             .filter_map(|path| path.iter().next())
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
-        check_free(library, &staged, &desired, &beside).map_err(invalid)?;
+        check_free(library, staged, &desired, &beside).map_err(within)?;
 
+        let keys = lock.item.files.iter().map(|file| &file.key);
+        let files: Vec<_> = self
+            .order
+            .iter()
+            .map(|i| (&input.files[*i], &input.media[*i]))
+            .collect();
         let current = Item {
             path: desired.path.clone(),
             fields: Fields::new(),
             files: files
                 .iter()
-                .map(|(i, key, _)| File {
+                .zip(keys)
+                .map(|((file, media), key)| File {
                     key: key.clone(),
-                    name: input.files[*i].name.to_string_lossy().into_owned(),
-                    fields: input.files[*i].fields.clone(),
-                    extra: input.media[*i].extra.clone(),
+                    name: file.name.to_string_lossy().into_owned(),
+                    fields: file.fields.clone(),
+                    extra: media.extra.clone(),
                 })
                 .collect(),
         };
         let mut warnings = Vec::new();
-        for (i, _, _) in &files {
-            let name = input.files[*i].name.display();
-            let of_file = input.media[*i].warnings.iter();
+        for (file, media) in &files {
+            let name = file.name.display();
+            let of_file = media.warnings.iter();
             warnings
                 .extend(of_file.map(|problem| format!("{name}: {problem}")));
         }
         let id = &lock.metadata;
-        let offers = match input.cover {
-            Some(_) => Some(Vec::new()),
-            None => {
-                ask(library, source, id, &beside, true, &parsed, &mut warnings)
-            }
+        let offers = if input.cover.is_none()
+            && wants_offers(library, id, &beside, true, &settings)
+        {
+            let (offers, problems) = self.offered.get_or_insert_with(|| {
+                let mut problems = Vec::new();
+                let offers = ask(
+                    library,
+                    source,
+                    id,
+                    &beside,
+                    true,
+                    &parsed,
+                    &mut problems,
+                );
+                (offers, problems)
+            });
+            warnings.extend(problems.iter().cloned());
+            offers.as_deref()
+        } else {
+            Some(&[][..])
         };
         let paths: Vec<_> = files
             .iter()
-            .map(|(i, _, _)| input.dir.join(&input.files[*i].name))
+            .map(|(file, _)| input.dir.join(&file.name))
             .collect();
         let on_disk = files.iter().zip(&paths);
-        let on_disk = on_disk.map(|((i, _, _), path)| OnDisk {
+        let on_disk = on_disk.map(|((_, media), path)| OnDisk {
             path,
-            hash: input.media[*i].hash.as_ref(),
-            stat: input.media[*i].stat,
+            hash: media.hash.as_ref(),
+            stat: media.stat,
         });
         let on_disk: Vec<_> = on_disk.collect();
         let folder = Folder {
@@ -432,36 +538,43 @@ impl<'a> Import<'a> {
             item: &current,
             files: &on_disk,
             others: &beside,
-            offers: offers.as_deref(),
+            offers,
             cover: input.cover.as_ref(),
             importing: true,
             cache,
         };
         let (changes, additions) =
-            compare(library, &parsed, &folder, &mut desired)
-                .map_err(|e| Error::invalid(&input.dir, e))?;
-        for (file, desired) in lock.item.files.iter_mut().zip(&desired.files) {
-            file.name.clone_from(&desired.name);
+            compare(library, &parsed, &folder, &mut desired).map_err(within)?;
+        let names = desired.files.iter().map(|file| &file.name);
+        for (file, name) in self.lock.item.files.iter_mut().zip(names) {
+            file.name.clone_from(name);
         }
         warnings.extend(additions.warnings);
+        warnings.extend(self.unchecked.iter().cloned());
         let left_out = additions.left_out.into_iter();
         Ok(Import {
             input,
             changes,
             target: desired.path.clone(),
-            lengths: Vec::new(),
-            absent: Vec::new(),
+            lengths: self.lengths.clone(),
+            absent: self.absent.clone(),
             warnings,
             unused: additions.unused,
-            lock,
-            overrides,
+            lock: self.lock.clone(),
+            overrides: self.overrides.clone(),
             desired,
-            order: files.into_iter().map(|(i, _, _)| i).collect(),
+            order: self.order.clone(),
             new: additions.files,
             left_out: left_out.map(|file| file.name.into()).collect(),
         })
     }
+}
 
+fn invalid_overrides(problem: String) -> Error {
+    Error::invalid(Path::new("overrides.toml"), problem)
+}
+
+impl Import<'_> {
     /// The new item's images, if they are to be drawn.
     pub fn previews(
         &self,

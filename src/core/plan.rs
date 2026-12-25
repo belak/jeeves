@@ -141,11 +141,11 @@ pub(super) fn plan_with(
         Overrides::parse(root, &lock, after.overrides.as_deref(), schema)?;
     let (current, files, unmanaged) = read(library, cache, &lock)?;
 
-    let mut desired = desired(library, lock.item, &overrides)
-        .map_err(|e| Error::invalid(item, e))?;
+    let mut desired =
+        desired(library, lock.item, &overrides).map_err(|e| e.within(item))?;
     desired.path = folders::settle(&library.root, item, &desired.path)?;
     check_free(library, item, &desired, &unmanaged)
-        .map_err(|e| Error::invalid(item, e))?;
+        .map_err(|e| e.within(item))?;
     let on_disk = files.iter().map(|file| OnDisk {
         path: &file.path,
         hash: file.stable.then_some(&file.hash),
@@ -164,7 +164,7 @@ pub(super) fn plan_with(
     };
     let (changes, additions) =
         compare(library, &overrides, &folder, &mut desired)
-            .map_err(|e| Error::invalid(item, e))?;
+            .map_err(|e| e.within(item))?;
 
     Ok(Plan {
         item: item.to_owned(),
@@ -294,6 +294,17 @@ pub(super) fn others(library: &Library, lock: &Lock) -> Result<Vec<String>> {
     Ok(found.into_keys().collect())
 }
 
+/// Whether the kind can use files that the metadata source has for an entry.
+pub(super) fn wants_offers(
+    library: &Library,
+    id: &str,
+    others: &[String],
+    importing: bool,
+    settings: &Settings,
+) -> bool {
+    id != NO_METADATA && library.kind.wants_offers(others, importing, settings)
+}
+
 /// Asks the metadata source for the files it has for an entry, if the kind can
 /// use them. Returns `None` with a warning if that fails.
 pub(super) fn ask(
@@ -306,9 +317,7 @@ pub(super) fn ask(
     warnings: &mut Vec<String>,
 ) -> Option<Vec<Offer>> {
     let settings = settings(library, overrides);
-    if id == NO_METADATA
-        || !library.kind.wants_offers(others, importing, &settings)
-    {
+    if !wants_offers(library, id, others, importing, &settings) {
         return Some(Vec::new());
     }
     let offers = source.offers(id);
@@ -348,7 +357,9 @@ pub(super) fn compare(
             })
         {
             let name = &file.name;
-            return Err(Error::Other(format!("the name {name} is taken")));
+            return Err(Error::overridable(format!(
+                "the name {name} is taken"
+            )));
         }
         let before = left_out.iter().find(|f| f.name == file.name);
         let before = before.map(|f| f.data.clone());
@@ -365,7 +376,7 @@ pub(super) fn compare(
 }
 
 /// The settings in effect for an item.
-fn settings(library: &Library, overrides: &Overrides) -> Settings {
+pub(super) fn settings(library: &Library, overrides: &Overrides) -> Settings {
     let layers = [&library.normalize, &overrides.normalize];
     library.kind.schema().settings(&layers)
 }
@@ -400,19 +411,22 @@ pub(super) fn desired(
     library: &Library,
     source: Item,
     overrides: &Overrides,
-) -> Result<Item, String> {
+) -> Result<Item> {
     let schema = library.kind.schema();
-    let mut item =
-        resolve(library, source, overrides).map_err(|e| e.to_string())?;
+    let mut item = resolve(library, source, overrides)?;
 
     for def in schema.fields.iter().filter(|def| def.required) {
         for file in &item.files {
             if item.value(file, def.name).is_none() {
-                return Err(format!("{}: {} is missing", file.key, def.name));
+                return Err(Error::overridable(format!(
+                    "{}: {} is missing",
+                    file.key, def.name
+                )));
             }
         }
     }
-    library.names.apply(&mut item, &overrides.names)?;
+    let named = library.names.apply(&mut item, &overrides.names);
+    named.map_err(Error::overridable)?;
     Ok(item)
 }
 
@@ -438,23 +452,25 @@ pub(super) fn check_free(
     item: &Path,
     desired: &Item,
     unmanaged: &[String],
-) -> Result<(), String> {
+) -> Result<()> {
     for file in &desired.files {
         let name = fold(&file.name);
         if let Some(other) = unmanaged.iter().find(|n| fold(n) == name) {
             let key = &file.key;
-            return Err(format!("{key} needs a name that is taken: {other}"));
+            return Err(Error::overridable(format!(
+                "{key} needs a name that is taken: {other}"
+            )));
         }
     }
 
     let root = &library.root;
     let target = &desired.path;
-    let found = |path: &Path| exists(path).map_err(|e| e.to_string());
     let taken = |problem: &str| {
         let target = target.display();
-        Err(format!("{problem}: {target}"))
+        Err(Error::overridable(format!("{problem}: {target}")))
     };
-    if found(&root.join(target))? && !same(&root.join(target), &root.join(item))
+    if exists(&root.join(target))?
+        && !same(&root.join(target), &root.join(item))
     {
         return taken("the folder it needs already exists");
     }
@@ -463,7 +479,7 @@ pub(super) fn check_free(
             return taken("its folder can't move inside itself");
         }
         if !above.as_os_str().is_empty()
-            && found(&lock_path(&root.join(above)))?
+            && exists(&lock_path(&root.join(above)))?
         {
             return taken("the folder it needs is inside another item");
         }

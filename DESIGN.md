@@ -4,7 +4,7 @@ Jeeves is a command-line tool that keeps folders of media matching their
 metadata. It imports music, books, and eventually video into a tidy archive,
 and builds smaller converted copies for players and e-readers.
 
-Status: the first three milestones are built. Anything marked *(proposed)* fills
+Status: the first four milestones are built. Anything marked *(proposed)* fills
 a gap and hasn't been discussed in detail.
 
 The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
@@ -233,9 +233,10 @@ overrides from the files' tags. *(proposed)*
 
 ### overrides.toml
 
-Belongs to the user, and holds only what they chose. Jeeves changes it only in
-`edit`, in `rm` for the files removed, and in `update` for overrides that are no
-longer needed. It keeps comments and formatting when it does.
+Belongs to the user, and holds only what they chose. `import` can create it.
+After that, Jeeves changes it only in `edit`, in `rm` for the files removed, and in
+`update` for overrides that are no longer needed. It keeps comments and formatting
+when it does.
 
 ```toml
 [item]
@@ -291,7 +292,10 @@ title = "Blue"
 
 Commands that change files show the changes and ask first. `--yes` skips the
 question, and `--dry-run` stops after showing them. Without a terminal and
-without `--yes`, they stop with an error.
+without `--yes`, they stop with an error. Answers can be in any letter case. An
+answer that isn't recognized gets the same question again, and the end of the
+input means no. Just Enter means no too, except that it accepts an import or an
+offer to open the editor.
 
 Exit codes: 0 for success, 1 for an error, 2 for wrong usage. *(proposed)*
 
@@ -346,7 +350,13 @@ override it:
 Taking the `#= ` off a line overrides that field. Saving removes the other `#=`
 lines and every table that wasn't used. The changes to the files are then shown
 and made as in `fix`. If something is wrong, the text isn't lost: the editor can
-be opened again, and otherwise the error says where the text is.
+be opened again, and otherwise the error says where the text is. If the editor
+deletes the file, that is the text it was opened with.
+
+A field that Jeeves raised above the metadata source's value, such as the number of
+discs, is shown as calculated.
+
+`import` opens the same text for an item that isn't in the library yet.
 
 ### import
 
@@ -367,21 +377,39 @@ be opened again, and otherwise the error says where the text is.
 - `--cover FILE` uses that JPEG or PNG as the cover instead, whatever else there
   is, and the Cover Art Archive isn't asked. The file is checked before anything
   else and left alone. It is an error with `art = "track"`, where each file keeps
-  its own cover, and for kinds that have no covers. Existing items don't need the
-  option: replace the cover file and run `fix`.
+  its own cover, unless an override changes that before the import, and for kinds
+  that have no covers. Existing items don't need the option: replace the cover
+  file and run `fix`.
 - Uses the release ID in the input's tags if there is one. Otherwise it searches
   and asks which match is right. `--metadata ID` answers in advance, and also
   takes a URL. `--keep-tags` uses no metadata source.
 - If a field that holds one value has several in a file's tags, the first is used,
   both to match files and with `--keep-tags`. The review shows any that differ as
   lost.
+- The review asks `Import this? [Y/n/e]`. Answering `e` opens the item's
+  overrides, as `edit` does. After saving, the names, tags, and covers are worked
+  out again, and a new review asks the same question. The list of input files is
+  read only once, so files added since then aren't noticed. This can be repeated,
+  and `--keep-tags` starts with the overrides it made. Nothing is written to the
+  library until the answer is yes. After an edit, no keeps the text in a temporary
+  file and says where it is.
+  - An error that an override could solve offers the editor instead of stopping.
+    That is a name that is too long, empty, or taken, a missing field, or a cover
+    or picture that can't be used with this `art` setting. Turning the offer down
+    ends the import, and says where any edits were saved.
+  - Audio isn't read again after an edit, except to measure the album if `gain`
+    changes from `"track"` to `"album"`. The Cover Art Archive is asked at most
+    once, and only when the settings need it.
+  - If the editor fails or nothing changed, the same question is asked again.
+  - With `--yes` or `--dry-run`, or without a terminal, the editor never opens.
 - `--yes` never picks a match. Without an ID, it stops with an error.
 - Every file has to match a part of the entry. Parts without a file are a
   warning.
 - Other files in the input, such as logs and cue sheets, are copied too, except
   hidden ones such as `.DS_Store`.
-- If the item's folder already exists, it stops with an error. So does input that
-  has a `.jeeves` folder, since copying it by hand keeps its overrides.
+- An item's folder that already exists is an error, which an override can solve as
+  described above. Input that has a `.jeeves` folder is always refused, since
+  copying it by hand keeps its overrides.
 
 The `--metadata` and `--yes` behavior is *(proposed)*.
 
@@ -798,7 +826,8 @@ pub trait Kind {
         -> Result<Additions>;
     fn wants_offers(&self, others: &[String], importing: bool,
         settings: &Settings) -> bool;
-    fn check_cover(&self, bytes: Vec<u8>, settings: &Settings) -> Result<Data>;
+    fn check_cover(&self, bytes: Vec<u8>) -> Result<Data>;
+    fn allows_cover(&self, settings: &Settings) -> Result<()>;
     fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail>;
     fn conversion(&self, name: &Path) -> Option<Conversion>;
     fn convert(&self, from: &Path, to: &Path) -> Result<()>;
@@ -848,8 +877,9 @@ covers, is returned for the review. A kind that needs nothing from the files lea
 it out.
 
 `check_cover` accepts or refuses the file given to `import --cover`, which `complete`
-then has to use. `thumbnail` makes the small PNG of an image that the review draws.
-Kinds without covers leave both out.
+then has to use. `allows_cover` does the same for the settings, once the overrides
+are known. `thumbnail` makes the small PNG of an image that the review draws.
+Kinds without covers leave all three out.
 
 `conversion` says what an import does to a file besides copying it, in words for
 the review, such as "recompressed", and the extension of the result. `convert`
@@ -1045,11 +1075,12 @@ Each milestone is usable or testable by itself. Stop after each one for review.
    doesn't drift towards music.
 2. **`init`, `status`, and `fix` for music**, including MP3, with safe writes
    and the review screen. Done when the settled, crash, and no-guessing
-   tests pass. Existing ReplayGain values are left alone until milestone 4.
+   tests pass.
 3. **`import`, `edit`, `update`, and `rm` for music**, with MusicBrainz.
    Done when an album can go from a rip to a settled item.
 4. **Cover art, ReplayGain, compression, and conversion** of other lossless
-   formats on import. Done when every difference from turnip is explained.
+   formats on import, and editing overrides from its review. Done when every
+   difference from turnip is explained.
 5. **`sync`**, converting to MP3 and copying from another synced library. Done
    when it can replace turnip's `mirror` and then fill a device from the result.
    This completes the MVP.

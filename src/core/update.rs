@@ -43,6 +43,7 @@ pub struct Masked {
 }
 
 /// A file whose length isn't what its entry says.
+#[derive(Clone)]
 pub struct Length {
     pub key: FileKey,
     pub file: Duration,
