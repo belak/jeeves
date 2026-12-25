@@ -31,6 +31,15 @@
               # Programs Jeeves runs
               flac
               lame
+
+              # Checks written tags against TagLib in tests
+              (python3.withPackages (ps: [
+                # One of its tests, of a feature Jeeves doesn't use, fails
+                # with the current TagLib.
+                (ps.pytaglib.overridePythonAttrs {
+                  disabledTests = [ "test_read_mp3_picture_compressed" ];
+                })
+              ]))
             ];
           };
         };
