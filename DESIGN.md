@@ -174,7 +174,7 @@ lockfile. Jeeves never guesses.
 | Situation | Result |
 |---|---|
 | Name exists | That's the file |
-| Name exists, but a FLAC's audio MD5 is different | Error. Two files may have been swapped |
+| Name exists, but its audio hash is different | Error. Two files may have been swapped |
 | Name is missing | Error. Nothing in the item is changed |
 | File isn't in the lockfile | Listed as unmanaged and left alone |
 
@@ -196,13 +196,17 @@ change to review.
 
 **Hashes.** The prefix says how the hash was made. `flac-md5` is the audio MD5
 stored in the FLAC header, so reading it is instant and retagging doesn't
-change it. Other files use `sha256` of the whole file.
+change it. `mpeg-md5` is the MD5 of an MP3's audio frames, without its tags, as in
+turnip. Retagging doesn't change it either, so it can tell that two files were
+swapped. Other files use `sha256` of the whole file.
 
-Whole-file hashes are slow over a network, so they are only computed:
+Hashes other than `flac-md5` need the whole file, which is slow over a network, so
+they are only computed:
 
 - during import, while the file is being copied anyway
 - after Jeeves writes to the file
-- by `sync`, for files whose size or modified time differs from the cache
+- for files whose size or modified time differs from the cache: by `sync`, and
+  for MP3s by `status` and `fix`
 
 An item with no entry in any metadata source uses `metadata = "none"` and gets
 its values from overrides. *(proposed)*
@@ -229,7 +233,7 @@ can't be set under `[item]`.
 A key that isn't in the lockfile is an error. Setting a field to an empty value
 clears it. Removing the line goes back to the lockfile's value.
 
-Two more tables cover cases turnip needed: *(proposed)*
+Three more tables cover cases turnip needed:
 
 ```toml
 [normalize]             # replaces the library's setting for this item
@@ -237,6 +241,9 @@ featured_artists = "none"
 
 [names]                 # what templates see; tags keep the real value
 album = "Cross"
+
+[file."1-03".names]     # the same for one file, such as an overlong title
+title = "Blue"
 ```
 
 ### What is stored where
@@ -375,6 +382,8 @@ when the library is mounted somewhere else.
 - A file is rebuilt when its source content or conversion settings change.
   A metadata change only rewrites tags. Converted files are never compared
   with a fresh conversion.
+- A converted file is tracked by its source's hash and the conversion settings, so
+  its own hash may change when it is rebuilt.
 - Lossy files, and all files when `convert` isn't set, are copied as they are.
 - The encoder version is recorded, but a new version doesn't trigger a rebuild.
 - Files the manifest doesn't list are left alone.
@@ -457,6 +466,10 @@ Files are read one at a time, and each holds its own copy of the album's name, s
 what is read goes in the file's `fields`. Core compares the value that applies to
 each file, and shows a change once when it is the same for all of them. `extra`
 holds what a file has outside the schema that writing would remove.
+
+A field that has no value in the lockfile or overrides is removed from the files,
+for every kind, so that unwanted metadata doesn't linger. An item with
+`metadata = "none"` is no different: a value to keep has to be an override.
 
 Core needs fields by name to apply overrides, compare, display, and save them.
 Inside a kind, real types such as `Album` and `Book` are used for matching and
@@ -622,7 +635,8 @@ Each milestone is usable or testable by itself. Stop after each one for review.
 5. **`sync`**, converting to MP3 and copying from another synced library. Done
    when it can replace turnip's `mirror` and then fill a device from the result.
    This completes the MVP.
-6. **Later:** books, `--json`, choosing what to sync, comics,
+6. **Later:** books, which should also remove metadata outside the schema except
+   what the EPUB format requires, `--json`, choosing what to sync, comics,
    video, and a web app.
 
 ## Working on this

@@ -314,6 +314,27 @@ fn item_settings_replace_the_library_settings() {
 }
 
 #[test]
+fn one_file_can_be_named_differently() {
+    let library = settled();
+    let path = format!("{ALBUM}/.jeeves/overrides.toml");
+    library.write(&path, "[file.\"1-02\".names]\ntitle = \"Blue\"\n");
+    let want = "\
+Miles Davis/Kind of Blue (1959)
+  1-02 filename:
+    - 02. Blue in Green.flac
+    + 02. Blue.flac
+
+1 change
+";
+    assert_eq!(library.run(ALBUM).unwrap(), want);
+
+    library.write(&path, "[file.\"1-02\".names]\ntitel = \"Blue\"\n");
+    let err = library.run(ALBUM).unwrap_err();
+    let want = "[file.\"1-02\".names] unknown field: titel";
+    assert!(err.contains(want), "{err}");
+}
+
+#[test]
 fn renamed_file_is_an_error() {
     let library = settled();
     let album = library.root.join(ALBUM);

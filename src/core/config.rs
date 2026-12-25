@@ -15,6 +15,9 @@ use super::{
 pub const DIR: &str = ".jeeves";
 const VERSION: i64 = 1;
 
+/// The fields templates see.
+const NAME_ROLES: &[Role] = &[Role::Stored, Role::Derived, Role::NameOnly];
+
 /// Finds a kind by the name library.toml gives it.
 pub type FindKind = fn(&str) -> Option<&'static dyn Kind>;
 
@@ -154,7 +157,15 @@ pub struct Overrides {
     pub item: Fields,
     pub files: BTreeMap<FileKey, Fields>,
     pub normalize: BTreeMap<String, String>,
-    pub names: Fields,
+    pub names: NameOverrides,
+}
+
+/// Values that only the name templates see.
+#[derive(Default)]
+pub struct NameOverrides {
+    pub item: Fields,
+    /// These win over the item's.
+    pub files: BTreeMap<FileKey, Fields>,
 }
 
 impl Overrides {
@@ -182,15 +193,18 @@ impl Overrides {
             section.no_file_fields(schema, out.item.keys())?;
         }
         if let Some(section) = top.table("names")? {
-            let roles = [Role::Stored, Role::Derived, Role::NameOnly];
-            out.names = section.fields(schema, &[], &roles)?;
-            section.no_file_fields(schema, out.names.keys())?;
+            out.names.item = section.fields(schema, &[], NAME_ROLES)?;
+            section.no_file_fields(schema, out.names.item.keys())?;
         }
         for (key, section) in top.files()? {
             if !lock.hashes.contains_key(&key) {
                 return Err(section.error("no such file in the lockfile"));
             }
-            let fields = section.fields(schema, &[], &[Role::Stored])?;
+            if let Some(names) = section.table("names")? {
+                let names = names.fields(schema, &[], NAME_ROLES)?;
+                out.names.files.insert(key.clone(), names);
+            }
+            let fields = section.fields(schema, &["names"], &[Role::Stored])?;
             out.files.insert(key, fields);
         }
         Ok(out)
@@ -278,9 +292,13 @@ impl<'a> Section<'a> {
         let table = value
             .as_table_like()
             .ok_or_else(|| self.error(format!("{key} must be a table")))?;
+        let name = match self.name.as_str() {
+            "" => key.to_owned(),
+            parent => format!("{parent}.{key}"),
+        };
         Ok(Some(Section {
             path: self.path,
-            name: key.to_owned(),
+            name,
             table,
         }))
     }

@@ -8,6 +8,7 @@ use minijinja::Environment;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
+use super::config::NameOverrides;
 use super::{Fields, File, Item, Role, Schema, Scope, Value};
 
 /// The longest name, in bytes, and the longest path below the library root,
@@ -45,11 +46,11 @@ impl Names {
     pub fn apply(
         &self,
         item: &mut Item,
-        overrides: &Fields,
+        overrides: &NameOverrides,
     ) -> Result<(), String> {
         let mut path = PathBuf::new();
         for id in &self.folders {
-            let name = self.render(id, &item.fields, overrides)?;
+            let name = self.render(id, &item.fields, &overrides.item)?;
             path.push(checked(&name, "")?);
         }
 
@@ -58,8 +59,12 @@ impl Names {
         for file in &item.files {
             let mut fields = item.fields.clone();
             fields.extend(file.fields.clone());
+            let mut seen_as = overrides.item.clone();
+            if let Some(own) = overrides.files.get(&file.key) {
+                seen_as.extend(own.clone());
+            }
             let name = self
-                .render(FILE, &fields, overrides)
+                .render(FILE, &fields, &seen_as)
                 .and_then(|name| checked(&name, &extension(file)))
                 .map_err(|e| format!("{}: {e}", file.key))?;
 
