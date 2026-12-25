@@ -1,4 +1,5 @@
-//! Albums of FLAC files, and MP3s for what was only released that way.
+//! Albums of FLAC files, and MP3s for what was only released that way. WAV and
+//! AIFF files are converted to FLAC by an import.
 
 mod album;
 mod cover;
@@ -8,6 +9,7 @@ mod gain;
 mod matching;
 mod mp3;
 mod musicbrainz;
+mod pcm;
 mod source;
 mod tags;
 
@@ -18,9 +20,9 @@ use std::path::Path;
 use md5::{Digest, Md5};
 
 use crate::core::{
-    Additions, ContentHash, Data, Error, FieldDef, Fields, FileData, FileHash,
-    Folder, Hashed, Item, Kind, Result, Role, Schema, Scope, Setting, Settings,
-    Source, Thumbnail, Type, Value,
+    Additions, ContentHash, Conversion, Data, Error, FieldDef, Fields,
+    FileData, FileHash, Folder, Hashed, Item, Kind, Result, Role, Schema,
+    Scope, Setting, Settings, Source, Thumbnail, Type, Value,
 };
 use album::Album;
 use cover::{ART, ART_CHOICES, COVER};
@@ -141,6 +143,7 @@ impl Kind for Music {
     }
 
     fn read(&self, path: &Path) -> Result<FileData> {
+        let mut warnings = Vec::new();
         let (tags, mut more, pictures, hash, length) = match Format::of(path)? {
             Format::Flac => {
                 let flac = flac::read(path)?;
@@ -150,6 +153,12 @@ impl Kind for Music {
             Format::Mp3 => {
                 let (tags, more, pictures, length) = mp3::read(path)?;
                 (tags, more, pictures, FileHash::Slow, length)
+            }
+            Format::Pcm => {
+                let pcm = pcm::read(path)?;
+                let slow = FileHash::Slow;
+                warnings = pcm.warnings;
+                (pcm.tags, pcm.extra, pcm.pictures, slow, pcm.length)
             }
         };
         let (mut fields, mut extra) = tags::split(tags, &SCHEMA);
@@ -165,6 +174,7 @@ impl Kind for Music {
             extra,
             // Lofty says 0 when it can't tell.
             length: Some(length).filter(|length| !length.is_zero()),
+            warnings,
         })
     }
 
@@ -172,6 +182,7 @@ impl Kind for Music {
         match Format::of(path)? {
             Format::Flac => flac::hash(path),
             Format::Mp3 => mp3::hash(path).map(Hashed::from),
+            Format::Pcm => pcm::hash(path),
         }
     }
 
@@ -190,6 +201,9 @@ impl Kind for Music {
         match Format::of(path)? {
             Format::Flac => flac::write(path, tags, cover, keep),
             Format::Mp3 => mp3::write(path, tags, cover, keep),
+            Format::Pcm => {
+                Err(Error::invalid(path, "only an import can convert it"))
+            }
         }
     }
 
@@ -263,15 +277,21 @@ impl Kind for Music {
         cover::check(bytes, settings)
     }
 
-    fn conversion(&self, name: &Path) -> Option<&'static str> {
-        match Format::of(name) {
-            Ok(Format::Flac) => Some("recompressed"),
-            _ => None,
-        }
+    fn conversion(&self, name: &Path) -> Option<Conversion> {
+        let what = match Format::of(name).ok()? {
+            Format::Flac => "recompressed",
+            Format::Pcm => "converted to FLAC",
+            Format::Mp3 => return None,
+        };
+        let extension = "flac";
+        Some(Conversion { what, extension })
     }
 
     fn convert(&self, from: &Path, to: &Path) -> Result<()> {
-        flac::recompress(from, to)
+        match Format::of(from)? {
+            Format::Pcm => pcm::convert(from, to),
+            _ => flac::recompress(from, to),
+        }
     }
 
     fn check_converted(
@@ -280,7 +300,10 @@ impl Kind for Music {
         hash: &ContentHash,
         to: &Path,
     ) -> Result<()> {
-        flac::check_same(from, hash, to)
+        match Format::of(from)? {
+            Format::Pcm => pcm::check_converted(from, hash, to),
+            _ => flac::check_same(from, hash, to),
+        }
     }
 
     fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail> {
@@ -297,6 +320,7 @@ fn front(path: &Path, described: &Data) -> Result<Vec<u8>> {
     let pictures = match Format::of(path)? {
         Format::Flac => flac::pictures(path)?,
         Format::Mp3 => mp3::pictures(path)?,
+        Format::Pcm => pcm::pictures(path)?,
     };
     pictures
         .into_iter()
@@ -309,6 +333,8 @@ fn front(path: &Path, described: &Data) -> Result<Vec<u8>> {
 enum Format {
     Flac,
     Mp3,
+    /// WAV and AIFF, which only an import takes.
+    Pcm,
 }
 
 impl Format {
@@ -318,8 +344,13 @@ impl Format {
             Ok(Format::Flac)
         } else if ext.eq_ignore_ascii_case("mp3") {
             Ok(Format::Mp3)
+        } else if ["wav", "wave", "bwf", "rf64", "aif", "aiff", "aifc"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+        {
+            Ok(Format::Pcm)
         } else {
-            Err(Error::invalid(path, "not a FLAC or MP3 file"))
+            Err(Error::invalid(path, "not a FLAC, MP3, WAV, or AIFF file"))
         }
     }
 }

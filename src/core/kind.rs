@@ -85,14 +85,14 @@ pub trait Kind: Sync {
         None
     }
 
-    /// What an import does to a file besides copying it, to say in the review
-    /// after "will be". `None` if it stays in the format it has.
-    fn conversion(&self, _name: &Path) -> Option<&'static str> {
+    /// What an import does to a file with this name besides copying it. `None`
+    /// if it stays as it is.
+    fn conversion(&self, _name: &Path) -> Option<Conversion> {
         None
     }
 
-    /// Converts a file that `conversion` is for to `to`, a new file. Both are
-    /// copies in staging.
+    /// Converts a file that `conversion` is for to `to`, a new file. `from` is a
+    /// copy with the extension of the input.
     fn convert(&self, _from: &Path, _to: &Path) -> Result<()> {
         Err(Error::Other("there is no way to convert it".into()))
     }
@@ -112,6 +112,14 @@ pub trait Kind: Sync {
 
     /// Where metadata comes from, if this kind can be imported yet.
     fn source(&self) -> Option<&'static dyn Source>;
+}
+
+/// How an import changes a file.
+pub struct Conversion {
+    /// What to say in the review after "will be".
+    pub what: &'static str,
+    /// The extension of the result.
+    pub extension: &'static str,
 }
 
 /// An item's folder as it is now.
@@ -275,6 +283,8 @@ pub struct FileData {
     pub extra: Vec<(String, Value)>,
     /// How long it plays, if it does and says so.
     pub length: Option<Duration>,
+    /// What could be wrong with it, for the review of an import.
+    pub warnings: Vec<String>,
 }
 
 /// What reading a whole file tells.

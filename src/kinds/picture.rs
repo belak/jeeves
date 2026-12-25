@@ -15,11 +15,15 @@ use crate::core::Thumbnail;
 
 /// Names the rules below. Has to change whenever they give other bytes, which
 /// `copies_have_not_changed` notices, since results are cached.
-pub const RULES: &str = "cover-1";
+pub const RULES: &str = "cover-2";
 
 /// The longest side of an embedded copy.
 const MAX_SIDE: u32 = 1024;
 const QUALITY: u8 = 90;
+
+/// The most bytes an embedded picture can take. A FLAC has 24 bits for the size
+/// of one, with its type and description, and every file gets the same.
+pub const MAX_SIZE: usize = (1 << 24) - 1024;
 
 /// The most memory a decoded image may take. This is enough for 16384x16384
 /// pixels with transparency.
@@ -84,7 +88,8 @@ pub fn describe(data: &[u8]) -> String {
 }
 
 /// The copy of an image to embed: a baseline JPEG with no side over the
-/// limit. One that already is that is returned as it is.
+/// limit. One that already is that, and isn't too many bytes, is returned as
+/// it is. Any other copy is far smaller than `MAX_SIZE`.
 pub fn embedded(data: Vec<u8>) -> Result<Vec<u8>, String> {
     let info = Info::of(&data)?;
     // Decoded even if it is used as it is, to find damage.
@@ -93,7 +98,8 @@ pub fn embedded(data: Vec<u8>) -> Result<Vec<u8>, String> {
     }
     let image = decode(&data, &info)?;
     let fits = info.width <= MAX_SIDE && info.height <= MAX_SIDE;
-    if info.format == ImageFormat::Jpeg && !info.progressive && fits {
+    let baseline = info.format == ImageFormat::Jpeg && !info.progressive;
+    if baseline && fits && data.len() <= MAX_SIZE {
         return Ok(data);
     }
 
@@ -241,6 +247,17 @@ mod tests {
             let data = encode(gradient(w, h), ImageFormat::Jpeg);
             assert_eq!(embedded(data.clone()).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn jpegs_of_too_many_bytes_are_encoded_again() {
+        let mut data = encode(gradient(300, 200), ImageFormat::Jpeg);
+        data.resize(MAX_SIZE, 0);
+        assert!(embedded(data.clone()).unwrap() == data);
+        data.push(0);
+        let copy = embedded(data).unwrap();
+        assert!(copy.len() < 1 << 20);
+        assert_eq!(size(&copy), (300, 200));
     }
 
     #[test]

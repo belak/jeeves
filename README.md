@@ -5,15 +5,14 @@ metadata, starting with music. What it knows about an album lives in a small
 folder beside the files, so there is no database to keep in sync, and every
 change is shown before it is made.
 
-It is in early development. Formats other than FLAC and MP3 can't be imported
-yet. Try it on copies of files, not on a real library. See [DESIGN.md](DESIGN.md)
+It is in early development. Try it on copies of files, not on a real library. See [DESIGN.md](DESIGN.md)
 for how it is meant to work and the order it is being built in.
 
 ## Usage
 
 ```sh
 jeeves init music     # make the current folder a library
-jeeves import ~/rip   # find a FLAC or MP3 rip on MusicBrainz and copy it in
+jeeves import ~/rip   # find a rip on MusicBrainz and copy it in
 jeeves edit ALBUM     # override fields in $EDITOR
 jeeves status         # list albums that are out of date
 jeeves fix            # make files match their metadata
@@ -30,8 +29,9 @@ asking.
 asks, unless `--metadata` gives a release's ID or URL. `--keep-tags` uses the
 rip's own tags instead, and saves them as overrides.
 
-FLACs are recompressed with `flac -8` during the import. The result is decoded, to
-check that the audio is exactly the same.
+It takes FLAC, MP3, WAV, and AIFF files. FLACs are recompressed with `flac -8`, and
+WAVs and AIFFs with integer samples are converted to FLAC. The result is decoded,
+to check that the audio is exactly the same.
 
 An album's cover is `cover.jpg` or `cover.png` in its folder, and every file
 embeds a copy of up to 1024 pixels. `import` makes it from the largest of the rip's

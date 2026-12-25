@@ -13,6 +13,7 @@ pub mod musicbrainz;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -260,6 +261,45 @@ pub fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     out
+}
+
+/// Puts another `flac` first on the PATH. It runs `script` for encoding, with
+/// the real one as `$FLAC` and the last two paths as `$from` and `$to`, and
+/// passes everything else on.
+pub fn fake(library: &Library, script: &str) -> String {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|dir| dir.join("flac"));
+    let real = real.into_iter().find(|path| path.exists()).unwrap();
+    let dir = library.root.join("../bin");
+    fs::create_dir_all(&dir).unwrap();
+    let text = format!(
+        "#!/bin/sh\nFLAC='{}'\n[ \"$2\" = -8 ] || exec \"$FLAC\" \"$@\"\n\
+         to=$5\n{script}\n",
+        real.display()
+    );
+    let flac = dir.join("flac");
+    fs::write(&flac, text).unwrap();
+    fs::set_permissions(&flac, fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{path}", dir.display())
+}
+
+/// Everything but the cache.
+pub fn everything(library: &Library) -> Vec<(PathBuf, Vec<u8>)> {
+    let base = library.root.parent().unwrap();
+    let files = snapshot(base).into_iter();
+    files
+        .filter(|(path, _)| !path.starts_with(&library.cache))
+        .collect()
+}
+
+pub fn metaflac(path: &Path, args: &[&str]) -> String {
+    let out = Command::new("metaflac")
+        .args(args)
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// Tags that already match the lockfile `kind_of_blue` writes.

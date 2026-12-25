@@ -66,6 +66,7 @@ impl Kind for Books {
             fields: book.into(),
             extra: Vec::new(),
             length: None,
+            warnings: Vec::new(),
         })
     }
 

@@ -1,7 +1,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{ChildStdin, Command, Output, Stdio};
+use std::thread;
 use std::time::Duration;
 
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
@@ -31,17 +32,20 @@ pub struct Content {
     /// An ID3v2 tag, which some programs put in front.
     pub extra: Extra,
     /// Tags that `write` keeps, whatever the file should have.
-    needed: Vec<(String, String)>,
+    pub needed: Vec<(String, String)>,
     pub pictures: Vec<Picture>,
     /// The audio MD5, if the header has it.
     pub hash: Option<ContentHash>,
     pub length: Duration,
 }
 
-/// Whether a file needs a tag to play correctly. This one says which speakers
-/// the channels are for, if they aren't the usual ones for their number.
+/// The tag that says which speakers the channels are for, if they aren't the
+/// usual ones for their number.
+pub const MASK: &str = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK";
+
+/// Whether a file needs a tag to play correctly.
 fn is_needed(name: &str) -> bool {
-    name.eq_ignore_ascii_case("WAVEFORMATEXTENSIBLE_CHANNEL_MASK")
+    name.eq_ignore_ascii_case(MASK)
 }
 
 pub fn read(path: &Path) -> Result<Content> {
@@ -123,7 +127,8 @@ fn signature(flac: &FlacFile) -> Option<ContentHash> {
     (md5 != 0).then(|| ContentHash::digest(MD5, &md5.to_be_bytes()))
 }
 
-const MD5: &str = "flac-md5";
+/// What the hash of audio is called.
+pub const MD5: &str = "flac-md5";
 
 /// Decodes the audio and checks it against the MD5 in the header, if any.
 pub fn verify(path: &Path) -> Result<()> {
@@ -137,10 +142,17 @@ pub fn verify(path: &Path) -> Result<()> {
 
 /// Runs `flac`, and fails if it didn't get to the end.
 fn run(flac: &mut Command) -> Result<Output> {
-    let out = flac.output().map_err(|e| match e.kind() {
+    finished(flac.output().map_err(cannot_run)?)
+}
+
+fn cannot_run(e: io::Error) -> Error {
+    match e.kind() {
         io::ErrorKind::NotFound => other("can't find `flac` on PATH"),
         _ => other(format!("can't run `flac`: {e}")),
-    })?;
+    }
+}
+
+fn finished(out: Output) -> Result<Output> {
     match out.status.code() {
         Some(_) => Ok(out),
         None => Err(other(format!("`flac` was stopped by a {}", out.status))),
@@ -158,15 +170,46 @@ pub fn recompress(from: &Path, to: &Path) -> Result<()> {
     // It doesn't take one with an ID3v2 tag in front, so it gets what comes
     // after that.
     file.seek(SeekFrom::Start(head.start)).map_err(io)?;
+    let (.., depth) = head.shape();
+    let mut flac = encoder(to, depth);
+    succeeded(run(flac.args(["--", "-"]).stdin(file))?)
+}
+
+/// `flac` at the best standard level, for samples of `depth` bits. The input
+/// is still missing.
+pub fn encoder(to: &Path, depth: u32) -> Command {
     let mut flac = Command::new("flac");
     // The level keeps to the FLAC Subset by itself. `--lax` allows a sample
     // rate that is outside of it.
     flac.args(["--silent", "-8", "--lax", "-o"]).arg(to);
-    if let (.., 32) = head.shape() {
+    if depth == 32 {
         // `decode` can't read joined channels then.
         flac.arg("--no-mid-side");
     }
-    let out = run(flac.args(["--", "-"]).stdin(file))?;
+    flac
+}
+
+/// Runs `flac` on what `write` gives it.
+pub fn encode(
+    flac: &mut Command,
+    write: impl FnOnce(&mut ChildStdin) -> Result<()> + Send,
+) -> Result<()> {
+    let flac = flac.args(["--", "-"]).stdin(Stdio::piped());
+    let flac = flac.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = flac.spawn().map_err(cannot_run)?;
+    let mut stdin = child.stdin.take().expect("it is piped");
+    // The output is read meanwhile, so that neither waits for the other.
+    let (written, out) = thread::scope(|scope| {
+        let written = scope.spawn(move || write(&mut stdin));
+        let out = child.wait_with_output();
+        (written.join().expect("writing doesn't panic"), out)
+    });
+    // If `flac` stopped early, why is more useful than that writing failed.
+    succeeded(finished(out.map_err(cannot_run)?)?)?;
+    written
+}
+
+fn succeeded(out: Output) -> Result<()> {
     if !out.status.success() {
         let problem = String::from_utf8_lossy(&out.stderr);
         return Err(other(format!("`flac` failed: {}", problem.trim())));
@@ -193,26 +236,49 @@ fn state_length(path: &Path, head: &Head) -> Result<()> {
 /// Checks that a recompressed file holds the same audio, whose hash is `hash`,
 /// and everything else that the original does.
 pub fn check_same(from: &Path, hash: &ContentHash, to: &Path) -> Result<()> {
-    let decoded = decode(to, |_| Ok(())).map_err(unusable_result)?;
-    let (old, new) = (read(from)?, read(to).map_err(unusable_result)?);
-    let head = |path| {
-        let head = read_audio(path).map_err(|e| Error::io(path, e));
-        head.map(|(head, _)| head)
-    };
-    let (old_head, new_head) = (head(from)?, head(to)?);
+    let (old, old_head) = (read(from)?, head(from)?);
+    let new = check_audio(to, old_head.shape(), old_head.samples(), hash)?;
+    let new_head = head(to)?;
     for (what, same) in [
-        ("format of the audio", old_head.shape() == new_head.shape()),
-        ("length", old_head.samples() == new_head.samples()),
-        ("audio", decoded == *hash && new.hash.as_ref() == Some(hash)),
         ("tags", old.tags == new.tags && old.needed == new.needed),
         ("pictures", old.pictures == new.pictures),
         ("other metadata", old_head.blocks == new_head.blocks),
     ] {
         if !same {
-            return Err(other(format!("`flac` changed the {what}")));
+            return Err(changed(what));
         }
     }
     Ok(())
+}
+
+/// Checks that a file that `flac` made holds this audio, and returns what else
+/// it holds.
+pub fn check_audio(
+    path: &Path,
+    shape: Shape,
+    samples: u64,
+    hash: &ContentHash,
+) -> Result<Content> {
+    let decoded = decode(path, |_| Ok(())).map_err(unusable_result)?;
+    let made = read(path).map_err(unusable_result)?;
+    let head = head(path)?;
+    for (what, same) in [
+        ("format of the audio", head.shape() == shape),
+        ("length", head.samples() == samples),
+        (
+            "audio",
+            decoded == *hash && made.hash.as_ref() == Some(hash),
+        ),
+    ] {
+        if !same {
+            return Err(changed(what));
+        }
+    }
+    Ok(made)
+}
+
+pub fn changed(what: &str) -> Error {
+    other(format!("`flac` changed the {what}"))
 }
 
 fn unusable_result(e: impl ToString) -> Error {
@@ -221,7 +287,7 @@ fn unusable_result(e: impl ToString) -> Error {
 }
 
 /// The highest sample rate that `symphonia` takes. FLAC allows 1,048,575 Hz.
-const MAX_RATE: u32 = 655_350;
+pub const MAX_RATE: u32 = 655_350;
 
 /// Decodes the audio, and returns the hash of its samples. Any damage is an
 /// error, since FLAC has checksums to find it.
@@ -287,13 +353,11 @@ pub fn decode(
         // with the channels taking turns.
         let size = depth.div_ceil(8) as usize;
         let channels = buffer.num_planes();
-        samples.clear();
         samples.resize(audio.frames() * channels * size, 0);
         for (i, plane) in buffer.iter_planes().enumerate() {
             let to = samples.chunks_exact_mut(size).skip(i).step_by(channels);
             for (to, sample) in to.zip(plane) {
-                let sample = sample >> (32 - depth);
-                to.copy_from_slice(&sample.to_le_bytes()[..size]);
+                to.copy_from_slice(&packed(*sample, depth)[..size]);
             }
         }
         md5.update(&samples);
@@ -308,6 +372,41 @@ pub fn decode(
         return Err(other("the audio is damaged"));
     }
     Ok(ContentHash::digest(MD5, &md5))
+}
+
+/// A sample that was scaled to 32 bits, as the MD5 needs it. Only the bytes that
+/// `depth` bits take count.
+fn packed(sample: i32, depth: u32) -> [u8; 4] {
+    (sample >> (32 - depth)).to_le_bytes()
+}
+
+/// Adds a sample that was scaled to 32 bits to what the MD5 is of.
+pub fn pack(sample: i32, depth: u32, out: &mut Vec<u8>) {
+    let size = depth.div_ceil(8) as usize;
+    out.extend_from_slice(&packed(sample, depth)[..size]);
+}
+
+/// The pictures that a FLAC has room for.
+pub fn fitting(mut pictures: Vec<Picture>) -> Vec<Picture> {
+    pictures.retain(|picture| size(picture) <= picture::MAX_SIZE);
+    pictures
+}
+
+/// How many bytes a picture takes, with its description.
+pub fn size(picture: &Picture) -> usize {
+    picture.data().len() + picture.description().unwrap_or_default().len()
+}
+
+/// Adds pictures to a file that `encode` made.
+pub fn embed(path: &Path, pictures: Vec<Picture>) -> Result<()> {
+    let mut flac = open(path, true)?;
+    for picture in pictures {
+        let info = PictureInformation::from_picture(&picture);
+        flac.insert_picture(picture, Some(info.unwrap_or_default()))
+            .map_err(other)?;
+    }
+    flac.save_to_path(path, WriteOptions::default())
+        .map_err(other)
 }
 
 /// Replaces every tag that isn't needed to play the file, and every picture but
@@ -400,11 +499,16 @@ fn frames(path: &Path) -> Result<Vec<u8>> {
         .map_err(|e| Error::io(path, e))
 }
 
-/// The sample rate, channels, and bits per sample, in a form to compare.
-pub fn shape(path: &Path) -> Result<String> {
+/// The sample rate, channels, and bits per sample.
+pub type Shape = (u32, u32, u32);
+
+pub fn shape(path: &Path) -> Result<Shape> {
+    Ok(head(path)?.shape())
+}
+
+fn head(path: &Path) -> Result<Head> {
     let (head, _) = read_audio(path).map_err(|e| Error::io(path, e))?;
-    let (rate, channels, depth) = head.shape();
-    Ok(format!("{rate}/{channels}/{depth}"))
+    Ok(head)
 }
 
 /// The metadata in front of the audio.
@@ -419,8 +523,7 @@ struct Head {
 }
 
 impl Head {
-    /// The sample rate, channels, and bits per sample.
-    fn shape(&self) -> (u32, u32, u32) {
+    fn shape(&self) -> Shape {
         let bits = self.info[10..14].try_into().expect("it is 4 bytes");
         // They are 20, 3, and 5 bits, before the number of samples.
         let bits = u32::from_be_bytes(bits);

@@ -354,13 +354,13 @@ be opened again, and otherwise the error says where the text is.
   item into place. A crash leaves all of it or nothing.
 - Leaves the input alone. Jeeves doesn't keep a copy of the original.
 - Compression and format conversion happen here, never in `fix` or `update`.
-  Conversion isn't built yet: until then, music in other formats is refused.
 - Every copy is read back and compared, and FLACs are decoded to check them
   against their audio MD5.
-- Files are compressed after approval, since it is slow and changes nothing else
-  that the review shows. The review says how many files it is for, so `--dry-run`
-  doesn't need to do it. The space it saved, if any, is reported at the end. If
-  it goes wrong for any file, nothing is imported.
+- Files are compressed or converted after approval, since it is slow and changes
+  nothing else that the review shows. The review has the names that files will
+  have, and says how many files it is for, so `--dry-run` doesn't need to do it.
+  The space it saved, if any, is reported at the end. If it goes wrong for any
+  file, nothing is imported.
 - The cover is chosen as described under Music, and the Cover Art Archive is
   asked for one. The input's own cover file can lose to a larger image. The review
   shows the images of the input that aren't kept.
@@ -489,7 +489,45 @@ its separate stages, which each build their own screen, are what Jeeves
 replaces.
 
 - **Formats:** FLAC, plus MP3 for music only released that way. MP3s are never
-  converted.
+  converted. `import` converts WAV and AIFF to FLAC, and refuses other formats.
+- **WAV and AIFF:** `.wav`, `.wave`, `.bwf`, `.rf64`, `.aif`, `.aiff`, and
+  `.aifc`, with integer samples of 4 to 32 bits. In a library, they are files that Jeeves doesn't
+  manage. This isn't in turnip.
+  - Jeeves reads these formats itself and gives `flac` only the samples, since
+    `flac` makes a shorter file from one that is cut, without failing. The result
+    is decoded, and has to have the same samples, sample rate, bit depth,
+    channels, speakers, and length. The hash and ReplayGain of the input are
+    those of the FLAC, so they are known before it is made.
+  - The bit depth stays the same, even an odd one such as 12 or 20 bits. If
+    samples take more room than they need, only the bits that the header says
+    count. It is an error if any others are set. 8-bit samples in a WAV are
+    unsigned, and become signed ones as FLAC needs.
+  - Files with floating-point or compressed audio are an error, and so are those
+    with fewer samples than the header says. AIFF-C is only read if it is
+    uncompressed (`NONE`, `twos`, or `sowt`). All of this is found before the
+    review.
+  - A header can leave out the size of the audio, with 0 or 0xFFFFFFFF, if the
+    program that wrote it couldn't go back. The audio is then everything that
+    follows. As with a FLAC like that, the review warns if the track is over 3
+    seconds longer, or if there is no length to compare with. If the file ends in
+    known chunks, such as tags, that is an error: they would be encoded as noise.
+  - If the header says that the audio ends before other data that isn't in chunks,
+    the audio is cut there, and the review warns that there may be more.
+  - Some programs count the padding byte after the audio as part of it. It is left
+    out if the number of samples, from an AIFF or the 64-bit sizes, shows that.
+    Any other difference from that number is an error.
+  - Files over 4 GB need the 64-bit sizes of RF64 or BW64. Others that large are
+    an error, since their header can't be right. So is Wave64.
+  - `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` is set to the speakers that a WAV says,
+    except for ordinary mono and stereo. An AIFF or an older WAV doesn't say, so
+    it gets no tag. Players then use FLAC's usual order for that many channels.
+  - Tags are read from an ID3v2 tag, and then from RIFF INFO or the text chunks
+    of an AIFF. A value that differs from one before it is shown as lost.
+    Pictures are used like those in other files. A text ends at its first NUL.
+    An ID3v2 tag or text chunk over 64 MiB is an error.
+  - Everything else that isn't audio or padding is shown as lost by its name,
+    such as `WAV bext` or `WAV cue`, and so are bytes at the end that belong to
+    nothing.
 - **Compression:** `import` encodes every FLAC again with `flac -8`, and keeps the
   result even if it is larger, so that all files are consistent. There is no option
   for it. Unlike turnip, `fix` never does this.
@@ -549,6 +587,8 @@ replaces.
   - Samples are cut to 16 bits first, as `rsgain` does. For MP3s, peaks can still
     differ from its by one step of 16 bits, since FFmpeg's rounding depends on the
     processor.
+  - Sample rates below 3364 Hz are an error, since the filters that measure
+    loudness don't work there.
   - Channels count as in 5.1 surround: the back ones for more, and the bass not at
     all. The side channels of 6.1 and 7.1 aren't counted either, as in `rsgain`.
   - A file that can't be decoded, or has no audio, is an error for its item, which
@@ -565,8 +605,10 @@ replaces.
     and with tags between the parts, its values can differ slightly.
 - **Cover:** `cover.jpg` or `cover.png` in the item folder is the original, and is
   never changed. Every file embeds one picture, a baseline JPEG of up to 1024
-  pixels. An original that already is one is embedded as it is. Files must hold
-  exactly those bytes. Other pictures, such as back covers, are removed.
+  pixels. An original that already is one is embedded as it is, unless it is over
+  16,776,192 bytes, which is about what a FLAC can hold. That goes for MP3s too,
+  since all files must hold exactly the same bytes. Other pictures, such as back
+  covers, are removed.
   - Without a cover file, the largest of these becomes it, unchanged: images in
     the item folder named `cover`, `front`, `art`, `album`, or `folder` (`.jpg`,
     `.jpeg`, or `.png`, in any letter case), the embedded front covers, and the
@@ -606,6 +648,9 @@ replaces.
     of its own front cover, and the cover file isn't used. A file with other
     pictures but no front cover loses them, as in turnip. One whose front cover
     can't be read keeps its pictures, with a warning.
+  - Converting a WAV or AIFF is an error if it has to keep a picture over that
+    limit, which is found before the review: its front cover with
+    `art = "track"`, or any picture if there is no cover to replace it.
 - **File names:** use turnip's replacement rules for characters that Windows and
   SMB don't allow, and its length limits. These are in core, since every kind
   needs them.
@@ -724,12 +769,14 @@ pub trait Kind {
         settings: &Settings) -> bool;
     fn check_cover(&self, bytes: Vec<u8>, settings: &Settings) -> Result<Data>;
     fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail>;
-    fn conversion(&self, name: &Path) -> Option<&'static str>;
+    fn conversion(&self, name: &Path) -> Option<Conversion>;
     fn convert(&self, from: &Path, to: &Path) -> Result<()>;
     fn check_converted(&self, from: &Path, hash: &ContentHash, to: &Path)
         -> Result<()>;
     fn source(&self) -> Option<&'static dyn Source>;
 }
+
+pub struct Conversion { what: &'static str, extension: &'static str }
 
 pub trait Source {
     fn check_input(&self, media: &[PathBuf], others: &[PathBuf]) -> Result<()>;
@@ -755,7 +802,8 @@ and core makes the item. `describe` does without an entry, for
 
 `read` takes one file rather than the folder, because only the lockfile knows
 which files are managed and what their keys are. It returns the file's fields, and
-its hash only if that is quick to read. `write` is given a copy, and core reads it
+its hash only if that is quick to read. It can also return warnings about the file,
+which the review of an import shows. `write` is given a copy, and core reads it
 back before using it.
 
 `complete` fills in what depends on the files themselves, such as covers and
@@ -773,13 +821,13 @@ then has to use. `thumbnail` makes the small PNG of an image that the review dra
 Kinds without covers leave both out.
 
 `conversion` says what an import does to a file besides copying it, in words for
-the review, such as "recompressed". `convert` then does it, from one file in staging
-to another, on several files at once. `check_converted` reads the result to make
-sure that it has the same content. It then always replaces the copy. The converted
-file can have another hash, which goes in the lockfile. It can lack fields that the
-input had, since they are written later, but it is an error if it has others,
-which nobody approved. The name's extension stays the same for now. Kinds that
-convert nothing leave all three out.
+the review, such as "recompressed", and the extension of the result. `convert`
+then does it, from one file in staging to another, on several files at once.
+`check_converted` reads the result to make sure that it has the same content. It
+then always replaces the copy. The converted file can have another hash, which
+goes in the lockfile. It can lack fields that the input had, since they are
+written later, but it is an error if it has others, which nobody approved. Kinds
+that convert nothing leave all three out.
 
 `offers` downloads files that the metadata source has for an entry, such as a
 cover. Core only calls it for `import` and `update`, and only if `wants_offers` says
@@ -856,6 +904,7 @@ can be replaced.
 |---|---|
 | Tags | `lofty`, tested against TagLib |
 | FLAC and MP3 decoding | `symphonia` |
+| WAV and AIFF | Our own reader, tested against `flac`, with `lofty` for ID3v2 |
 | Images | `image`, with only JPEG and PNG |
 | Loudness | `ebur128` |
 | HTTP | `ureq` |
@@ -942,6 +991,8 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Crashes:** killing Jeeves mid-write never damages a file.
 - **FLAC:** decoded audio must match exactly. A `flac` that is missing, fails, is
   killed, or makes the wrong thing leaves nothing in the library.
+- **WAV and AIFF:** the FLAC must have the MD5 of the generated samples, at every
+  bit depth.
 - **MP3:** check length, tags, and that it decodes. Don't compare hashes.
 - **ReplayGain:** compare with `rsgain` on generated audio. FLACs must be exactly
   the same. MP3s may differ by 0.01 dB, and one step of 16 bits in the peak.

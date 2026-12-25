@@ -151,6 +151,27 @@ fn large_covers_are_scaled_and_pngs_converted() {
     }
 }
 
+/// A FLAC can't hold it, and MP3s get the same bytes.
+#[test]
+fn a_cover_file_of_too_many_bytes_is_encoded_again() {
+    let library = album();
+    let mut large = jpeg(300, 300, 1);
+    large.resize(17 << 20, 0);
+    library.write(&cover("cover.jpg"), &large);
+    library.fix(".");
+    assert_eq!(embedded(&library, FLAC).width(), 300);
+    assert_eq!(library.covers(FLAC), library.covers(MP3));
+    assert!(read(&library, &cover("cover.jpg")) == large);
+
+    // The largest that both can hold.
+    large.truncate((1 << 24) - 1024);
+    library.write(&cover("cover.jpg"), &large);
+    library.fix(".");
+    for path in [FLAC, MP3] {
+        assert_eq!(library.covers(path), front(&large));
+    }
+}
+
 #[test]
 fn a_wrong_cache_embeds_nothing_wrong() {
     let library = album();

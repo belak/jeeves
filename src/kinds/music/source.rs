@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::matching::{self, Fit, position, text};
 use super::musicbrainz::{self as mb, Id};
-use super::{Format, coverart, flac, mp3};
+use super::{Format, coverart, flac, mp3, pcm};
 use crate::core::{
     Candidate, Data, Entry, Error, Fields, FileKey, InputFile, Offer, Part,
     Result, Source, Value,
@@ -17,11 +17,11 @@ use crate::kinds::picture;
 const MAX_CANDIDATES: usize = 9;
 
 /// Audio that can't be imported. Other files are copied beside the album,
-/// where these would be missing from it.
+/// where these would be missing from it. W64 is Wave64, which isn't a WAV
+/// inside.
 const UNSUPPORTED: &[&str] = &[
-    "aac", "aif", "aifc", "aiff", "alac", "ape", "dff", "dsf", "m4a", "mka",
-    "mp2", "mpc", "oga", "ogg", "opus", "shn", "tak", "tta", "wav", "wave",
-    "wma", "wv",
+    "aac", "alac", "ape", "caf", "dff", "dsf", "m4a", "mka", "mp2", "mpc",
+    "oga", "ogg", "opus", "shn", "tak", "tta", "w64", "wma", "wv",
 ];
 
 pub struct MusicBrainz;
@@ -35,7 +35,7 @@ impl Source for MusicBrainz {
         if let Some(name) = refused {
             let name = name.display();
             return Err(Error::Other(format!(
-                "only FLAC and MP3 can be imported: {name}"
+                "only FLAC, MP3, WAV, and AIFF can be imported: {name}"
             )));
         }
         let nested = media.iter().find(|name| {
@@ -56,6 +56,7 @@ impl Source for MusicBrainz {
         match Format::of(path)? {
             Format::Flac => flac::verify(path),
             Format::Mp3 => mp3::hash(path).map(|_| ()),
+            Format::Pcm => pcm::hash(path).map(|_| ()),
         }
     }
 

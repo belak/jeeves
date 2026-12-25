@@ -53,6 +53,7 @@ struct Media {
     extra: Vec<(String, Value)>,
     hash: Option<ContentHash>,
     maybe_cut: bool,
+    warnings: Vec<String>,
     stat: Stat,
 }
 
@@ -120,6 +121,7 @@ impl Input {
             });
             input.media.push(Media {
                 extra: data.extra,
+                warnings: data.warnings,
                 maybe_cut: hashed.as_ref().is_some_and(|h| h.maybe_cut),
                 hash: hashed.map(|h| h.hash),
                 stat,
@@ -352,7 +354,12 @@ impl<'a> Import<'a> {
         let staged = staging(&input.dir);
         lock.item.path = staged.clone();
         for (i, key, fields) in &files {
-            let name = input.files[*i].name.file_name().unwrap_or_default();
+            let name = &input.files[*i].name;
+            let name = match library.kind.conversion(name) {
+                Some(to) => name.with_extension(to.extension),
+                None => name.clone(),
+            };
+            let name = name.file_name().unwrap_or_default();
             // The real one is calculated from the copy.
             let unknown = ContentHash::digest("none", &[]);
             lock.hashes.insert(key.clone(), unknown);
@@ -396,6 +403,12 @@ impl<'a> Import<'a> {
                 .collect(),
         };
         let mut warnings = Vec::new();
+        for (i, _, _) in &files {
+            let name = input.files[*i].name.display();
+            let of_file = input.media[*i].warnings.iter();
+            warnings
+                .extend(of_file.map(|problem| format!("{name}: {problem}")));
+        }
         let id = &lock.metadata;
         let offers = match input.cover {
             Some(_) => Some(Vec::new()),
@@ -469,8 +482,8 @@ impl<'a> Import<'a> {
         let mut counts = BTreeMap::new();
         for i in &self.order {
             let name = &self.input.files[*i].name;
-            if let Some(what) = library.kind.conversion(name) {
-                *counts.entry(what).or_insert(0) += 1;
+            if let Some(to) = library.kind.conversion(name) {
+                *counts.entry(to.what).or_insert(0) += 1;
             }
         }
         counts.into_iter().collect()
@@ -510,7 +523,7 @@ impl<'a> Import<'a> {
         for (file, i) in lock.item.files.iter().zip(&self.order) {
             let (input, media) = (&self.input.files[*i], &self.input.media[*i]);
             let from = self.input.dir.join(&input.name);
-            let to = staged.join(&file.name);
+            let to = staged.join(copy_name(library, &input.name, &file.name));
             if Stat::of(&from)? != media.stat {
                 return Err(Error::Changed(from));
             }
@@ -587,7 +600,8 @@ impl<'a> Import<'a> {
         let converted = in_parallel(&what, jobs.len(), |job| {
             let (file, hash, i) = jobs[job];
             let (input, media) = (&self.input.files[i], &self.input.media[i]);
-            let copy = staged.join(&file.name);
+            let copy = staged.join(copy_name(library, &input.name, &file.name));
+            let finished = staged.join(&file.name);
             let to = dir.path().join(&file.name);
             let convert = || {
                 let before = Stat::of(&copy)?.size;
@@ -611,7 +625,10 @@ impl<'a> Import<'a> {
                     .map_err(|e| Error::io(&to, e))?;
                 crash_point();
                 let after = Stat::of(&to)?.size;
-                files::publish(&to, &copy)?;
+                files::publish(&to, &finished)?;
+                if copy != finished {
+                    fs::remove_file(&copy).map_err(|e| Error::io(&copy, e))?;
+                }
                 Ok((file.key.clone(), hash, before, after))
             };
             let from = self.input.dir.join(&input.name);
@@ -624,6 +641,16 @@ impl<'a> Import<'a> {
             new += after;
         }
         Ok(old.saturating_sub(new))
+    }
+}
+
+/// The name of a file's copy. One that will be converted keeps its extension
+/// until then, since that says what it is.
+fn copy_name(library: &Library, input: &Path, name: &str) -> PathBuf {
+    let ext = input.extension().unwrap_or_default().to_ascii_lowercase();
+    match library.kind.conversion(input) {
+        Some(_) => Path::new(name).with_extension(ext),
+        None => name.into(),
     }
 }
 

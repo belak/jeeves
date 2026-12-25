@@ -16,9 +16,12 @@ use symphonia::core::units::Duration;
 use symphonia::default::codecs::MpaDecoder;
 use symphonia::default::formats::MpaReader;
 
-use super::{Format, flac, mp3};
+use super::flac::{self, Shape};
+use super::pcm::Pcm;
+use super::{Format, mp3};
 use crate::core::{
-    Error, Folder, Item, OnDisk, Result, Settings, Value, in_parallel,
+    ContentHash, Error, Folder, Item, OnDisk, Result, Settings, Value,
+    in_parallel,
 };
 
 pub const TRACK_GAIN: &str = "track_gain";
@@ -37,6 +40,11 @@ const RULES: &str = "loudness 2";
 
 /// The loudness in LUFS that gains are relative to.
 const TARGET: f64 = -18.0;
+
+/// The lowest sample rate that can be measured. The meter weighs frequencies
+/// around 1682 Hz, so it needs twice that. Below it, values are wrong or
+/// infinite, and at 16 Hz `ebur128` panics.
+const MIN_RATE: u32 = 3364;
 
 /// How loud audio is, in LUFS, and its highest sample. The loudness of audio
 /// that is shorter than 400 ms or nearly silent is negative infinity.
@@ -181,9 +189,15 @@ fn identity(file: &OnDisk) -> Result<Option<String>> {
     };
     Ok(Some(match Format::of(file.path)? {
         // The MD5 only covers the samples, not how they are played.
-        Format::Flac => format!("{hash} {}", flac::shape(file.path)?),
+        Format::Flac => described(hash, flac::shape(file.path)?),
+        // The same as when it is a FLAC.
+        Format::Pcm => described(hash, Pcm::open(file.path)?.shape()),
         Format::Mp3 => hash.to_string(),
     }))
+}
+
+fn described(hash: &ContentHash, (rate, channels, depth): Shape) -> String {
+    format!("{hash} {rate}/{channels}/{depth}")
 }
 
 fn loudness(meter: Option<&EbuR128>) -> Result<Loudness> {
@@ -206,7 +220,23 @@ fn measure(path: &Path) -> Result<Option<EbuR128>> {
     match Format::of(path)? {
         Format::Flac => measure_flac(path),
         Format::Mp3 => measure_mp3(mp3::audio(path)?),
+        Format::Pcm => measure_pcm(Pcm::open(path)?),
     }
+}
+
+fn measure_pcm(mut audio: Pcm) -> Result<Option<EbuR128>> {
+    let mut meter = None;
+    let (rate, channels, _) = audio.shape();
+    let channels = channels as usize;
+    audio.samples(|samples| {
+        let plane = |i| {
+            let samples = samples.iter().skip(i).step_by(channels);
+            samples.map(|s| (s >> 16) as i16).collect()
+        };
+        let planes: Vec<_> = (0..channels).map(plane).collect();
+        add_planes(&mut meter, rate, &planes)
+    })?;
+    Ok(meter)
 }
 
 fn measure_flac(path: &Path) -> Result<Option<EbuR128>> {
@@ -371,10 +401,23 @@ fn add(
             .collect(),
         _ => return Err(other("unexpected type of samples")),
     };
+    add_planes(meter, audio.spec().rate(), &planes)
+}
+
+fn add_planes(
+    meter: &mut Option<EbuR128>,
+    rate: u32,
+    planes: &[Vec<i16>],
+) -> Result<()> {
     let meter = match meter {
         Some(meter) => meter,
+        None if rate < MIN_RATE => {
+            return Err(other(format!(
+                "its sample rate is {rate} Hz, but loudness can only be \
+                 measured from {MIN_RATE} Hz"
+            )));
+        }
         None => {
-            let rate = audio.spec().rate();
             let mode = Mode::I | Mode::SAMPLE_PEAK;
             let new = EbuR128::new(planes.len() as u32, rate, mode);
             meter.insert(new.map_err(other)?)

@@ -96,7 +96,7 @@ pub fn read(path: &Path) -> Result<(Tags, Extra, Vec<Picture>, Duration)> {
 }
 
 /// What stands for content that can't be shown as text.
-const DATA: &str = "(data)";
+pub const DATA: &str = "(data)";
 
 /// The tags in an ID3v2 tag, and its other frames except for pictures.
 pub fn contents(id3: &Id3v2Tag) -> (Tags, Extra) {
@@ -360,7 +360,7 @@ fn tag_before(
 }
 
 /// Reads `N` bytes at an offset, if there are that many before `end`.
-fn at<const N: usize>(
+pub fn at<const N: usize>(
     file: &mut (impl Read + Seek),
     offset: u64,
     end: u64,

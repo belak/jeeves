@@ -29,9 +29,9 @@ pub use error::{Error, Result};
 pub use import::{Import, Input, chosen_cover};
 pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
-    Additions, Candidate, Entry, FieldDef, FileData, FileHash, Folder, Hashed,
-    InputFile, Kind, NewFile, Offer, OnDisk, Part, Role, Schema, Scope,
-    Setting, Settings, Source, Type, Unused, is_date,
+    Additions, Candidate, Conversion, Entry, FieldDef, FileData, FileHash,
+    Folder, Hashed, InputFile, Kind, NewFile, Offer, OnDisk, Part, Role,
+    Schema, Scope, Setting, Settings, Source, Type, Unused, is_date,
 };
 pub use plan::{Plan, plan, plan_shown};
 pub use preview::{Preview, Previews, Thumbnail};

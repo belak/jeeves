@@ -6,12 +6,12 @@ use std::path::Path;
 
 use lofty::picture::{MimeType, Picture, PictureType};
 
-use super::front;
+use super::{Format, flac, front, pcm};
 use crate::core::{
     Additions, Cache, ContentHash, Data, Error, File, Folder, Item, NewFile,
-    Offer, Result, Settings, Unused, Value,
+    Offer, OnDisk, Result, Settings, Unused, Value,
 };
-use crate::kinds::picture::{Info, RULES, describe, embedded};
+use crate::kinds::picture::{Info, MAX_SIZE, RULES, describe, embedded};
 
 pub const COVER: &str = "cover";
 
@@ -86,6 +86,7 @@ pub fn complete(
             let bytes = || front(on_disk.path, held);
             match copy(folder.cache, &held.hash, bytes, |copy| copy == held)? {
                 Ok(copy) => {
+                    check_room(on_disk.path, now, |data| data == held)?;
                     file.fields.insert(COVER.into(), Value::Data(copy));
                 }
                 Err(e) => {
@@ -94,7 +95,7 @@ pub fn complete(
                          can't be read: {e}",
                         now.name
                     ));
-                    keep_pictures(file, now);
+                    keep_pictures(file, now, on_disk)?;
                 }
             }
         }
@@ -123,8 +124,9 @@ pub fn complete(
     }
     let Some(copy) = copy else {
         // Without a cover, any other pictures are better than none.
-        for (file, now) in item.files.iter_mut().zip(&folder.item.files) {
-            keep_pictures(file, now);
+        let files = folder.item.files.iter().zip(folder.files);
+        for (file, (now, on_disk)) in item.files.iter_mut().zip(files) {
+            keep_pictures(file, now, on_disk)?;
         }
         return Ok(out);
     };
@@ -152,7 +154,8 @@ fn retry(folder: &Folder, new: &[NewFile]) -> String {
 }
 
 /// Leaves a file's pictures as they are.
-fn keep_pictures(file: &mut File, now: &File) {
+fn keep_pictures(file: &mut File, now: &File, on_disk: &OnDisk) -> Result<()> {
+    check_room(on_disk.path, now, |_| true)?;
     if let Some(cover) = now.fields.get(COVER) {
         file.fields.insert(COVER.into(), cover.clone());
     }
@@ -161,6 +164,34 @@ fn keep_pictures(file: &mut File, now: &File) {
         .filter(|(_, value)| matches!(value, Value::Data(_)))
         .cloned()
         .collect();
+    Ok(())
+}
+
+/// Checks that a file to convert has no picture that the item needs but that a
+/// FLAC can't hold.
+fn check_room(
+    path: &Path,
+    now: &File,
+    needed: impl Fn(&Data) -> bool,
+) -> Result<()> {
+    if !matches!(Format::of(path)?, Format::Pcm) {
+        return Ok(());
+    }
+    for picture in pcm::pictures(path)? {
+        let size = flac::size(&picture);
+        if size > MAX_SIZE && needed(&described(picture.data())) {
+            let what = match is_front(&picture) {
+                true => "front cover".into(),
+                false => name(&picture),
+            };
+            let problem = format!(
+                "its {what} takes {size} bytes, but a FLAC can only hold \
+                 {MAX_SIZE}, so make it smaller or remove it"
+            );
+            return Err(Error::invalid(Path::new(&now.name), problem));
+        }
+    }
+    Ok(())
 }
 
 /// Reads a file in the item's folder.

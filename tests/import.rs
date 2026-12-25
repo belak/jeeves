@@ -335,11 +335,11 @@ fn input_that_cannot_be_imported() {
     };
 
     let library = rip();
-    library.write("../rip/03. x.WAV", "RIFF");
+    library.write("../rip/03. x.M4A", "ftyp");
     fails(
         &library,
         "../rip",
-        "only FLAC and MP3 can be imported: 03. x.WAV",
+        "only FLAC, MP3, WAV, and AIFF can be imported: 03. x.M4A",
     );
 
     let library = rip();
