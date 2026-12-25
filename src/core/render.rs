@@ -2,7 +2,8 @@ use std::fmt::Write;
 use std::path::Path;
 
 use super::diff::Change;
-use super::{FileKey, Masked, Schema, Value};
+use super::preview::INDENT;
+use super::{FileKey, Masked, Preview, Schema, Unused, Value};
 
 /// One change as drawn, for every file that has it.
 struct Entry<'a> {
@@ -20,6 +21,7 @@ pub fn render(
     schema: &Schema,
     item: &Path,
     changes: &[Change],
+    unused: &[Unused],
     all: bool,
 ) -> String {
     let mut entries: Vec<Entry> = Vec::new();
@@ -64,11 +66,100 @@ pub fn render(
             }
         }
     }
+    out.push_str(&render_unused(unused, all));
     let _ = write!(out, "\n{}", count(changes.len(), "change"));
     if hidden > 0 {
         let _ = write!(out, ", {hidden} not shown (use --all)");
     }
     out.push('\n');
+    out
+}
+
+/// How many things that aren't used are listed without `all`.
+const UNUSED: usize = 5;
+
+/// Lists what the item could have had instead.
+fn render_unused(unused: &[Unused], all: bool) -> String {
+    let mut out = String::new();
+    let shown = if all { unused.len() } else { UNUSED };
+    let mut name = None;
+    for Unused {
+        name: is,
+        from,
+        data,
+    } in unused.iter().take(shown)
+    {
+        if name.replace(is) != Some(is) {
+            let _ = writeln!(out, "  {is} not used:");
+        }
+        let label = printable(&data.label);
+        let _ = writeln!(out, "    {label}, from {}", printable(from));
+    }
+    if unused.len() > shown {
+        let more = unused.len() - shown;
+        let _ = writeln!(out, "    {more} more (use --all)");
+    }
+    out
+}
+
+/// Draws images with the Kitty graphics protocol, below the review they are
+/// from: https://sw.kovidgoyal.net/kitty/graphics-protocol/
+pub fn render_previews(previews: &[Preview]) -> String {
+    let mut out = String::new();
+    for preview in previews {
+        let rows = preview.rows;
+        let keys: Vec<_> =
+            preview.files.iter().map(|key| printable(&key.0)).collect();
+        let keys = match keys.is_empty() {
+            true => String::new(),
+            false => format!("{} ", keys.join(", ")),
+        };
+        let _ = writeln!(out, "  {keys}{}:", printable(&preview.name));
+        // Terminals differ in where an image leaves the cursor. This makes
+        // room for it first, so that the cursor doesn't have to move.
+        for _ in 0..rows {
+            out.push('\n');
+        }
+        let _ = write!(out, "\x1b[{rows}A{}", " ".repeat(INDENT.into()));
+        out.push_str(&graphics(&preview.png, rows));
+        let _ = write!(out, "\r\x1b[{rows}B\n");
+    }
+    out
+}
+
+/// The most of an image that one escape sequence can hold.
+const CHUNK: usize = 4096;
+
+/// The escape sequences that draw a PNG at the cursor. The terminal doesn't
+/// answer, not even with an error, since that would look like typing.
+fn graphics(png: &[u8], rows: u16) -> String {
+    let data = base64(png);
+    let chunks = data.len().div_ceil(CHUNK);
+    let mut out = String::new();
+    for i in 0..chunks {
+        let chunk = &data[i * CHUNK..data.len().min((i + 1) * CHUNK)];
+        let first = match i {
+            0 => format!("a=T,f=100,C=1,r={rows},"),
+            _ => String::new(),
+        };
+        let more = u8::from(i + 1 < chunks);
+        let _ = write!(out, "\x1b_G{first}q=2,m={more};{chunk}\x1b\\");
+    }
+    out
+}
+
+fn base64(data: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ\
+                                abcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in data.chunks(3) {
+        let byte = |i| u32::from(three.get(i).copied().unwrap_or(0));
+        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for i in 0..4 {
+            let digit = DIGITS[(bits >> (18 - 6 * i)) as usize & 63];
+            out.push(if i > three.len() { '=' } else { digit.into() });
+        }
+    }
     out
 }
 
@@ -174,6 +265,43 @@ pub fn printable(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_are_sent_in_chunks() {
+        for (text, want) in
+            [("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("", "")]
+        {
+            assert_eq!(base64(text.as_bytes()), want);
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xbf]), "+/+/");
+
+        // 3072 bytes fill a chunk exactly.
+        let (full, end) = ("A".repeat(4096), "\x1b\\");
+        let first = "\x1b_Ga=T,f=100,C=1,r=7,q=2";
+        assert_eq!(graphics(&[0; 3072], 7), format!("{first},m=0;{full}{end}"));
+        assert_eq!(
+            graphics(&[0; 6145], 7),
+            format!(
+                "{first},m=1;{full}{end}\x1b_Gq=2,m=1;{full}{end}\
+                 \x1b_Gq=2,m=0;AA=={end}"
+            )
+        );
+    }
+
+    #[test]
+    fn previews_leave_the_cursor_below() {
+        let preview = Preview {
+            files: vec![FileKey("a\x1b".into()), FileKey("b".into())],
+            name: "cover".into(),
+            png: vec![0; 3],
+            rows: 2,
+        };
+        assert_eq!(
+            render_previews(&[preview]),
+            "  a\\u{1b}, b cover:\n\n\n\x1b[2A    \
+             \x1b_Ga=T,f=100,C=1,r=2,q=2,m=0;AAAA\x1b\\\r\x1b[2B\n"
+        );
+    }
 
     #[test]
     fn control_characters_are_escaped() {

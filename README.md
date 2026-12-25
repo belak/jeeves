@@ -35,7 +35,9 @@ embeds a copy of up to 1024 pixels. `import` makes it from the largest of the ri
 cover file, images named like `folder.jpg`, the covers the files embed, and the
 front cover in the [Cover Art Archive](https://coverartarchive.org). For an album
 without a cover file, `update` chooses in the same way, and `fix` does so without
-the Cover Art Archive. Setting `art = "track"` under `[normalize]`, in
+the Cover Art Archive. To choose a cover yourself, use `import --cover FILE`, or
+replace an album's cover file and run `fix`. In Ghostty and Kitty, new covers are
+shown before you approve them. Setting `art = "track"` under `[normalize]`, in
 `library.toml` or an album's `overrides.toml`, keeps each file's own cover
 instead.
 

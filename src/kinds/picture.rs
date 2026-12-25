@@ -11,6 +11,8 @@ use ::image::{
     DynamicImage, ImageError, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
 };
 
+use crate::core::Thumbnail;
+
 /// Names the rules below. Has to change whenever they give other bytes, which
 /// `copies_have_not_changed` notices, since results are cached.
 pub const RULES: &str = "cover-1";
@@ -97,7 +99,7 @@ pub fn embedded(data: Vec<u8>) -> Result<Vec<u8>, String> {
 
     let mut image = on_black(image);
     if !fits {
-        let (width, height) = fit(info.width, info.height);
+        let (width, height) = fit(info.width, info.height, MAX_SIDE);
         let filter = FilterType::CatmullRom;
         image = imageops::resize(&image, width, height, filter);
     }
@@ -106,6 +108,26 @@ pub fn embedded(data: Vec<u8>) -> Result<Vec<u8>, String> {
         .encode_image(&image)
         .map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// The longest side of an image shown in the terminal.
+const MAX_SHOWN: u32 = 480;
+
+/// A small copy of an image to show, if it can be read.
+pub fn thumbnail(data: &[u8]) -> Option<Thumbnail> {
+    let mut image = on_black(decode(data, &Info::of(data).ok()?).ok()?);
+    if image.width().max(image.height()) > MAX_SHOWN {
+        let (width, height) = fit(image.width(), image.height(), MAX_SHOWN);
+        image = imageops::thumbnail(&image, width, height);
+    }
+    let (width, height) = image.dimensions();
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, ImageFormat::Png).ok()?;
+    Some(Thumbnail {
+        png: png.into_inner(),
+        width,
+        height,
+    })
 }
 
 fn decode(data: &[u8], info: &Info) -> Result<DynamicImage, String> {
@@ -122,16 +144,16 @@ fn decode(data: &[u8], info: &Info) -> Result<DynamicImage, String> {
     })
 }
 
-/// Scales a size down to the limit. The other side is rounded to the nearest
+/// Scales a size so that its longer side is `most`. The other side is rounded to the nearest
 /// pixel.
-fn fit(width: u32, height: u32) -> (u32, u32) {
+fn fit(width: u32, height: u32, most: u32) -> (u32, u32) {
     let long = u64::from(width.max(height));
     let short = u64::from(width.min(height));
-    let scaled = (short * u64::from(MAX_SIDE) + long / 2) / long;
+    let scaled = (short * u64::from(most) + long / 2) / long;
     let scaled = scaled.max(1) as u32;
     match height > width {
-        true => (scaled, MAX_SIDE),
-        false => (MAX_SIDE, scaled),
+        true => (scaled, most),
+        false => (most, scaled),
     }
 }
 
@@ -238,6 +260,23 @@ mod tests {
         assert!(describe(PROGRESSIVE).starts_with("24x24 progressive JPEG"));
         let copy = embedded(PROGRESSIVE.to_vec()).unwrap();
         assert_eq!(size(&copy), (24, 24));
+    }
+
+    #[test]
+    fn thumbnails_are_small_pngs() {
+        for (w, h, want) in [
+            (20, 10, (20, 10)),
+            (960, 480, (480, 240)),
+            (1, 960, (1, 480)),
+        ] {
+            let small = encode(gradient(w, h), ImageFormat::Jpeg);
+            let small = thumbnail(&small).unwrap();
+            assert_eq!((small.width, small.height), want);
+            let info = Info::of(&small.png).unwrap();
+            assert_eq!(info.format, ImageFormat::Png);
+            assert_eq!((info.width, info.height), want);
+        }
+        assert!(thumbnail(b"\x1b_Gno").is_none());
     }
 
     #[test]

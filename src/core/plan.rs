@@ -16,7 +16,8 @@ use super::pending::Pending;
 use super::spool::Spooled;
 use super::{
     Additions, ContentHash, Error, Fields, File, FileHash, Folder, Item,
-    Library, NewFile, Offer, Result, Settings, Source, Value, folders,
+    Library, NewFile, Offer, Preview, Previews, Result, Settings, Source,
+    Unused, Value, folders,
 };
 
 /// The changes that would make an item match its lockfile and overrides.
@@ -27,6 +28,10 @@ pub struct Plan {
     /// Media in the folder that isn't in the lockfile.
     pub unmanaged: Vec<String>,
     pub warnings: Vec<String>,
+    /// What could have been used instead of what the changes add.
+    pub unused: Vec<Unused>,
+    /// The new images, if they are to be drawn.
+    pub previews: Vec<Preview>,
     /// What the item's lockfile and overrides are, and what they become.
     pub(super) before: Texts,
     pub(super) after: Texts,
@@ -50,14 +55,40 @@ pub(super) struct Found {
 }
 
 pub fn plan(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
-    let before = load(library, item)?;
-    let after = before.clone();
-    let mut plan = plan_with(library, cache, item, before, after, Some(&[]))?;
+    let mut plan = plan_now(library, cache, item)?;
     plan.forget_content();
     Ok(plan)
 }
 
+/// Like `plan`, for a review that draws the new images.
+pub fn plan_shown(
+    library: &Library,
+    cache: &Cache,
+    item: &Path,
+    previews: &mut Previews,
+) -> Result<Plan> {
+    let mut plan = plan_now(library, cache, item)?;
+    plan.preview(library, previews);
+    plan.forget_content();
+    Ok(plan)
+}
+
+fn plan_now(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
+    let before = load(library, item)?;
+    let after = before.clone();
+    plan_with(library, cache, item, before, after, Some(&[]))
+}
+
 impl Plan {
+    /// Makes small copies of the new images, which needs their content.
+    pub(super) fn preview(
+        &mut self,
+        library: &Library,
+        previews: &mut Previews,
+    ) {
+        self.previews = previews.of(library.kind, &self.changes, &self.new);
+    }
+
     /// Lets go of what would be written, since `apply` works it out again. A
     /// run on a whole library holds all of its plans at once.
     pub(super) fn forget_content(&mut self) {
@@ -120,6 +151,7 @@ pub(super) fn plan_with(
         paths: &paths,
         others: &unmanaged,
         offers,
+        cover: None,
         importing: false,
         cache,
     };
@@ -131,6 +163,8 @@ pub(super) fn plan_with(
         item: item.to_owned(),
         changes,
         warnings: additions.warnings,
+        unused: additions.unused,
+        previews: Vec::new(),
         new: additions.files,
         offers: Some(Vec::new()),
         unmanaged: unmanaged

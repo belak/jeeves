@@ -10,7 +10,9 @@ use super::edit::remove_field;
 use super::import::today;
 use super::plan::{Plan, ask, load, normalize, others, plan_with, resolve};
 use super::spool::Spool;
-use super::{Error, FileKey, InputFile, Item, Library, Result, Source, Value};
+use super::{
+    Error, FileKey, InputFile, Item, Library, Previews, Result, Source, Value,
+};
 
 /// How far a file's length may be from what its entry says.
 const TOLERANCE: Duration = Duration::from_secs(3);
@@ -54,6 +56,7 @@ pub fn update(
     source: &dyn Source,
     cache: &Cache,
     spool: &mut Spool,
+    previews: &mut Previews,
     item: &Path,
     id: Option<&str>,
 ) -> Result<Update> {
@@ -133,6 +136,7 @@ pub fn update(
         let adds = |change: &Change| matches!(change, Change::File { .. });
         if plan.changes.iter().any(adds) {
             plan.offers = kept;
+            plan.preview(library, previews);
             plan.forget_content();
             update.plan = Some(plan);
         } else {
@@ -163,6 +167,7 @@ pub fn update(
         }));
     }
     plan.offers = kept;
+    plan.preview(library, previews);
     plan.forget_content();
     update.plan = Some(plan);
     Ok(update)

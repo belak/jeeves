@@ -19,7 +19,7 @@ use md5::{Digest, Md5};
 use crate::core::{
     Additions, ContentHash, Data, Error, FieldDef, Fields, FileData, FileHash,
     Folder, Item, Kind, Result, Role, Schema, Scope, Setting, Settings, Source,
-    Type, Value,
+    Thumbnail, Type, Value,
 };
 use album::Album;
 use cover::{ART, ART_CHOICES, COVER};
@@ -239,6 +239,14 @@ impl Kind for Music {
         settings: &Settings,
     ) -> bool {
         cover::wants_offers(others, importing, settings)
+    }
+
+    fn check_cover(&self, bytes: Vec<u8>, settings: &Settings) -> Result<Data> {
+        cover::check(bytes, settings)
+    }
+
+    fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail> {
+        super::picture::thumbnail(bytes)
     }
 
     fn source(&self) -> Option<&'static dyn Source> {

@@ -6,9 +6,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::core::{
-    self, Cache, Error, Input, Length, Library, Plan, Removal, Result, Source,
-    Spool, apply, count, init as init_library, plan, printable, recover,
-    render, render_masked,
+    self, Cache, Error, Input, Length, Library, Plan, Preview, Previews,
+    Removal, Result, Source, Spool, apply, chosen_cover, count,
+    init as init_library, plan, plan_shown, printable, recover, render,
+    render_masked, render_previews,
 };
 use crate::kinds;
 
@@ -124,9 +125,12 @@ impl Fix {
         let cache = Cache::open();
         let mut ok = true;
         let mut plans = Vec::new();
+        let mut previews = Previews::new();
         for item in items {
             let settled = self.approval.settle(&library, item);
-            match settled.and_then(|item| plan(&library, &cache, &item)) {
+            match settled.and_then(|item| {
+                plan_shown(&library, &cache, &item, &mut previews)
+            }) {
                 Ok(plan) => {
                     warn(&plan);
                     if !plan.changes.is_empty() {
@@ -140,11 +144,11 @@ impl Fix {
             }
         }
 
-        let schema = library.kind.schema();
         for plan in &plans {
-            let changes = &plan.changes;
-            println!("{}", render(schema, &plan.item, changes, self.all));
+            println!("{}", show_plan(&library, plan, self.all));
+            draw(&plan.previews);
         }
+        note_undrawn(&previews);
         if plans.is_empty() {
             println!("no changes");
             return Ok(ok);
@@ -187,6 +191,9 @@ pub struct Import {
     /// Use no metadata source, and keep the files' tags as overrides
     #[arg(long, conflicts_with = "metadata")]
     keep_tags: bool,
+    /// The JPEG or PNG to use as the cover, whatever else there is
+    #[arg(long, value_name = "FILE")]
+    cover: Option<PathBuf>,
     /// The folder to import, which is left alone
     input: PathBuf,
 }
@@ -194,8 +201,11 @@ pub struct Import {
 impl Import {
     pub fn run(&self) -> Result<bool> {
         let library = Library::find(Path::new("."), kinds::find)?;
+        let cover = self.cover.as_deref();
+        let cover = cover.map(|path| chosen_cover(&library, path));
+        let cover = cover.transpose()?;
         let source = source(&library)?;
-        let input = Input::read(&library, source, &self.input)?;
+        let input = Input::read(&library, source, &self.input, cover)?;
 
         let choice = if self.keep_tags {
             Choice::KeepTags
@@ -232,8 +242,15 @@ impl Import {
         }
         let schema = library.kind.schema();
         let target = &import.target;
-        println!("{}", render(schema, target, &import.changes, self.all));
+        let (changes, unused) = (&import.changes, &import.unused);
+        println!("{}", render(schema, target, changes, unused, self.all));
+        let mut previews = Previews::new();
+        draw(&import.previews(&library, &mut previews));
+        note_undrawn(&previews);
         if !self.approval.given("Import this?")? {
+            if !self.approval.dry_run && import.chose_cover() {
+                eprintln!("help: choose another cover with --cover FILE");
+            }
             return Ok(true);
         }
         let item = import.run(&library, source, &cache)?;
@@ -321,6 +338,7 @@ impl Edit {
 
         let editor = Editor::new()?;
         let mut text = edit.text.clone();
+        let mut previews = Previews::new();
         let plan = loop {
             let saved = match editor.run(&text) {
                 Ok(saved) => saved,
@@ -329,7 +347,7 @@ impl Edit {
                     return Err(e);
                 }
             };
-            match edit.plan(&library, &cache, &saved) {
+            match edit.plan(&library, &cache, &mut previews, &saved) {
                 Ok(Some(plan)) => break plan,
                 Ok(None) => {
                     println!("no changes");
@@ -353,8 +371,9 @@ impl Edit {
         if settled {
             println!("no changes to the files");
         } else {
-            let schema = library.kind.schema();
-            println!("{}", render(schema, &plan.item, &plan.changes, self.all));
+            println!("{}", show_plan(&library, &plan, self.all));
+            draw(&plan.previews);
+            note_undrawn(&previews);
         }
         if self.approval.dry_run {
             editor.discard();
@@ -461,18 +480,25 @@ impl Update {
             None => None,
         };
         let cache = Cache::open();
-        let schema = library.kind.schema();
         let mut ok = true;
         let mut plans = Vec::new();
         let mut spool = Spool::default();
+        let mut previews = Previews::new();
         for item in items {
             let update =
                 self.approval
                     .settle(&library, item.clone())
                     .and_then(|item| {
                         let id = id.as_deref();
-                        let spool = &mut spool;
-                        core::update(&library, source, &cache, spool, &item, id)
+                        core::update(
+                            &library,
+                            source,
+                            &cache,
+                            &mut spool,
+                            &mut previews,
+                            &item,
+                            id,
+                        )
                     });
             match update {
                 Ok(update) => {
@@ -482,15 +508,13 @@ impl Update {
                     };
                     warn(&plan);
                     warn_lengths(&update.lengths);
-                    let changes = &plan.changes;
-                    if changes.is_empty() {
+                    if plan.changes.is_empty() {
                         println!("{}\n  only its lockfile", show(&plan.item));
                     } else {
-                        let text =
-                            render(schema, &plan.item, changes, self.all);
-                        print!("{text}");
+                        print!("{}", show_plan(&library, &plan, self.all));
                     }
                     println!("{}", render_masked(&update.masked));
+                    draw(&plan.previews);
                     plans.push(plan);
                 }
                 // What was fetched before still works.
@@ -507,6 +531,7 @@ impl Update {
             println!("no changes");
             return Ok(ok);
         }
+        note_undrawn(&previews);
         if !self.approval.given(CHANGE)? {
             return Ok(ok);
         }
@@ -579,6 +604,24 @@ impl Rm {
         }
         println!("removed {}", count(removed, "file"));
         Ok(true)
+    }
+}
+
+fn show_plan(library: &Library, plan: &Plan, all: bool) -> String {
+    let schema = library.kind.schema();
+    render(schema, &plan.item, &plan.changes, &plan.unused, all)
+}
+
+/// Draws images in the terminal. The review works without them.
+fn draw(previews: &[Preview]) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(render_previews(previews).as_bytes());
+    let _ = out.flush();
+}
+
+fn note_undrawn(previews: &Previews) {
+    if previews.undrawn > 0 {
+        println!("{} not drawn\n", count(previews.undrawn, "more image"));
     }
 }
 

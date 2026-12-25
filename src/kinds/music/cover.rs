@@ -9,7 +9,7 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use super::front;
 use crate::core::{
     Additions, Cache, ContentHash, Data, Error, File, Folder, Item, NewFile,
-    Result, Settings, Value,
+    Offer, Result, Settings, Unused, Value,
 };
 use crate::kinds::picture::{Info, RULES, describe, embedded};
 
@@ -33,6 +33,20 @@ pub fn wants_offers(
         && (importing || !others.iter().any(|name| is_cover(name)))
 }
 
+/// Checks an image that the user chose as the cover of a new album.
+pub fn check(bytes: Vec<u8>, settings: &Settings) -> Result<Data> {
+    if settings[ART] == "track" {
+        return Err(Error::Other(format!(
+            "can't be the cover, since {ART} is \"track\", so each file keeps \
+             its own"
+        )));
+    }
+    // Decodes all of it, to find damage.
+    embedded(bytes.clone()).map_err(Error::Other)?;
+    let label = describe(&bytes);
+    Ok(Data::new(bytes, label))
+}
+
 /// Fills in the cover each file should embed.
 pub fn complete(
     folder: &Folder,
@@ -42,6 +56,8 @@ pub fn complete(
     let mut out = Additions::default();
     let names: Vec<_> = folder.others.iter().filter(|n| is_cover(n)).collect();
     let original = match names[..] {
+        // The user's choice settles any problem with these.
+        _ if folder.cover.is_some() => None,
         [] => None,
         [name] => {
             let bytes = read(folder, name)?;
@@ -217,26 +233,32 @@ fn candidates<'a>(folder: &'a Folder) -> Vec<Candidate<'a>> {
     }
     out.extend(covers.into_iter().map(|(held, path, names)| Candidate {
         from: format!("the cover in {}", names.join(", ")),
-        short: format!("the cover in {}", names[0]),
+        short: match names.len() - 1 {
+            0 => format!("the cover in {}", names[0]),
+            more => format!("the cover in {} and {more} more", names[0]),
+        },
         file: None,
         read: Box::new(move || front(path, held)),
     }));
-    out.extend(folder.offers.unwrap_or_default().iter().map(|offer| {
-        Candidate {
-            from: format!("the cover from {}", offer.from),
-            short: offer.from.clone(),
-            file: None,
-            read: Box::new(move || {
-                Ok(offer.data.bytes.as_deref().unwrap_or_default().to_vec())
-            }),
-        }
-    }));
+    out.extend(folder.offers.unwrap_or_default().iter().map(offered));
     out
 }
 
+fn offered(offer: &Offer) -> Candidate<'_> {
+    Candidate {
+        from: format!("the cover from {}", offer.from),
+        short: offer.from.clone(),
+        file: None,
+        read: Box::new(move || {
+            Ok(offer.data.bytes.as_deref().unwrap_or_default().to_vec())
+        }),
+    }
+}
+
 /// Makes the largest candidate that can be read the cover file, and returns
-/// the copy of it to embed. The first one wins a tie. An import leaves out the
-/// file it is made from, and the cover file it replaces.
+/// the copy of it to embed. The first one wins a tie, and the user's choice
+/// always wins. An import leaves out the file it is made from, and the cover
+/// file it replaces.
 fn choose(
     folder: &Folder,
     held: impl Fn(&Data) -> bool,
@@ -247,15 +269,25 @@ fn choose(
     };
     let mut found = Vec::new();
     for candidate in candidates(folder) {
-        match Info::of(&(candidate.read)()?) {
-            Ok(info) => found.push((info, candidate)),
+        let bytes = (candidate.read)()?;
+        match Info::of(&bytes) {
+            Ok(info) => found.push((info, described(&bytes), candidate)),
             Err(e) => out.warnings.push(skipped(&candidate.from, e)),
         }
     }
-    found.sort_by_key(|(info, _)| Reverse(info.shorter_side()));
+    found.sort_by_key(|(info, _, _)| Reverse(info.shorter_side()));
+    if let Some(offer) = folder.cover {
+        let mut chosen = offered(offer);
+        let same = found.iter().filter(|(_, data, _)| *data == offer.data);
+        chosen.file = same.filter_map(|(_, _, c)| c.file).next();
+        let info = Info::of(&(chosen.read)()?)
+            .map_err(|e| unreadable(&chosen.from, e))?;
+        found.insert(0, (info, offer.data.clone(), chosen));
+    }
 
     // Damage only shows when decoding, so the next largest may be needed.
-    for (info, candidate) in found {
+    let mut found = found.into_iter();
+    while let Some((info, _, candidate)) = found.next() {
         let bytes = (candidate.read)()?;
         let hash = Data::hash(&bytes);
         match copy(folder.cache, &hash, || Ok(bytes.clone()), &held)? {
@@ -270,21 +302,25 @@ fn choose(
                         if Some(name.as_str()) != candidate.file
                             && let Err(e) = embedded(bytes.clone())
                         {
+                            let by = match folder.cover {
+                                Some(_) => "the chosen cover",
+                                None => "a larger image",
+                            };
                             out.warnings.push(format!(
-                                "{name} can't be read, and is replaced by a \
-                                 larger image: {e}"
+                                "{name} can't be read, and is replaced by \
+                                 {by}: {e}"
                             ));
                         }
                         out.left_out.push(NewFile {
                             name: name.clone(),
-                            data: Data {
-                                hash: Data::hash(&bytes),
-                                label: describe(&bytes),
-                                bytes: None,
-                            },
+                            data: described(&bytes),
                         });
                     }
                 }
+                out.unused = unused(
+                    &hash,
+                    found.map(|(_, data, candidate)| (data, candidate.short)),
+                );
                 let label =
                     format!("{}, from {}", describe(&bytes), candidate.short);
                 out.files.push(NewFile {
@@ -293,7 +329,10 @@ fn choose(
                 });
                 return Ok(Some(copy));
             }
-            Err(e) if candidate.file.is_some_and(is_cover) => {
+            Err(e)
+                if folder.cover.is_some()
+                    || candidate.file.is_some_and(is_cover) =>
+            {
                 return Err(unreadable(&candidate.from, e));
             }
             Err(e) => out.warnings.push(skipped(&candidate.from, e)),
@@ -305,6 +344,28 @@ fn choose(
         );
     }
     Ok(None)
+}
+
+/// The images that lost to the one with this hash, each only once.
+fn unused(
+    chosen: &ContentHash,
+    lost: impl Iterator<Item = (Data, String)>,
+) -> Vec<Unused> {
+    let mut out: Vec<Unused> = Vec::new();
+    for (data, from) in lost.filter(|(data, _)| data.hash != *chosen) {
+        match out.iter_mut().find(|unused| unused.data == data) {
+            Some(unused) => {
+                unused.from.push_str(", ");
+                unused.from.push_str(&from);
+            }
+            None => out.push(Unused {
+                name: COVER,
+                from,
+                data,
+            }),
+        }
+    }
+    out
 }
 
 /// The copy to embed of the image with this hash. Its content is left out if
@@ -322,6 +383,7 @@ fn copy(
         Some(Data {
             hash: ContentHash::parse(hash)?,
             label: label.to_owned(),
+            copy_of: Some(original.clone()),
             bytes: None,
         })
     });
@@ -333,7 +395,10 @@ fn copy(
         Err(e) => return Ok(Err(e)),
     };
     let label = describe(&copy);
-    let copy = Data::new(copy, label);
+    let copy = Data {
+        copy_of: Some(original.clone()),
+        ..Data::new(copy, label)
+    };
     cache.note(&key, &format!("{} {}", copy.hash, copy.label));
     Ok(Ok(copy))
 }
@@ -345,7 +410,7 @@ pub fn split(pictures: &[Picture]) -> (Option<Data>, Extra) {
     let mut cover = None;
     let mut others = Extra::new();
     for (i, picture) in pictures.iter().enumerate() {
-        let data = data(picture);
+        let data = described(picture.data());
         match first == Some(i) {
             true => cover = Some(data),
             false => others.push((name(picture), Value::Data(data))),
@@ -367,7 +432,7 @@ pub fn arrange<T>(
     let mut out = Vec::new();
     let mut found = false;
     for (i, item) in pictures.into_iter().enumerate() {
-        let value = Value::Data(data(picture(&item)));
+        let value = Value::Data(described(picture(&item).data()));
         if first == Some(i) {
             if cover == Some(&value) {
                 found = true;
@@ -396,11 +461,12 @@ pub fn is_front(picture: &Picture) -> bool {
     picture.pic_type() == PictureType::CoverFront
 }
 
-fn data(picture: &Picture) -> Data {
-    let bytes = picture.data();
+/// An image without its content.
+fn described(bytes: &[u8]) -> Data {
     Data {
         hash: Data::hash(bytes),
         label: describe(bytes),
+        copy_of: None,
         bytes: None,
     }
 }

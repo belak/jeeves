@@ -18,7 +18,8 @@ use super::plan::{ask, check_free, compare, desired, plan};
 use super::update::{Length, compare_lengths};
 use super::{
     ContentHash, Entry, Error, Fields, File, FileKey, Folder, InputFile, Item,
-    Library, NewFile, Result, Role, Scope, Source, Value, folders,
+    Library, NewFile, Offer, Preview, Previews, Result, Role, Scope, Source,
+    Unused, Value, folders,
 };
 
 /// A folder of files to import, as read.
@@ -28,6 +29,23 @@ pub struct Input {
     media: Vec<Media>,
     /// Everything else that is copied, relative to the folder.
     others: Vec<PathBuf>,
+    /// The cover that the user chose.
+    cover: Option<Offer>,
+}
+
+/// Reads an image file that the user chose as the cover of a new item. It is
+/// only read once, so what is approved is what is used.
+pub fn chosen_cover(library: &Library, path: &Path) -> Result<Offer> {
+    let settings = library.kind.schema().settings(&[&library.normalize]);
+    let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
+    let data = library
+        .kind
+        .check_cover(bytes, &settings)
+        .map_err(|e| Error::invalid(path, e))?;
+    Ok(Offer {
+        from: path.to_string_lossy().into_owned(),
+        data,
+    })
 }
 
 /// What core needs to know of a file besides its fields.
@@ -41,6 +59,7 @@ impl Input {
         library: &Library,
         source: &dyn Source,
         path: &Path,
+        cover: Option<Offer>,
     ) -> Result<Self> {
         let dir = fs::canonicalize(path).map_err(|e| Error::io(path, e))?;
         if !dir.is_dir() {
@@ -78,6 +97,7 @@ impl Input {
             files: Vec::new(),
             media: Vec::new(),
             others,
+            cover,
         };
         for name in media {
             let path = input.dir.join(&name);
@@ -138,6 +158,8 @@ pub struct Import<'a> {
     /// Parts of the entry that no file is.
     pub absent: Vec<FileKey>,
     pub warnings: Vec<String>,
+    /// What could have been used instead of what the changes add.
+    pub unused: Vec<Unused>,
     /// Has the files' new names, but not their hashes.
     lock: Lock,
     overrides: Option<String>,
@@ -335,8 +357,12 @@ impl<'a> Import<'a> {
         };
         let mut warnings = Vec::new();
         let id = &lock.metadata;
-        let offers =
-            ask(library, source, id, &beside, true, &parsed, &mut warnings);
+        let offers = match input.cover {
+            Some(_) => Some(Vec::new()),
+            None => {
+                ask(library, source, id, &beside, true, &parsed, &mut warnings)
+            }
+        };
         let paths: Vec<_> = files
             .iter()
             .map(|(i, _, _)| input.dir.join(&input.files[*i].name))
@@ -348,6 +374,7 @@ impl<'a> Import<'a> {
             paths: &paths,
             others: &beside,
             offers: offers.as_deref(),
+            cover: input.cover.as_ref(),
             importing: true,
             cache,
         };
@@ -366,12 +393,27 @@ impl<'a> Import<'a> {
             lengths: Vec::new(),
             absent: Vec::new(),
             warnings,
+            unused: additions.unused,
             lock,
             overrides,
             order: files.into_iter().map(|(i, _, _)| i).collect(),
             new: additions.files,
             left_out: left_out.map(|file| file.name.into()).collect(),
         })
+    }
+
+    /// The new item's images, if they are to be drawn.
+    pub fn previews(
+        &self,
+        library: &Library,
+        previews: &mut Previews,
+    ) -> Vec<Preview> {
+        previews.of(library.kind, &self.changes, &self.new)
+    }
+
+    /// Whether the item gets a cover file that the user didn't choose.
+    pub fn chose_cover(&self) -> bool {
+        self.input.cover.is_none() && !self.new.is_empty()
     }
 
     /// Adds the item to the library, and returns its path. It is finished in

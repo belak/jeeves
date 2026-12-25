@@ -140,6 +140,17 @@ impl Server {
         self.type_after(library, args, answers, "")
     }
 
+    /// Like `type_into`, but in a terminal that these variables describe.
+    pub fn type_in(
+        &self,
+        library: &Library,
+        terminal: &[(&str, &str)],
+        args: &[&str],
+        answers: &str,
+    ) -> String {
+        self.terminal(library, args, answers, terminal)
+    }
+
     /// Like `type_into`, but runs a shell command while a review is shown.
     pub fn type_after(
         &self,
@@ -148,14 +159,30 @@ impl Server {
         answers: &str,
         meanwhile: &str,
     ) -> String {
+        let env = [("TERM", "xterm-256color"), ("MEANWHILE", meanwhile)];
+        self.terminal(library, args, answers, &env)
+    }
+
+    fn terminal(
+        &self,
+        library: &Library,
+        args: &[&str],
+        answers: &str,
+        env: &[(&str, &str)],
+    ) -> String {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pty.py");
-        let out = Command::new("python3")
+        let mut command = Command::new("python3");
+        // The tests can run in any terminal.
+        for name in ["TERM", "TMUX", "STY", "ZELLIJ", "MEANWHILE"] {
+            command.env_remove(name);
+        }
+        let out = command
             .args(["-I", script, answers, env!("CARGO_BIN_EXE_jeeves")])
             .args(args)
             .current_dir(&library.root)
             .env("XDG_CACHE_HOME", &library.cache)
             .envs(self.urls())
-            .env("MEANWHILE", meanwhile)
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         let out = String::from_utf8(out.stdout).unwrap();

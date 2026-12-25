@@ -40,6 +40,8 @@ pub struct Data {
     pub hash: ContentHash,
     /// Describes it for the review.
     pub label: String,
+    /// The content this was converted from, if it was. They look the same.
+    pub copy_of: Option<ContentHash>,
     /// The content, when it is needed to write it.
     pub bytes: Option<Arc<[u8]>>,
 }
@@ -49,6 +51,7 @@ impl Data {
         Data {
             hash: Self::hash(&bytes),
             label,
+            copy_of: None,
             bytes: Some(bytes.into()),
         }
     }

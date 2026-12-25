@@ -14,6 +14,7 @@ mod kind;
 mod names;
 mod pending;
 mod plan;
+mod preview;
 mod remove;
 mod render;
 mod spool;
@@ -24,15 +25,16 @@ pub use cache::Cache;
 pub use config::{Library, init};
 pub use edit::Edit;
 pub use error::{Error, Result};
-pub use import::{Import, Input};
+pub use import::{Import, Input, chosen_cover};
 pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
     Additions, Candidate, Entry, FieldDef, FileData, FileHash, Folder,
     InputFile, Kind, NewFile, Offer, Part, Role, Schema, Scope, Setting,
-    Settings, Source, Type, is_date,
+    Settings, Source, Type, Unused, is_date,
 };
-pub use plan::{Plan, plan};
+pub use plan::{Plan, plan, plan_shown};
+pub use preview::{Preview, Previews, Thumbnail};
 pub use remove::Removal;
-pub use render::{count, printable, render, render_masked};
+pub use render::{count, printable, render, render_masked, render_previews};
 pub use spool::Spool;
 pub use update::{Length, Masked, update};

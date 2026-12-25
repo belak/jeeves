@@ -15,7 +15,8 @@ use super::cache::Cache;
 use super::config::{Lock, Overrides, Texts, toml_value};
 use super::plan::{Plan, load, normalize, plan, plan_with, resolve};
 use super::{
-    Error, FieldDef, Fields, FileKey, Library, Result, Role, Scope, Value,
+    Error, FieldDef, Fields, FileKey, Library, Previews, Result, Role, Scope,
+    Value,
 };
 
 const MARK: &str = "#=";
@@ -71,6 +72,7 @@ impl Edit {
         &self,
         library: &Library,
         cache: &Cache,
+        previews: &mut Previews,
         saved: &str,
     ) -> Result<Option<Plan>> {
         let text = strip(saved).map_err(|e| Error::invalid(&self.item, e))?;
@@ -83,8 +85,10 @@ impl Edit {
             overrides: Some(text),
         };
         let before = self.before.clone();
-        plan_with(library, cache, &self.item, before, after, Some(&[]))
-            .map(Some)
+        let mut plan =
+            plan_with(library, cache, &self.item, before, after, Some(&[]))?;
+        plan.preview(library, previews);
+        Ok(Some(plan))
     }
 }
 

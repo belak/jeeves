@@ -348,6 +348,11 @@ be opened again, and otherwise the error says where the text is.
 - The cover is chosen as described under Music, and the Cover Art Archive is
   asked for one. The input's own cover file can lose to a larger image. The review
   shows the images of the input that aren't kept.
+- `--cover FILE` uses that JPEG or PNG as the cover instead, whatever else there
+  is, and the Cover Art Archive isn't asked. The file is checked before anything
+  else and left alone. It is an error with `art = "track"`, where each file keeps
+  its own cover, and for kinds that have no covers. Existing items don't need the
+  option: replace the cover file and run `fix`.
 - Uses the release ID in the input's tags if there is one. Otherwise it searches
   and asks which match is right. `--metadata ID` answers in advance, and also
   takes a URL. `--keep-tags` uses no metadata source.
@@ -491,6 +496,9 @@ replaces.
     so a larger image replaces it. The input's cover file and the image that is
     chosen aren't copied, only written as the new cover file. Other images are
     copied like any other file.
+  - `import --cover FILE` wins over all of these, so problems with the input's
+    cover files are only warnings then. If the file is one of the images above,
+    it isn't copied under its own name either.
   - The Cover Art Archive is asked for the release's front cover, in its original
     size, by `import`, and by `update` for items without a cover file. `status` and
     `fix` never ask it, and neither does anything for an item with
@@ -598,6 +606,8 @@ pub trait Kind {
         -> Result<Additions>;
     fn wants_offers(&self, others: &[String], importing: bool,
         settings: &Settings) -> bool;
+    fn check_cover(&self, bytes: Vec<u8>, settings: &Settings) -> Result<Data>;
+    fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail>;
     fn source(&self) -> Option<&'static dyn Source>;
 
     // Still a sketch, for milestone 4:
@@ -634,8 +644,13 @@ back before using it.
 `complete` fills in what depends on the files themselves, such as covers. It runs
 last, sees the folder as it is, and never uses the network. It returns files to
 add to the folder, such as a cover, and warnings. For an import, it also returns
-files of the input to leave out. A kind that needs nothing from the files leaves it
-out.
+files of the input to leave out. What it chose from but didn't use, such as smaller
+covers, is returned for the review. A kind that needs nothing from the files leaves
+it out.
+
+`check_cover` accepts or refuses the file given to `import --cover`, which `complete`
+then has to use. `thumbnail` makes the small PNG of an image that the review draws.
+Kinds without covers leave both out.
 
 `offers` downloads files that the metadata source has for an entry, such as a
 cover. Core only calls it for `import` and `update`, and only if `wants_offers` says
@@ -668,7 +683,7 @@ pub enum Change {
 - Changes hold data, never display text. One renderer draws them for every
   command.
 - Match quality, such as track lengths against the release, is evidence. It is
-  shown beside the changes but isn't one.
+  shown beside the changes but isn't one. So are the covers that weren't chosen.
 - The screen shows shared changes once, then per-file exceptions, then a count
   of what is hidden. IDs, sort names, and totals are hidden unless a value would
   be lost. `--all` shows them.
@@ -739,6 +754,17 @@ Follow what `diff`, `git`, and Cargo already do:
   the lines above it.
 - Indent to show structure, never to line up columns. Don't truncate.
 - Results go to stdout, and errors to stderr. Color is optional.
+- Where covers compete, the review lists those that lost, largest first, with
+  their sizes and where they are from. The same image in several places is listed
+  once. After five, the rest are only counted, unless `--all` is set.
+- New covers are drawn below the changes, with the Kitty graphics protocol. This
+  only happens if stdout is a terminal whose `TERM` is `xterm-ghostty` or
+  `xterm-kitty`, and not inside tmux, screen, or Zellij. Everything else gets only
+  the text, which says all that is needed.
+  - An image is drawn once, however many files get it, in up to 12 rows. A command
+    draws up to 6 and counts the rest.
+  - What is sent is a PNG of up to 480 pixels that Jeeves made, in base64, so an
+    image can't hold escape sequences. One that can't be drawn is left out.
 
 ```
 Miles Davis/Kind of Blue (1959)

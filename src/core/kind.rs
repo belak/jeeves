@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    Cache, ContentHash, Data, Error, Fields, FileKey, Item, Result, Value,
+    Cache, ContentHash, Data, Error, Fields, FileKey, Item, Result, Thumbnail,
+    Value,
 };
 
 /// What core needs to know about one kind of media.
@@ -66,6 +67,21 @@ pub trait Kind {
         false
     }
 
+    /// Checks a cover that the user chose for a new item, given its content.
+    /// Only a kind that has covers accepts one.
+    fn check_cover(
+        &self,
+        _bytes: Vec<u8>,
+        _settings: &Settings,
+    ) -> Result<Data> {
+        Err(Error::Other("this kind of library has no covers".into()))
+    }
+
+    /// Makes a small copy of an image to show, if it is one.
+    fn thumbnail(&self, _bytes: &[u8]) -> Option<Thumbnail> {
+        None
+    }
+
     /// Where metadata comes from, if this kind can be imported yet.
     fn source(&self) -> Option<&'static dyn Source>;
 }
@@ -83,13 +99,16 @@ pub struct Folder<'a> {
     /// wasn't asked. `None` if getting it failed, so that asking again later
     /// could find something.
     pub offers: Option<&'a [Offer]>,
+    /// The cover that the user chose, which wins over any other.
+    pub cover: Option<&'a Offer>,
     /// Whether this is a folder to import. The item is made from a copy, so
     /// it doesn't need to have all of the folder's files.
     pub importing: bool,
     pub cache: &'a Cache,
 }
 
-/// A file from the metadata source that an item can use, such as a cover.
+/// A file from outside the folder that an item can use, such as a cover from
+/// the metadata source.
 pub struct Offer {
     /// Where it is from, to show the user.
     pub from: String,
@@ -104,7 +123,20 @@ pub struct Additions {
     /// Files that the folder has and the item won't. Only for an import, since
     /// nothing is deleted from an item. One in `files` can have the same name.
     pub left_out: Vec<NewFile>,
+    /// What lost to one in `files`, best first.
+    pub unused: Vec<Unused>,
     pub warnings: Vec<String>,
+}
+
+/// Content that an item could have had, but something else was chosen. The
+/// review lists it beside the changes.
+pub struct Unused {
+    /// What it would have been, such as a cover.
+    pub name: &'static str,
+    /// Everywhere that has it.
+    pub from: String,
+    /// Without its content.
+    pub data: Data,
 }
 
 pub struct NewFile {
