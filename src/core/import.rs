@@ -11,7 +11,9 @@ use toml_edit::{Date, Datetime};
 
 use super::apply::{Guard, apply_held, create};
 use super::cache::Cache;
-use super::config::{DIR, Lock, NO_METADATA, Overrides, Texts, toml_value};
+use super::config::{
+    DIR, Lock, NO_METADATA, Overrides, Texts, refuse_synced, toml_value,
+};
 use super::diff::{Change, diff};
 use super::edit::{edited, to_edit};
 use super::files::{self, Stat, crash_point, exists};
@@ -46,7 +48,9 @@ pub fn chosen_cover(
 ) -> Result<Offer> {
     let kind = library.kind;
     let settings = kind.schema().settings(&[&library.normalize]);
-    let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
+    let resolved = fs::canonicalize(path).map_err(|e| Error::io(path, e))?;
+    refuse_from_synced(&resolved)?;
+    let bytes = fs::read(&resolved).map_err(|e| Error::io(path, e))?;
     if !editable {
         kind.allows_cover(&settings).map_err(|e| e.within(path))?;
     }
@@ -55,6 +59,11 @@ pub fn chosen_cover(
         from: path.to_string_lossy().into_owned(),
         data,
     })
+}
+
+/// Refuses input that is in a synced library. The path must be resolved.
+fn refuse_from_synced(path: &Path) -> Result<()> {
+    path.ancestors().try_for_each(refuse_synced)
 }
 
 /// What core needs to know of a file besides its fields.
@@ -74,6 +83,7 @@ impl Input {
         cover: Option<Offer>,
     ) -> Result<Self> {
         let dir = fs::canonicalize(path).map_err(|e| Error::io(path, e))?;
+        refuse_from_synced(&dir)?;
         if !dir.is_dir() {
             return Err(Error::invalid(&dir, "not a folder"));
         }
@@ -156,9 +166,10 @@ impl Input {
 }
 
 /// Lists the files below a folder in order of name. Hidden ones, such as
-/// `.DS_Store`, are left out.
+/// `.DS_Store`, are left out. A synced library among them is an error.
 fn walk(root: &Path, below: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let dir = root.join(below);
+    refuse_synced(&dir)?;
     let read = || {
         let mut entries = Vec::new();
         for entry in fs::read_dir(&dir)? {

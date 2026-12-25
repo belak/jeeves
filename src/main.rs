@@ -25,7 +25,11 @@ enum Command {
     /// Make the current folder a library
     Init {
         /// What it holds: music
-        kind: String,
+        #[arg(required_unless_present = "from")]
+        kind: Option<String>,
+        /// Make a synced library of the one in this folder
+        #[arg(long, value_name = "DIR", conflicts_with = "kind")]
+        from: Option<PathBuf>,
     },
     /// Add a folder of files to the library
     Import(commands::Import),
@@ -43,6 +47,10 @@ enum Command {
     Update(commands::Update),
     /// Remove files, their lockfile entries, and their overrides
     Rm(commands::Rm),
+    /// Update a synced library from the one it came from
+    // Hidden until it is built.
+    #[command(hide = true)]
+    Sync,
 }
 
 fn main() -> ExitCode {
@@ -64,12 +72,15 @@ fn run(cli: Cli) -> Result<bool> {
         std::env::set_current_dir(&dir).map_err(|e| Error::io(&dir, e))?;
     }
     match cli.command {
-        Command::Init { kind } => commands::init(&kind),
+        Command::Init { kind, from } => {
+            commands::init(kind.as_deref(), from.as_deref())
+        }
         Command::Status { paths } => commands::status(&paths),
         Command::Import(import) => import.run(),
         Command::Edit(edit) => edit.run(),
         Command::Fix(fix) => fix.run(),
         Command::Update(update) => update.run(),
         Command::Rm(rm) => rm.run(),
+        Command::Sync => commands::sync(),
     }
 }

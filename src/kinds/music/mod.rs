@@ -65,6 +65,12 @@ const fn measured(name: &'static str, scope: Scope) -> FieldDef {
     detail(role(Role::Measured, field(name, Type::Text, scope)))
 }
 
+/// LAME's VBR qualities, from best to smallest.
+const MP3_FORMATS: &[&str] = &[
+    "mp3-v0", "mp3-v1", "mp3-v2", "mp3-v3", "mp3-v4", "mp3-v5", "mp3-v6",
+    "mp3-v7", "mp3-v8", "mp3-v9",
+];
+
 const FEATURED: &str = "featured_artists";
 
 static SCHEMA: Schema = Schema {
@@ -137,6 +143,10 @@ impl Kind for Music {
 
     fn default_config(&self) -> &'static str {
         include_str!("library.toml")
+    }
+
+    fn sync_formats(&self) -> &'static [&'static str] {
+        MP3_FORMATS
     }
 
     fn is_media(&self, name: &str) -> bool {

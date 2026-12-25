@@ -18,6 +18,8 @@ jeeves status         # list albums that are out of date
 jeeves fix            # make files match their metadata
 jeeves update         # fetch metadata again
 jeeves rm FILE        # remove a track
+
+jeeves init --from ~/music   # make the current folder a synced library
 ```
 
 `status`, `fix`, and `update` cover the current folder and everything below it, or
@@ -52,6 +54,11 @@ Files get ReplayGain tags for the track and the album, with the same values as
 `rsgain`. Measuring reads all of the audio, so the first `status` or `fix` of a
 library takes a while. The results are cached. Setting `gain = "track"` under
 `[normalize]` leaves out the album values.
+
+A synced library is a copy of another library, for a device such as an iPod.
+`init --from` copies the kind and the name templates of the other one. Set `convert`
+in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest).
+`sync` and `status`, the only commands for it, aren't built yet.
 
 ## Development
 

@@ -249,12 +249,14 @@ pub fn md5(data: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Every file below a folder, with its content.
+/// Every file below a folder, with its content, or where it leads for a link.
 pub fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
+        if let Ok(target) = fs::read_link(&path) {
+            out.insert(path, target.into_os_string().into_encoded_bytes());
+        } else if path.is_dir() {
             out.extend(snapshot(&path));
         } else {
             out.insert(path.clone(), fs::read(path).unwrap());

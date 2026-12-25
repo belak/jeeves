@@ -15,6 +15,12 @@ pub trait Kind: Sync {
     /// The library.toml that `init` writes.
     fn default_config(&self) -> &'static str;
 
+    /// What `convert` can be in the library.toml of a synced library. Empty if
+    /// files can only be copied.
+    fn sync_formats(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Whether a file looks like this kind's media, from its name.
     fn is_media(&self, name: &str) -> bool;
 

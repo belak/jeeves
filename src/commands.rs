@@ -8,8 +8,8 @@ use std::time::Duration;
 use crate::core::{
     self, Cache, Draft, Error, Input, Length, Library, Plan, Preview, Previews,
     Removal, Result, Source, Spool, apply, chosen_cover, count,
-    init as init_library, plan, plan_shown, printable, recover, render,
-    render_masked, render_previews, size,
+    init as init_library, init_synced, plan, plan_shown, printable, recover,
+    render, render_masked, render_previews, size,
 };
 use crate::kinds;
 
@@ -20,14 +20,43 @@ pub fn report(e: &Error) {
     }
 }
 
-pub fn init(kind: &str) -> Result<bool> {
-    let path = init_library(Path::new("."), kind, kinds::find)?;
+pub fn init(kind: Option<&str>, from: Option<&Path>) -> Result<bool> {
+    let dir = Path::new(".");
+    let path = match (kind, from) {
+        (_, Some(from)) => init_synced(dir, from, kinds::find)?,
+        (Some(kind), None) => init_library(dir, kind, kinds::find)?,
+        (None, None) => unreachable!("clap requires one of them"),
+    };
     println!("created {}", path.display());
+    let library = Library::find(dir, kinds::find)?;
+    if library.sync_from.is_some() && !library.kind.sync_formats().is_empty() {
+        println!(
+            "files are copied as they are unless `convert` is set in \
+             library.toml"
+        );
+    }
     Ok(true)
 }
 
+pub fn sync() -> Result<bool> {
+    let library = Library::find(Path::new("."), kinds::find)?;
+    Err(match library.sync_from {
+        Some(_) => Error::Other("`sync` isn't built yet".into()),
+        None => Error::invalid(
+            &library.root,
+            "not a synced library, since its library.toml has no sync_from",
+        ),
+    })
+}
+
 pub fn status(paths: &[PathBuf]) -> Result<bool> {
-    let (library, items) = find(paths)?;
+    let library = Library::find(&paths[0], kinds::find)?;
+    if library.sync_from.is_some() {
+        return Err(Error::Other(
+            "`status` isn't built yet for synced libraries".into(),
+        ));
+    }
+    let items = items(&library, paths)?;
     let cache = Cache::open();
     let (mut outdated, mut failed) = (0, 0);
     for item in &items {
@@ -223,7 +252,7 @@ pub struct Import {
 
 impl Import {
     pub fn run(&self) -> Result<bool> {
-        let library = Library::find(Path::new("."), kinds::find)?;
+        let library = archive(Path::new("."))?;
         let cover = self.cover.as_deref();
         let editable = self.approval.interactive();
         let cover = cover.map(|path| chosen_cover(&library, path, editable));
@@ -710,7 +739,7 @@ impl Rm {
             };
             let library = match &library {
                 Some(library) => library,
-                None => library.insert(Library::find(dir, kinds::find)?),
+                None => library.insert(archive(dir)?),
             };
             let name = path.file_name().filter(|_| !path.is_dir());
             let (Some(name), Some(item)) = (name, library.item(dir)?) else {
@@ -823,14 +852,34 @@ fn warn_lengths(lengths: &[Length]) {
     }
 }
 
+/// The library that holds `start`, for commands that a synced one refuses.
+fn archive(start: &Path) -> Result<Library> {
+    let library = Library::find(start, kinds::find)?;
+    if let Some(from) = &library.sync_from {
+        let from = from.display();
+        return Err(Error::invalid(
+            &library.root,
+            format!(
+                "synced from {from}, so only `sync` and `status` work here"
+            ),
+        ));
+    }
+    Ok(library)
+}
+
 /// The library that holds `paths`, and the items in them.
 fn find(paths: &[PathBuf]) -> Result<(Library, BTreeSet<PathBuf>)> {
-    let library = Library::find(&paths[0], kinds::find)?;
+    let library = archive(&paths[0])?;
+    let items = items(&library, paths)?;
+    Ok((library, items))
+}
+
+fn items(library: &Library, paths: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
     let mut items = BTreeSet::new();
     for path in paths {
         items.extend(library.items(path)?);
     }
-    Ok((library, items))
+    Ok(items)
 }
 
 fn warn(plan: &Plan) {

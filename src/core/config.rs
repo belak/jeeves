@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{
     Array, Datetime, Document, DocumentMut, Table, TableLike, value,
 };
 
-use super::files::{exists, write_small};
+use super::files::{exists, inside, same, write_small};
 use super::names::Names;
 use super::{
     ContentHash, Error, Fields, File, FileKey, Item, Kind, Result, Role,
@@ -29,6 +30,8 @@ pub struct Library {
     pub kind: &'static dyn Kind,
     pub normalize: BTreeMap<String, String>,
     pub names: Names,
+    /// The library that this one is a copy of, if it is a synced one.
+    pub sync_from: Option<PathBuf>,
 }
 
 impl Library {
@@ -37,21 +40,30 @@ impl Library {
         let start = fs::canonicalize(start).map_err(|e| Error::io(start, e))?;
         let root = start
             .ancestors()
-            .find(|dir| dir.join(DIR).join("library.toml").is_file())
+            .find(|dir| library_path(dir).is_file())
             .ok_or_else(|| Error::invalid(&start, "not inside a library"))?;
         Self::load(root, find_kind)
     }
 
+    /// Opens the library whose root is `root`, which must be resolved.
     fn load(root: &Path, find_kind: FindKind) -> Result<Self> {
-        let path = root.join(DIR).join("library.toml");
+        let path = library_path(root);
         let doc = parse(&path)?;
         let top = Section::top(&path, &doc)?;
-        top.only(&["version", "kind", "normalize", "names"])?;
+        top.only(&[
+            "version",
+            "kind",
+            "sync_from",
+            "convert",
+            "normalize",
+            "names",
+        ])?;
 
         let name = top.string("kind")?;
         let kind = find_kind(&name)
             .ok_or_else(|| top.error(format!("unknown kind: {name}")))?;
         let schema = kind.schema();
+        let sync_from = sync_from(&top, root, kind)?;
 
         let names = top
             .table("names")?
@@ -83,6 +95,7 @@ impl Library {
             kind,
             normalize: settings(&top, schema)?,
             names,
+            sync_from,
         })
     }
 
@@ -164,9 +177,122 @@ impl Library {
 pub fn init(dir: &Path, kind: &str, find_kind: FindKind) -> Result<PathBuf> {
     let kind = find_kind(kind)
         .ok_or_else(|| Error::Other(format!("unknown kind: {kind}")))?;
+    create(&new_root(dir)?, kind.default_config())
+}
+
+/// Makes `dir` the root of a new library that is synced from the one whose
+/// root is `from`, with the same kind and names.
+pub fn init_synced(
+    dir: &Path,
+    from: &Path,
+    find_kind: FindKind,
+) -> Result<PathBuf> {
+    let from = fs::canonicalize(from).map_err(|e| Error::io(from, e))?;
+    let path = library_path(&from);
+    if !path.is_file() {
+        return Err(Error::invalid(&from, "not the root of a library"));
+    }
+    let source = Library::load(&from, find_kind)?;
+    let dir = new_root(dir)?;
+    check_apart(&dir, &from)?;
+    if let Some(below) = library_below(&dir).map_err(|e| Error::io(&dir, e))? {
+        let below = below.display();
+        return Err(Error::invalid(
+            &dir,
+            format!("holds another library, {below}"),
+        ));
+    }
+    let from = from
+        .to_str()
+        .ok_or_else(|| Error::invalid(&from, "path must be UTF-8"))?;
+
+    let doc = parse(&path)?;
+    let kind = Section::top(&path, &doc)?.string("kind")?;
+    let mut head = DocumentMut::new();
+    head["version"] = value(VERSION);
+    head["kind"] = value(kind);
+    head["sync_from"] = value(from);
+    let mut text = head.to_string();
+    let formats = source.kind.sync_formats();
+    if let Some(first) = formats.first() {
+        text += &format!(
+            "# Files are copied as they are unless this is set to one of:\n\
+             # {}\n\
+             # convert = \"{first}\"\n",
+            formats.join(", ")
+        );
+    }
+    // Copied as it is written, to keep its comments.
+    let comments = comments_after(&doc, "names");
+    let mut names = doc.into_mut();
+    names.retain(|key, _| key == "names");
+    names.set_trailing(comments);
+    text += &format!("\n{}", names.to_string().trim_start());
+    create(&dir, &text)
+}
+
+/// The comments that follow the last value of a table. Those directly above
+/// what comes next belong to that, if a blank line sets them apart.
+fn comments_after(doc: &Document<String>, table: &str) -> String {
+    let end = doc
+        .get(table)
+        .and_then(|item| item.as_table_like())
+        .into_iter()
+        .flat_map(|table| table.iter())
+        .filter_map(|(_, value)| value.span())
+        .map(|span| span.end)
+        .max();
+    // What is left of the value's own line is part of the table.
+    let Some((_, rest)) = end.and_then(|end| doc.raw()[end..].split_once('\n'))
+    else {
+        return String::new();
+    };
+    let lines: Vec<_> = rest.lines().map(str::trim_end).collect();
+    let is_comment = |line: &&str| {
+        let line = line.trim_start();
+        line.is_empty() || line.starts_with('#')
+    };
+    let count = lines.iter().take_while(|line| is_comment(line)).count();
+    let mut comments = &lines[..count];
+    if count < lines.len()
+        && let Some(blank) = comments.iter().rposition(|line| line.is_empty())
+    {
+        comments = &comments[..blank];
+    }
+    match comments.join("\n").trim_end() {
+        "" => String::new(),
+        text => format!("{text}\n"),
+    }
+}
+
+/// Finds a library below `dir`. Folders that can't be read are left out, such as
+/// the `lost+found` of a disk, since `sync` can't write to them either.
+fn library_below(dir: &Path) -> io::Result<Option<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(None),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let below = entry.path();
+        if fs::symlink_metadata(library_path(&below)).is_ok() {
+            return Ok(Some(below));
+        }
+        if let Some(found) = library_below(&below)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Resolves the folder of a new library, which can't be in another one.
+fn new_root(dir: &Path) -> Result<PathBuf> {
     let dir = fs::canonicalize(dir).map_err(|e| Error::io(dir, e))?;
     for above in dir.ancestors() {
-        if exists(&above.join(DIR).join("library.toml"))? {
+        if exists(&library_path(above))? {
             let root = above.display();
             return Err(Error::invalid(
                 &dir,
@@ -174,11 +300,91 @@ pub fn init(dir: &Path, kind: &str, find_kind: FindKind) -> Result<PathBuf> {
             ));
         }
     }
-    let folder = dir.join(DIR);
-    let path = folder.join("library.toml");
+    Ok(dir)
+}
+
+/// Writes the library.toml of a new library.
+fn create(root: &Path, text: &str) -> Result<PathBuf> {
+    let folder = root.join(DIR);
+    let path = library_path(root);
     fs::create_dir_all(&folder).map_err(|e| Error::io(&folder, e))?;
-    fs::write(&path, kind.default_config()).map_err(|e| Error::io(&path, e))?;
+    fs::write(&path, text).map_err(|e| Error::io(&path, e))?;
     Ok(path)
+}
+
+/// Refuses a synced library that shares files with the one it is from, or with
+/// any that one is from in turn, as far as they can be reached. `root` must be
+/// resolved.
+fn check_apart(root: &Path, from: &Path) -> Result<()> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut next = Some(from.to_owned());
+    // A library that isn't mounted ends the chain.
+    while let Some(from) = next.and_then(|from| fs::canonicalize(from).ok()) {
+        let through = match seen.first() {
+            Some(first) => format!(" (through {})", first.display()),
+            None => String::new(),
+        };
+        let shown = from.display();
+        if seen.iter().any(|seen| same(seen, &from))
+            || !seen.is_empty() && same(root, &from)
+        {
+            return Err(Error::invalid(
+                root,
+                format!("sync_from leads in a circle, to {shown}{through}"),
+            ));
+        }
+        if inside(root, &from) || inside(&from, root) {
+            return Err(Error::invalid(
+                root,
+                format!("overlaps the library it syncs from, {shown}{through}"),
+            ));
+        }
+        next = source_of(&from);
+        seen.push(from);
+    }
+    Ok(())
+}
+
+/// The `sync_from` of the library whose root is `root`, if it can be read.
+fn source_of(root: &Path) -> Option<PathBuf> {
+    let doc = parse(&library_path(root)).ok()?;
+    let from = PathBuf::from(doc.get("sync_from")?.as_str()?);
+    from.is_absolute().then_some(from)
+}
+
+/// Refuses `dir` if it is the root of a synced library, even one whose settings
+/// aren't valid.
+pub fn refuse_synced(dir: &Path) -> Result<()> {
+    let path = library_path(dir);
+    let text = match fs::read_to_string(&path) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory
+            ) =>
+        {
+            // Nothing is there, or a broken link.
+            if fs::symlink_metadata(&path).is_err() {
+                return Ok(());
+            }
+            return Err(Error::invalid(
+                &path,
+                "is a broken link, so this could be a synced library",
+            ));
+        }
+        text => text.map_err(|e| Error::io(&path, e))?,
+    };
+    if parse_text(&path, &text)?.contains_key("sync_from") {
+        return Err(Error::invalid(
+            dir,
+            "is a synced library, so its files can't be imported",
+        ));
+    }
+    Ok(())
+}
+
+fn library_path(root: &Path) -> PathBuf {
+    root.join(DIR).join("library.toml")
 }
 
 pub fn lock_path(item: &Path) -> PathBuf {
@@ -479,6 +685,43 @@ fn settings(
         out.insert(name.to_owned(), value);
     }
     Ok(out)
+}
+
+/// Reads and checks the settings that only a synced library has.
+fn sync_from(
+    top: &Section,
+    root: &Path,
+    kind: &dyn Kind,
+) -> Result<Option<PathBuf>> {
+    if !top.table.contains_key("sync_from") {
+        return match top.table.contains_key("convert") {
+            true => Err(top.error("convert needs sync_from")),
+            false => Ok(None),
+        };
+    }
+    let from = PathBuf::from(top.string("sync_from")?);
+    if !from.is_absolute() {
+        return Err(top.error("sync_from must be an absolute path"));
+    }
+    if top.table.contains_key("normalize") {
+        return Err(top.error(
+            "[normalize] can't be used with sync_from, since the values are \
+             already normalized",
+        ));
+    }
+    if top.table.contains_key("convert") {
+        let format = top.string("convert")?;
+        let formats = kind.sync_formats();
+        if formats.is_empty() {
+            return Err(top.error("this kind of library can't use convert"));
+        }
+        if !formats.contains(&format.as_str()) {
+            let formats = formats.join(", ");
+            return Err(top.error(format!("convert must be one of: {formats}")));
+        }
+    }
+    check_apart(root, &from)?;
+    Ok(Some(from))
 }
 
 /// A TOML table, with where it is for errors.

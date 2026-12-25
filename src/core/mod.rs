@@ -23,7 +23,7 @@ mod work;
 
 pub use apply::{apply, recover};
 pub use cache::Cache;
-pub use config::{Library, init};
+pub use config::{Library, init, init_synced};
 pub use edit::Edit;
 pub use error::{Error, Result};
 pub use import::{Draft, Import, Input, chosen_cover};

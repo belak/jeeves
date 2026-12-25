@@ -129,6 +129,8 @@ file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {
 ascii = false   # true spells names without accents or other scripts
 ```
 
+A synced library also has `sync_from`, and can have `convert`. See [sync](#sync).
+
 As in turnip, `ascii` changes names but not tags: `Ágætis` becomes `Agaetis`.
 
 Templates use Jinja syntax through MiniJinja. Each level is rendered and made
@@ -308,6 +310,7 @@ libraries to configure.
 - `status`, `fix`, and `update` cover the current folder and everything below
   it. Inside an item, they cover that item. A path narrows or changes this.
 - `import` adds to the current library.
+- In a synced library, only `sync` and `status` work.
 - `-C DIR` runs as if started in `DIR`, for scripts.
 
 ### init
@@ -319,6 +322,28 @@ jeeves init --from ~/media/music    # a synced library
 
 Writes `.jeeves/library.toml` with default settings to edit. It refuses a
 folder that is already inside a library.
+
+`--from` takes the root of a library, which can be a synced one too. The new
+library gets the same kind, and `sync_from` with the absolute path, without
+symlinks. `[names]` is copied along with its comments, rather than set to the
+defaults, so that a layout or `ascii` carries over. `convert` isn't set, but a
+commented line offers it, with the values it can have. Kinds that convert nothing
+don't get that line.
+
+Comments after the last key of `[names]` are copied too, except those directly
+above the next table with a blank line before them.
+
+A synced library can't be inside the library it syncs from, hold it, or be the same
+folder. The same goes for every library further up, when that one is a synced
+library itself, as far as they can be reached. A `sync_from` that leads in a circle
+is an error. This is checked again whenever the synced library is used, since
+`sync_from` can be edited. `init --from` also refuses a folder that has any other
+library below it, but only then, since it has to look through every folder. It
+skips folders that it isn't allowed to read.
+
+Symlinks and letter case don't matter, and neither does mounting a whole library in
+a second place. A subfolder of a library that is bind-mounted elsewhere isn't
+noticed, so `sync` checks again while it goes through the source.
 
 ### status
 
@@ -410,6 +435,9 @@ discs, is shown as calculated.
 - An item's folder that already exists is an error, which an override can solve as
   described above. Input that has a `.jeeves` folder is always refused, since
   copying it by hand keeps its overrides.
+- Input that is in a synced library, or that holds one, is refused, so that a
+  converted file never replaces an original. So is a `--cover` file in one. A file
+  copied out of one can't be recognized.
 
 The `--metadata` and `--yes` behavior is *(proposed)*.
 
@@ -471,6 +499,11 @@ path = [
 file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}"
 ```
 
+`convert` can be left out, and its values depend on the kind. For music they are
+`mp3-v0` to `mp3-v9`, which are the qualities of LAME's `-V` option, from the best to
+the smallest. `[normalize]` is an error here, since field values come from the
+other library, normalized already.
+
 Everything in the library is synced. It has its own templates, so a device can
 use a different layout. `jeeves sync --from DIR` uses another path once, for
 when the library is mounted somewhere else.
@@ -483,8 +516,7 @@ when the library is mounted somewhere else.
 | Commands | All except `sync` | `sync` and `status` only |
 
 - `sync` only writes to a synced library, and never changes the one it reads.
-- `import` refuses files from a synced library, so a converted file never
-  replaces an original.
+- `import` refuses files from a synced library. See [import](#import).
 - A manifest in `.jeeves/` records each item's final field values and what each
   file was built from. Items have no lockfiles or overrides of their own.
 - A file is rebuilt when its source content or conversion settings change.
@@ -814,6 +846,7 @@ normalizing, then converted at the edge.
 pub trait Kind {
     fn schema(&self) -> &'static Schema;
     fn default_config(&self) -> &'static str;       // for `init`
+    fn sync_formats(&self) -> &'static [&'static str];
     fn is_media(&self, name: &str) -> bool;
     fn read(&self, path: &Path) -> Result<FileData>;
     fn hash(&self, path: &Path) -> Result<ContentHash>;
@@ -889,6 +922,9 @@ then always replaces the copy. The converted file can have another hash, which
 goes in the lockfile. It can lack fields that the input had, since they are
 written later, but it is an error if it has others, which nobody approved. Kinds
 that convert nothing leave all three out.
+
+`sync_formats` lists the values of `convert` in a synced library, starting with the
+one that `init --from` offers. Kinds that can only be copied leave it out.
 
 `offers` downloads files that the metadata source has for an entry, such as a
 cover. Core only calls it for `import` and `update`, and only if `wants_offers` says

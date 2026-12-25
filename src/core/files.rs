@@ -57,6 +57,14 @@ pub fn same(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether `path` is `dir` or below it. Both must be resolved, but can differ
+/// in letter case. A folder below `dir` that is also mounted elsewhere isn't
+/// noticed there.
+pub fn inside(path: &Path, dir: &Path) -> bool {
+    path.ancestors()
+        .any(|above| above == dir || same(above, dir))
+}
+
 /// Renames without ever replacing what is already at `to`.
 pub fn rename_new(from: &Path, to: &Path) -> Result<()> {
     let result =
