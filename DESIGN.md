@@ -80,7 +80,9 @@ is measured, cached by audio hash, and added to the desired values. The first
 is saved after each item, so one that is interrupted doesn't start over.
 
 Approval is checked again before writing: Jeeves recomputes the changes and
-stops if they differ from what was approved.
+stops if they differ from what was approved. For `import`, that means that the
+copies hold what the review showed, and that the item would become what it
+showed.
 
 ## Files on disk
 
@@ -206,19 +208,19 @@ library's template. Editing tags in another tool is fine: it shows up as a
 change to review.
 
 **Hashes.** The prefix says how the hash was made. `flac-md5` is the audio MD5
-stored in the FLAC header, so reading it is instant and retagging doesn't
-change it. `mpeg-md5` is the MD5 of an MP3's audio frames, without its tags, as in
+stored in the FLAC header, so reading it is instant, and neither retagging nor
+recompressing changes it. If the encoder left it out, it is calculated. `mpeg-md5` is the MD5 of an MP3's audio frames, without its tags, as in
 turnip. Retagging doesn't change it either, so it can tell that two files were
 swapped. Other files use `sha256` of the whole file.
 
-Hashes other than `flac-md5` need the whole file, which is slow over a network, so
-they are only computed:
+Other hashes, and that of a FLAC without an MD5, need the whole file, which is
+slow over a network, so they are only computed:
 
 - during import, from the input, to find or cache its measurements, and again
   from the copy
 - after Jeeves writes to the file
 - for files whose size or modified time differs from the cache: by `sync`, and
-  for MP3s by `status` and `fix`
+  for MP3s and FLACs without an MD5 by `status` and `fix`
 
 An item with no entry in any metadata source uses `metadata = "none"` and gets
 its values from overrides. `import --keep-tags` makes one, and fills in its
@@ -346,10 +348,14 @@ be opened again, and otherwise the error says where the text is.
 - Works in a staging folder in the library's `.jeeves/`, and moves the finished
   item into place. A crash leaves all of it or nothing.
 - Leaves the input alone. Jeeves doesn't keep a copy of the original.
-- Compression and format conversion happen here, never in `fix`. Neither is built
-  yet: until milestone 4, music in other formats is refused.
+- Compression and format conversion happen here, never in `fix` or `update`.
+  Conversion isn't built yet: until then, music in other formats is refused.
 - Every copy is read back and compared, and FLACs are decoded to check them
   against their audio MD5.
+- Files are compressed after approval, since it is slow and changes nothing else
+  that the review shows. The review says how many files it is for, so `--dry-run`
+  doesn't need to do it. The space it saved, if any, is reported at the end. If
+  it goes wrong for any file, nothing is imported.
 - The cover is chosen as described under Music, and the Cover Art Archive is
   asked for one. The input's own cover file can lose to a larger image. The review
   shows the images of the input that aren't kept.
@@ -476,15 +482,47 @@ replaces.
 
 - **Formats:** FLAC, plus MP3 for music only released that way. MP3s are never
   converted.
+- **Compression:** `import` encodes every FLAC again with `flac -8`, and keeps the
+  result even if it is larger, so that all files are consistent. There is no option
+  for it. Unlike turnip, `fix` never does this.
+  - The result is decoded, without relying on `flac` to say that it worked. Its
+    samples, sample rate, bit depth, channels, and length have to be the same, and
+    so do its tags and pictures. Anything else stops the import.
+  - Other metadata, such as cue sheets and the parts of a WAV that `flac` saved,
+    stays in the file as it is, and the review doesn't mention it. Seek tables and
+    padding are only there for players and editors, and are made again.
+  - A FLAC whose header has no audio MD5 is compared by its samples. `flac`
+    refuses one that doesn't say how long it is, so its samples are counted and
+    the copy's header is completed first.
+  - A FLAC with neither an MD5 nor a length is an error if a frame is cut, or if
+    the frame numbers show that one is missing or that another stream follows. If
+    whole frames are missing at the end, nothing in the file shows it. The review
+    then only warns if the track is more than 3 seconds longer. Without a track
+    length to compare with, as with `--keep-tags`, it warns that it can't tell
+    whether the file is complete.
+  - `--lax` is set for sample rates outside the FLAC Subset. Everything else that
+    `-8` does is inside it.
+  - 32-bit FLACs are encoded with `--no-mid-side`, since `symphonia` decodes
+    joined channels wrongly at that depth.
+  - Some valid FLACs can't be imported: 32-bit ones that already join their
+    channels, those above 655,350 Hz, which `symphonia` doesn't take, and those
+    that `flac` won't encode again, such as one with two icon pictures. The error
+    says why.
 - **Metadata:** MusicBrainz, at no more than one request per second, with a
   User-Agent that identifies Jeeves.
 - **Matching:** files map to tracks by the release track ID in their tags, then
   by recording ID if only one track has it, then by disc and number. Without
   tags, the disc and number come from the folder and file name, as in
   `CD1/03. Title.flac`. Lengths that differ by more than 3 seconds are shown as a
-  warning.
+  warning in the review. If a FLAC doesn't say how long it is, its samples are
+  counted.
 - **Tags:** fields in the schema are written, and any other tag is removed. The
-  review shows every value that would be lost.
+  review shows every value that would be lost. That includes an ID3v2 tag in front
+  of a FLAC.
+  - Tags that a file needs to play correctly are kept, by every command. They
+    aren't shown as a change, and can't be overridden. For now that is only
+    `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` in FLACs, which says which speakers the
+    channels are for.
 - **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1 and APE tags are removed
   like any other tag, and shown first.
 - **ReplayGain:** track and album gain and peak, the same as those of `rsgain`:
@@ -641,10 +679,11 @@ pub trait Kind {
         settings: &Settings) -> bool;
     fn check_cover(&self, bytes: Vec<u8>, settings: &Settings) -> Result<Data>;
     fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail>;
+    fn conversion(&self, name: &Path) -> Option<&'static str>;
+    fn convert(&self, from: &Path, to: &Path) -> Result<()>;
+    fn check_converted(&self, from: &Path, hash: &ContentHash, to: &Path)
+        -> Result<()>;
     fn source(&self) -> Option<&'static dyn Source>;
-
-    // Still a sketch, for milestone 4:
-    fn convert(&self, input: &Path, staging: &Path) -> Result<()>;
 }
 
 pub trait Source {
@@ -687,6 +726,15 @@ it out.
 `check_cover` accepts or refuses the file given to `import --cover`, which `complete`
 then has to use. `thumbnail` makes the small PNG of an image that the review draws.
 Kinds without covers leave both out.
+
+`conversion` says what an import does to a file besides copying it, in words for
+the review, such as "recompressed". `convert` then does it, from one file in staging
+to another, on several files at once. `check_converted` reads the result to make
+sure that it has the same content. It then always replaces the copy. The converted
+file can have another hash, which goes in the lockfile. It can lack fields that the
+input had, since they are written later, but it is an error if it has others,
+which nobody approved. The name's extension stays the same for now. Kinds that
+convert nothing leave all three out.
 
 `offers` downloads files that the metadata source has for an entry, such as a
 cover. Core only calls it for `import` and `update`, and only if `wants_offers` says
@@ -775,7 +823,7 @@ can be replaced.
 | File names | `any_ascii`, `regex`, `unicode-normalization` |
 | EPUB | `zip`, `quick-xml` |
 | Command line | `clap` |
-| FLAC encoding | `flac`, then verify the audio MD5 |
+| FLAC encoding | `flac`, then decode the result and compare |
 | MP3 encoding | `lame` |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
 
@@ -790,7 +838,7 @@ Follow what `diff`, `git`, and Cargo already do:
   the lines above it.
 - Indent to show structure, never to line up columns. Don't truncate.
 - Results go to stdout, and errors to stderr. Color is optional.
-- Slow work, such as measuring, shows its progress on one line of stderr, which is
+- Slow work, such as measuring and compressing, shows its progress on one line of stderr, which is
   removed at the end. This only happens in a terminal.
 - Where covers compete, the review lists those that lost, largest first, with
   their sizes and where they are from. The same image in several places is listed
@@ -846,7 +894,8 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Offline:** the fake servers are only used by debug builds, so the tests don't
   build with `--release`.
 - **Crashes:** killing Jeeves mid-write never damages a file.
-- **FLAC:** decoded audio must match exactly.
+- **FLAC:** decoded audio must match exactly. A `flac` that is missing, fails, is
+  killed, or makes the wrong thing leaves nothing in the library.
 - **MP3:** check length, tags, and that it decodes. Don't compare hashes.
 - **ReplayGain:** compare with `rsgain` on generated audio. FLACs must be exactly
   the same. MP3s may differ by 0.01 dB, and one step of 16 bits in the peak.

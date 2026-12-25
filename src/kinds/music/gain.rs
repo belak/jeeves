@@ -13,13 +13,12 @@ use symphonia::core::io::{
     MediaSource, MediaSourceStream, MediaSourceStreamOptions, ReadOnlySource,
 };
 use symphonia::core::units::Duration;
-use symphonia::default::codecs::{FlacDecoder, MpaDecoder};
-use symphonia::default::formats::{FlacReader, MpaReader};
+use symphonia::default::codecs::MpaDecoder;
+use symphonia::default::formats::MpaReader;
 
 use super::{Format, flac, mp3};
 use crate::core::{
-    ContentHash, Error, Folder, Item, OnDisk, Result, Settings, Value,
-    in_parallel,
+    Error, Folder, Item, OnDisk, Result, Settings, Value, in_parallel,
 };
 
 pub const TRACK_GAIN: &str = "track_gain";
@@ -174,11 +173,10 @@ fn measured(
     Ok((tracks.into_iter().flatten().collect(), album))
 }
 
-/// What a file's loudness depends on, to cache it by. `None` if its hash says
-/// nothing about its audio, as for a FLAC without an audio MD5.
+/// What a file's loudness depends on, to cache it by. `None` if there is no
+/// hash of its audio.
 fn identity(file: &OnDisk) -> Result<Option<String>> {
-    let real = |hash: &&ContentHash| hash.hex().bytes().any(|b| b != b'0');
-    let Some(hash) = file.hash.filter(real) else {
+    let Some(hash) = file.hash else {
         return Ok(None);
     };
     Ok(Some(match Format::of(file.path)? {
@@ -206,38 +204,18 @@ fn loudness(meter: Option<&EbuR128>) -> Result<Loudness> {
 /// Decodes a file. Returns `None` if it holds no audio.
 fn measure(path: &Path) -> Result<Option<EbuR128>> {
     match Format::of(path)? {
-        Format::Flac => measure_flac(flac::audio(path)?),
+        Format::Flac => measure_flac(path),
         Format::Mp3 => measure_mp3(mp3::audio(path)?),
     }
 }
 
-/// Any damage is an error, since FLAC has checksums to find it.
-fn measure_flac(audio: impl MediaSource) -> Result<Option<EbuR128>> {
-    let damaged = |e| unusable(e, "the audio is damaged");
-    let mut reader =
-        FlacReader::try_new(stream(audio), options()).map_err(damaged)?;
-    let track = &reader.tracks()[0];
-    let expected = track.num_frames;
-    let params = track.codec_params.as_ref().and_then(|p| p.audio());
-    let params = params.ok_or_else(|| other("not audio"))?;
-    let check = AudioDecoderOptions::default().verify(true);
-    let mut decoder = FlacDecoder::try_new(params, &check).map_err(other)?;
-
+fn measure_flac(path: &Path) -> Result<Option<EbuR128>> {
     let mut meter = None;
-    let mut frames = 0;
-    while let Some(packet) = reader.next_packet().map_err(damaged)? {
-        let audio = decoder.decode(&packet).map_err(damaged)?;
-        frames += audio.frames() as u64;
-        add(&mut meter, &audio)?;
+    flac::decode(path, |audio| add(&mut meter, audio))?;
+    match meter {
+        Some(meter) => Ok(Some(meter)),
+        None => Err(other("it has no audio")),
     }
-    let matches = decoder.finalize().verify_ok;
-    if matches == Some(false) || expected.is_some_and(|n| n != frames) {
-        return Err(other("the audio is damaged"));
-    }
-    if frames == 0 {
-        return Err(other("it has no audio"));
-    }
-    Ok(meter)
 }
 
 /// Frames that can't be decoded are skipped, as players and `rsgain` do, since
@@ -359,12 +337,12 @@ impl<R: Read> Read for Joined<R> {
 
 /// Not seekable, so that nothing guesses the length of an MP3 that doesn't say
 /// it, and then cuts it off there.
-fn stream<'a>(audio: impl MediaSource + 'a) -> MediaSourceStream<'a> {
+pub fn stream<'a>(audio: impl MediaSource + 'a) -> MediaSourceStream<'a> {
     let options = MediaSourceStreamOptions::default();
     MediaSourceStream::new(Box::new(audio), options)
 }
 
-fn options() -> FormatOptions {
+pub fn options() -> FormatOptions {
     FormatOptions::default()
 }
 
@@ -407,7 +385,7 @@ fn add(
 }
 
 /// Says what is wrong with the audio, unless the file couldn't be read.
-fn unusable(e: Problem, problem: &str) -> Error {
+pub fn unusable(e: Problem, problem: &str) -> Error {
     match e {
         Problem::IoError(e) if e.kind() != ErrorKind::UnexpectedEof => other(e),
         Problem::Unsupported(_) => other(e),
@@ -415,6 +393,6 @@ fn unusable(e: Problem, problem: &str) -> Error {
     }
 }
 
-fn other(e: impl ToString) -> Error {
+pub fn other(e: impl ToString) -> Error {
     Error::Other(e.to_string())
 }

@@ -1,7 +1,7 @@
-use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
@@ -10,61 +10,308 @@ use lofty::flac::FlacFile;
 use lofty::ogg::OggPictureStorage;
 use lofty::ogg::tag::VorbisComments;
 use lofty::picture::{Picture, PictureInformation};
-use symphonia::core::io::{MediaSource, ReadOnlySource};
+use md5::{Digest, Md5};
+use symphonia::core::audio::{Audio, GenericAudioBufferRef};
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::formats::FormatReader;
+use symphonia::core::io::ReadOnlySource;
+use symphonia::default::codecs::FlacDecoder;
+use symphonia::default::formats::FlacReader;
 
-use super::tags::Tags;
+use super::gain::{options, other, stream, unusable};
+use super::mp3::{self, Extra};
+use super::tags::{self, Tags};
 use super::{cover, digest, unreadable};
-use crate::core::{ContentHash, Error, Result, Value};
+use crate::core::{ContentHash, Error, Hashed, Result, Value};
+use crate::kinds::picture;
 
-/// Reads the tags and pictures, and the audio MD5 and length from the header.
-pub fn read(
-    path: &Path,
-) -> Result<(Tags, Vec<Picture>, ContentHash, Duration)> {
+/// What a file holds, as read without decoding it.
+pub struct Content {
+    pub tags: Tags,
+    /// An ID3v2 tag, which some programs put in front.
+    pub extra: Extra,
+    /// Tags that `write` keeps, whatever the file should have.
+    needed: Vec<(String, String)>,
+    pub pictures: Vec<Picture>,
+    /// The audio MD5, if the header has it.
+    pub hash: Option<ContentHash>,
+    pub length: Duration,
+}
+
+/// Whether a file needs a tag to play correctly. This one says which speakers
+/// the channels are for, if they aren't the usual ones for their number.
+fn is_needed(name: &str) -> bool {
+    name.eq_ignore_ascii_case("WAVEFORMATEXTENSIBLE_CHANNEL_MASK")
+}
+
+pub fn read(path: &Path) -> Result<Content> {
     let flac = open(path, true)?;
     let mut tags = Tags::new();
+    let mut needed = Vec::new();
     if let Some(comments) = flac.vorbis_comments() {
         for (name, value) in comments.items() {
+            if is_needed(name) {
+                needed.push((name.to_owned(), value.to_owned()));
+                continue;
+            }
             let values = tags.entry(name.to_ascii_uppercase()).or_default();
             values.push(value.to_owned());
         }
     }
-    let length = flac.properties().duration();
-    Ok((tags, stored(&flac), signature(&flac), length))
+    let mut extra = Extra::new();
+    if let Some(id3) = flac.id3v2() {
+        let (tags, data) = mp3::contents(id3);
+        extra.extend(tags.into_iter().map(|(k, v)| (k, tags::any(v))));
+        extra.extend(data);
+        for picture in mp3::attached(id3) {
+            let label = picture::describe(picture.data());
+            extra.push(("picture".into(), Value::Text(label)));
+        }
+        for (name, _) in &mut extra {
+            name.insert_str(0, "ID3v2 ");
+        }
+    }
+    Ok(Content {
+        tags,
+        extra,
+        needed,
+        pictures: stored(&flac),
+        hash: signature(&flac),
+        length: flac.properties().duration(),
+    })
 }
 
-/// The audio MD5 from the header.
-pub fn hash(path: &Path) -> Result<ContentHash> {
-    Ok(signature(&open(path, false)?))
+/// The audio MD5 from the header. If the encoder left out that or the length,
+/// both are calculated.
+pub fn hash(path: &Path) -> Result<Hashed> {
+    let signature = signature(&open(path, false)?);
+    let (head, _) = read_audio(path).map_err(|e| Error::io(path, e))?;
+    let maybe_cut = signature.is_none() && head.samples() == 0;
+    if head.samples() > 0
+        && let Some(hash) = signature
+    {
+        return Ok(hash.into());
+    }
+    let (hash, samples) = count(path).map_err(|e| match e {
+        Error::Other(problem) => Error::invalid(path, problem),
+        e => e,
+    })?;
+    let (rate, ..) = head.shape();
+    Ok(Hashed {
+        hash,
+        length: Some(Duration::from_secs_f64(samples as f64 / f64::from(rate))),
+        maybe_cut,
+    })
+}
+
+/// Decodes the audio to get its hash and the number of samples.
+fn count(path: &Path) -> Result<(ContentHash, u64)> {
+    let mut count = 0;
+    let hash = decode(path, |audio| {
+        count += audio.frames() as u64;
+        Ok(())
+    })?;
+    Ok((hash, count))
 }
 
 pub fn pictures(path: &Path) -> Result<Vec<Picture>> {
     Ok(stored(&open(path, true)?))
 }
 
-fn signature(flac: &FlacFile) -> ContentHash {
-    let md5 = flac.properties().signature().to_be_bytes();
-    ContentHash::digest("flac-md5", &md5)
+fn signature(flac: &FlacFile) -> Option<ContentHash> {
+    let md5 = flac.properties().signature();
+    (md5 != 0).then(|| ContentHash::digest(MD5, &md5.to_be_bytes()))
 }
 
-/// Decodes the audio and checks it against the MD5 in the header.
+const MD5: &str = "flac-md5";
+
+/// Decodes the audio and checks it against the MD5 in the header, if any.
 pub fn verify(path: &Path) -> Result<()> {
-    if open(path, false)?.properties().signature() == 0 {
-        return Err(Error::Other(
-            "has no audio MD5, so encode it again with `flac`".into(),
-        ));
+    let mut flac = Command::new("flac");
+    let out = run(flac.args(["--test", "--silent", "--"]).arg(path))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(other("the audio is damaged")),
     }
-    let out = Command::new("flac")
-        .args(["--test", "--silent"])
-        .arg(path)
-        .output()
-        .map_err(|e| Error::Other(format!("can't run flac: {e}")))?;
+}
+
+/// Runs `flac`, and fails if it didn't get to the end.
+fn run(flac: &mut Command) -> Result<Output> {
+    let out = flac.output().map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => other("can't find `flac` on PATH"),
+        _ => other(format!("can't run `flac`: {e}")),
+    })?;
+    match out.status.code() {
+        Some(_) => Ok(out),
+        None => Err(other(format!("`flac` was stopped by a {}", out.status))),
+    }
+}
+
+/// Encodes the audio again at the best standard level.
+pub fn recompress(from: &Path, to: &Path) -> Result<()> {
+    let io = |e| Error::io(from, e);
+    let (head, mut file) = read_audio(from).map_err(io)?;
+    // `flac` only takes files that say how long they are.
+    if head.samples() == 0 {
+        state_length(from, &head)?;
+    }
+    // It doesn't take one with an ID3v2 tag in front, so it gets what comes
+    // after that.
+    file.seek(SeekFrom::Start(head.start)).map_err(io)?;
+    let mut flac = Command::new("flac");
+    // The level keeps to the FLAC Subset by itself. `--lax` allows a sample
+    // rate that is outside of it.
+    flac.args(["--silent", "-8", "--lax", "-o"]).arg(to);
+    if let (.., 32) = head.shape() {
+        // `decode` can't read joined channels then.
+        flac.arg("--no-mid-side");
+    }
+    let out = run(flac.args(["--", "-"]).stdin(file))?;
     if !out.status.success() {
-        return Err(Error::Other("the audio is damaged".into()));
+        let problem = String::from_utf8_lossy(&out.stderr);
+        return Err(other(format!("`flac` failed: {}", problem.trim())));
     }
     Ok(())
 }
 
-/// Replaces every tag, and every picture but the ones to keep.
+/// Counts the samples of a file that doesn't say how many it has, and puts
+/// that in its header.
+fn state_length(path: &Path, head: &Head) -> Result<()> {
+    let (_, count) = count(path)?;
+    // It shares its first byte with the bit depth.
+    let mut bytes = count.to_be_bytes();
+    bytes[3] |= head.info[13];
+    let write = || {
+        let mut file = OpenOptions::new().write(true).open(path)?;
+        // After the marker, the block's own header, and 13 bytes of it.
+        file.seek(SeekFrom::Start(head.start + 4 + 4 + 13))?;
+        file.write_all(&bytes[3..])
+    };
+    write().map_err(|e| Error::io(path, e))
+}
+
+/// Checks that a recompressed file holds the same audio, whose hash is `hash`,
+/// and everything else that the original does.
+pub fn check_same(from: &Path, hash: &ContentHash, to: &Path) -> Result<()> {
+    let decoded = decode(to, |_| Ok(())).map_err(unusable_result)?;
+    let (old, new) = (read(from)?, read(to).map_err(unusable_result)?);
+    let head = |path| {
+        let head = read_audio(path).map_err(|e| Error::io(path, e));
+        head.map(|(head, _)| head)
+    };
+    let (old_head, new_head) = (head(from)?, head(to)?);
+    for (what, same) in [
+        ("format of the audio", old_head.shape() == new_head.shape()),
+        ("length", old_head.samples() == new_head.samples()),
+        ("audio", decoded == *hash && new.hash.as_ref() == Some(hash)),
+        ("tags", old.tags == new.tags && old.needed == new.needed),
+        ("pictures", old.pictures == new.pictures),
+        ("other metadata", old_head.blocks == new_head.blocks),
+    ] {
+        if !same {
+            return Err(other(format!("`flac` changed the {what}")));
+        }
+    }
+    Ok(())
+}
+
+fn unusable_result(e: impl ToString) -> Error {
+    let e = e.to_string();
+    other(format!("what `flac` made can't be used: {e}"))
+}
+
+/// The highest sample rate that `symphonia` takes. FLAC allows 1,048,575 Hz.
+const MAX_RATE: u32 = 655_350;
+
+/// Decodes the audio, and returns the hash of its samples. Any damage is an
+/// error, since FLAC has checksums to find it.
+pub fn decode(
+    path: &Path,
+    mut each: impl FnMut(&GenericAudioBufferRef) -> Result<()>,
+) -> Result<ContentHash> {
+    let io = |e| Error::io(path, e);
+    let (head, mut frames) = read_audio(path).map_err(io)?;
+    let (rate, _, depth) = head.shape();
+    if rate > MAX_RATE {
+        return Err(other(format!(
+            "its sample rate is {rate} Hz, but only {MAX_RATE} Hz or less can \
+             be read"
+        )));
+    }
+    let expected = head.samples();
+    let size = rest(&mut frames).map_err(io)?;
+    if expected == 0 && size == 0 {
+        return Err(other("it has no audio"));
+    }
+    // Leaves out the other metadata. This block is marked as the last one.
+    let mut start = b"fLaC\x80\0\0\x22".to_vec();
+    start.extend(head.info);
+    let audio = ReadOnlySource::new(Cursor::new(start).chain(frames));
+
+    let damaged = |e| unusable(e, "the audio is damaged");
+    let mut reader =
+        FlacReader::try_new(stream(audio), options()).map_err(damaged)?;
+    let track = &reader.tracks()[0];
+    let params = track.codec_params.as_ref().and_then(|p| p.audio());
+    let params = params.ok_or_else(|| other("not audio"))?;
+    let mut decoder =
+        FlacDecoder::try_new(params, &AudioDecoderOptions::default())
+            .map_err(other)?;
+
+    let stated = &head.info[18..];
+    let unchecked = expected == 0 && stated == [0; 16];
+    let mut md5 = Md5::new();
+    let mut samples = Vec::new();
+    let (mut count, mut used) = (0, 0);
+    while let Some(packet) = reader.next_packet().map_err(damaged)? {
+        // The difference between two channels has 33 bits then, which the
+        // decoder gets wrong. The frame's header says whether it is there.
+        if depth == 32 && packet.data.get(3).is_some_and(|b| b >> 4 >= 8) {
+            return Err(other(
+                "32-bit audio with joined channels can't be read yet, so \
+                 encode it again with `flac --no-mid-side`",
+            ));
+        }
+        // Then only the numbers of the frames show that one is missing, or
+        // that another stream follows.
+        if unchecked && packet.pts.get() != count as i64 {
+            return Err(other("the audio is damaged"));
+        }
+        used += packet.data.len() as u64;
+        let audio = decoder.decode(&packet).map_err(damaged)?;
+        count += audio.frames() as u64;
+        let GenericAudioBufferRef::S32(buffer) = &audio else {
+            return Err(other("unexpected type of samples"));
+        };
+        // The decoder scales samples to 32 bits. The MD5 is of whole bytes,
+        // with the channels taking turns.
+        let size = depth.div_ceil(8) as usize;
+        let channels = buffer.num_planes();
+        samples.clear();
+        samples.resize(audio.frames() * channels * size, 0);
+        for (i, plane) in buffer.iter_planes().enumerate() {
+            let to = samples.chunks_exact_mut(size).skip(i).step_by(channels);
+            for (to, sample) in to.zip(plane) {
+                let sample = sample >> (32 - depth);
+                to.copy_from_slice(&sample.to_le_bytes()[..size]);
+            }
+        }
+        md5.update(&samples);
+        each(&audio)?;
+    }
+    let md5 = md5.finalize();
+    // The reader leaves out a last frame that is cut.
+    if unchecked && used != size
+        || expected != 0 && expected != count
+        || stated != [0; 16] && *stated != md5[..]
+    {
+        return Err(other("the audio is damaged"));
+    }
+    Ok(ContentHash::digest(MD5, &md5))
+}
+
+/// Replaces every tag that isn't needed to play the file, and every picture but
+/// the ones to keep.
 pub fn write(
     path: &Path,
     tags: Tags,
@@ -72,13 +319,17 @@ pub fn write(
     keep: &[(String, Value)],
 ) -> Result<()> {
     let audio = frames(path)?;
+    remove_id3v2(path).map_err(|e| Error::io(path, e))?;
     let mut flac = open(path, true)?;
 
     let mut comments = match flac.remove_vorbis_comments() {
         Some(comments) => comments,
         None => VorbisComments::new(),
     };
-    comments.take_items().for_each(drop);
+    let old: Vec<_> = comments.take_items().collect();
+    for (name, value) in old.into_iter().filter(|(name, _)| is_needed(name)) {
+        comments.push(name, value);
+    }
     for (name, values) in tags {
         for value in values {
             comments.push(name.clone(), value);
@@ -112,6 +363,18 @@ pub fn write(
     Ok(())
 }
 
+/// Lofty would leave it in front.
+fn remove_id3v2(path: &Path) -> io::Result<()> {
+    let (head, mut file) = read_audio(path)?;
+    if head.start > 0 {
+        file.seek(SeekFrom::Start(head.start))?;
+        let mut content = Vec::new();
+        file.read_to_end(&mut content)?;
+        fs::write(path, content)?;
+    }
+    Ok(())
+}
+
 /// Strict, since Lofty otherwise drops comments it can't read, and they have
 /// to be shown before they are lost.
 fn open(path: &Path, pictures: bool) -> Result<FlacFile> {
@@ -137,35 +400,42 @@ fn frames(path: &Path) -> Result<Vec<u8>> {
         .map_err(|e| Error::io(path, e))
 }
 
-/// The audio to decode, as a FLAC file without tags or pictures.
-pub fn audio(path: &Path) -> Result<impl MediaSource> {
-    let io = |e| Error::io(path, e);
-    let (info, mut frames) = read_audio(path).map_err(io)?;
-    // The number of samples is 36 bits long, and 0 if it isn't known.
-    let unknown = info[13] & 15 == 0 && info[14..18] == [0; 4];
-    let at = frames.stream_position().map_err(io)?;
-    if unknown && at >= frames.metadata().map_err(io)?.len() {
-        return Err(Error::Other("it has no audio".into()));
-    }
-    // Marked as the last block of metadata.
-    let mut head = b"fLaC\x80\0\0\x22".to_vec();
-    head.extend(info);
-    Ok(ReadOnlySource::new(Cursor::new(head).chain(frames)))
-}
-
 /// The sample rate, channels, and bits per sample, in a form to compare.
 pub fn shape(path: &Path) -> Result<String> {
-    let (info, _) = read_audio(path).map_err(|e| Error::io(path, e))?;
-    // They are 20, 3, and 5 bits, before the number of samples.
-    let bits = u32::from_be_bytes([info[10], info[11], info[12], info[13]]);
-    let (rate, channels) = (bits >> 12, (bits >> 9 & 7) + 1);
-    let depth = (bits >> 4 & 31) + 1;
+    let (head, _) = read_audio(path).map_err(|e| Error::io(path, e))?;
+    let (rate, channels, depth) = head.shape();
     Ok(format!("{rate}/{channels}/{depth}"))
 }
 
+/// The metadata in front of the audio.
+struct Head {
+    /// Where the FLAC starts, which is after any ID3v2 tag.
+    start: u64,
+    /// The block that describes the audio.
+    info: [u8; 34],
+    /// The type and content of the blocks that nothing else here reads, such
+    /// as cue sheets. Padding and seek tables are left out.
+    blocks: Vec<(u8, Vec<u8>)>,
+}
+
+impl Head {
+    /// The sample rate, channels, and bits per sample.
+    fn shape(&self) -> (u32, u32, u32) {
+        let bits = self.info[10..14].try_into().expect("it is 4 bytes");
+        // They are 20, 3, and 5 bits, before the number of samples.
+        let bits = u32::from_be_bytes(bits);
+        (bits >> 12, (bits >> 9 & 7) + 1, (bits >> 4 & 31) + 1)
+    }
+
+    /// The number of samples in each channel, which is 0 if it isn't known.
+    fn samples(&self) -> u64 {
+        let bytes = self.info[13..18].iter();
+        bytes.fold(0, |n, b| n << 8 | u64::from(*b)) & 0xf_ffff_ffff
+    }
+}
+
 /// Opens a file at the encoded audio, which is everything after the metadata.
-/// Also returns the content of the first metadata block, which describes it.
-fn read_audio(path: &Path) -> io::Result<([u8; 34], File)> {
+fn read_audio(path: &Path) -> io::Result<(Head, File)> {
     let mut file = File::open(path)?;
     let mut start = 0;
     let mut head = [0; 10];
@@ -180,23 +450,45 @@ fn read_audio(path: &Path) -> io::Result<([u8; 34], File)> {
         return Err(unreadable("not a FLAC file"));
     }
     let mut info = None;
+    let mut blocks = Vec::new();
     loop {
         file.read_exact(&mut head)?;
-        let mut size = u32::from_be_bytes([0, head[1], head[2], head[3]]);
+        let size = u32::from_be_bytes([0, head[1], head[2], head[3]]);
+        let ty = head[0] & 0x7f;
         if info.is_none() {
-            if head[0] & 0x7f != 0 || size != 34 {
+            if ty != 0 || size != 34 {
                 return Err(unreadable("the audio isn't described"));
             }
             let mut block = [0; 34];
             file.read_exact(&mut block)?;
             info = Some(block);
-            size = 0;
+        } else if matches!(ty, PADDING | SEEK_TABLE | COMMENTS | PICTURE) {
+            file.seek(SeekFrom::Current(size.into()))?;
+        } else {
+            let mut block = vec![0; size as usize];
+            file.read_exact(&mut block)?;
+            blocks.push((ty, block));
         }
-        file.seek(SeekFrom::Current(size.into()))?;
         if let Some(info) = info
             && head[0] & 0x80 != 0
         {
-            return Ok((info, file));
+            let head = Head {
+                start,
+                info,
+                blocks,
+            };
+            return Ok((head, file));
         }
     }
+}
+
+const PADDING: u8 = 1;
+const SEEK_TABLE: u8 = 3;
+const COMMENTS: u8 = 4;
+const PICTURE: u8 = 6;
+
+/// How much of a file is left to read.
+fn rest(file: &mut File) -> io::Result<u64> {
+    let at = file.stream_position()?;
+    Ok(file.metadata()?.len().saturating_sub(at))
 }

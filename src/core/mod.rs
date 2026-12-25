@@ -29,14 +29,16 @@ pub use error::{Error, Result};
 pub use import::{Import, Input, chosen_cover};
 pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
-    Additions, Candidate, Entry, FieldDef, FileData, FileHash, Folder,
+    Additions, Candidate, Entry, FieldDef, FileData, FileHash, Folder, Hashed,
     InputFile, Kind, NewFile, Offer, OnDisk, Part, Role, Schema, Scope,
     Setting, Settings, Source, Type, Unused, is_date,
 };
 pub use plan::{Plan, plan, plan_shown};
 pub use preview::{Preview, Previews, Thumbnail};
 pub use remove::Removal;
-pub use render::{count, printable, render, render_masked, render_previews};
+pub use render::{
+    count, printable, render, render_masked, render_previews, size,
+};
 pub use spool::Spool;
 pub use update::{Length, Masked, update};
 pub use work::in_parallel;

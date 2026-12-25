@@ -181,7 +181,7 @@ fn write(
     data.fields.retain(|_, value| !value.is_empty());
     let hash = match data.hash {
         FileHash::Quick(hash) => hash,
-        _ => kind.hash(&staged)?,
+        _ => kind.hash(&staged)?.hash,
     };
     // Whatever is on only one side.
     let (kept, left) = (&file.extra, &data.extra);

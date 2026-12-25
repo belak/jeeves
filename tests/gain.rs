@@ -352,6 +352,56 @@ fn surround_agrees_with_rsgain() {
     assert_eq!([gain(0), gain(3), gain(4)], [-1.02, 0.0, -2.51]);
 }
 
+/// The tag that says which speakers the channels are for makes no difference.
+#[test]
+fn channel_masks_agree_with_rsgain() {
+    let library = Library::new(MUSIC);
+    let masks = [
+        (1, "0x0008"),
+        (2, "0x0030"),
+        (3, "0x000B"),
+        (4, "0x0107"),
+        (4, "0x000F"),
+        (5, "0x0607"),
+        (5, "0x003B"),
+        (6, "0x060F"),
+        (6, "0x0707"),
+        (7, "0x013F"),
+        (8, "0x00FF"),
+    ];
+    for (channels, mask) in masks {
+        let names = ["1", "2", "3", "4", "5", "6", "7", "8"];
+        let names = names.map(|name| format!("{name}.flac").leak() as &str);
+        let tracks = (0..channels).map(|channel| Track {
+            seconds: 0.5,
+            ..track(names[channel], (44_100, 16, channels), only(channel))
+        });
+        let album = format!("{channels} as {mask}");
+        add(&library, &album, tracks.collect());
+        for name in &names[..channels] {
+            let out = Command::new("metaflac")
+                .arg(format!(
+                    "--set-tag=WAVEFORMATEXTENSIBLE_CHANNEL_MASK={mask}"
+                ))
+                .arg(library.root.join("A").join(&album).join(name))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+    }
+    library.fix(".");
+    for (channels, mask) in masks {
+        let album = format!("{channels} as {mask}");
+        eprintln!("{album}");
+        for (name, _) in tagged(&library, &album) {
+            let tags = library.tags(&format!("A/{album}/{name}"));
+            let tag = format!("WAVEFORMATEXTENSIBLE_CHANNEL_MASK={mask}");
+            assert!(tags.contains(&tag), "{tags:?}");
+        }
+        assert_agrees(&library, &album);
+    }
+}
+
 #[test]
 fn track_gain_leaves_out_album_values() {
     let library = Library::new(MUSIC);

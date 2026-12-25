@@ -91,7 +91,7 @@ fn parse(def: &FieldDef, values: Vec<String>) -> Value {
     any(values)
 }
 
-fn any(mut values: Vec<String>) -> Value {
+pub fn any(mut values: Vec<String>) -> Value {
     if values.len() == 1 {
         Value::Text(values.remove(0))
     } else {

@@ -9,7 +9,7 @@ use crate::core::{
     self, Cache, Error, Input, Length, Library, Plan, Preview, Previews,
     Removal, Result, Source, Spool, apply, chosen_cover, count,
     init as init_library, plan, plan_shown, printable, recover, render,
-    render_masked, render_previews,
+    render_masked, render_previews, size,
 };
 use crate::kinds;
 
@@ -244,6 +244,9 @@ impl Import {
         let target = &import.target;
         let (changes, unused) = (&import.changes, &import.unused);
         println!("{}", render(schema, target, changes, unused, self.all));
+        for (what, files) in import.conversions(&library) {
+            println!("{} will be {what}\n", count(files, "file"));
+        }
         let mut previews = Previews::new();
         draw(&import.previews(&library, &mut previews));
         note_undrawn(&previews);
@@ -253,8 +256,11 @@ impl Import {
             }
             return Ok(true);
         }
-        let item = import.run(&library, source, &cache)?;
+        let (item, saved) = import.run(&library, source, &cache)?;
         println!("imported {}", show(&item));
+        if saved > 0 {
+            println!("saved {}", size(saved));
+        }
         Ok(true)
     }
 

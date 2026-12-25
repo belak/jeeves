@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
 use toml_edit::{Date, Datetime};
@@ -12,14 +12,14 @@ use toml_edit::{Date, Datetime};
 use super::apply::{Guard, apply_held, create};
 use super::cache::Cache;
 use super::config::{DIR, Lock, NO_METADATA, Overrides, Texts, toml_value};
-use super::diff::Change;
+use super::diff::{Change, diff};
 use super::files::{self, Stat, crash_point, exists};
 use super::plan::{ask, check_free, compare, desired, plan};
 use super::update::{Length, compare_lengths};
 use super::{
-    ContentHash, Entry, Error, Fields, File, FileHash, FileKey, Folder,
+    ContentHash, Entry, Error, Fields, File, FileHash, FileKey, Folder, Hashed,
     InputFile, Item, Library, NewFile, Offer, OnDisk, Preview, Previews,
-    Result, Role, Scope, Source, Unused, Value, folders,
+    Result, Role, Scope, Source, Unused, Value, folders, in_parallel,
 };
 
 /// A folder of files to import, as read.
@@ -51,7 +51,8 @@ pub fn chosen_cover(library: &Library, path: &Path) -> Result<Offer> {
 /// What core needs to know of a file besides its fields.
 struct Media {
     extra: Vec<(String, Value)>,
-    hash: FileHash,
+    hash: Option<ContentHash>,
+    maybe_cut: bool,
     stat: Stat,
 }
 
@@ -104,18 +105,42 @@ impl Input {
             let path = input.dir.join(&name);
             let stat = Stat::of(&path)?;
             let data = library.kind.read(&path)?;
+            let hashed = match data.hash {
+                FileHash::Unstable => None,
+                FileHash::Quick(hash) if data.length.is_some() => {
+                    Some(hash.into())
+                }
+                _ => Some(library.kind.hash(&path)?),
+            };
+            let counted = hashed.as_ref().and_then(|h: &Hashed| h.length);
             input.files.push(InputFile {
                 name,
                 fields: data.fields,
-                length: data.length,
+                length: data.length.or(counted),
             });
             input.media.push(Media {
                 extra: data.extra,
-                hash: data.hash,
+                maybe_cut: hashed.as_ref().is_some_and(|h| h.maybe_cut),
+                hash: hashed.map(|h| h.hash),
                 stat,
             });
         }
         Ok(input)
+    }
+
+    /// Warns about files that could be cut short, from the index of each one
+    /// and the length its entry says.
+    fn unchecked(
+        &self,
+        files: impl Iterator<Item = (usize, Option<Duration>)>,
+    ) -> Vec<String> {
+        files
+            .filter(|(i, entry)| self.media[*i].maybe_cut && entry.is_none())
+            .map(|(i, _)| {
+                let name = self.files[i].name.display();
+                format!("can't tell whether {name} is complete")
+            })
+            .collect()
     }
 }
 
@@ -165,6 +190,8 @@ pub struct Import<'a> {
     /// Has the files' new names, but not their hashes.
     lock: Lock,
     overrides: Option<String>,
+    /// What the item will be.
+    desired: Item,
     /// Which input file each of the item's files is.
     order: Vec<usize>,
     /// Files that are added to the input's.
@@ -207,12 +234,17 @@ impl<'a> Import<'a> {
                 None => absent.push(part.key.clone()),
             }
         }
-        let lengths = compare_lengths(files.iter().map(|(file, key, _)| {
+        let expected = |key: &FileKey| {
             let part = entry.parts.iter().find(|p| p.key == *key);
-            let expected = part.and_then(|p| p.length);
-            (key, input.files[*file].length, expected)
+            part.and_then(|p| p.length)
+        };
+        let lengths = compare_lengths(files.iter().map(|(file, key, _)| {
+            (key, input.files[*file].length, expected(key))
         }));
-        let import = Self::new(
+        let unchecked = input.unchecked(
+            files.iter().map(|(file, key, _)| (*file, expected(key))),
+        );
+        let mut import = Self::new(
             library,
             source,
             cache,
@@ -231,6 +263,7 @@ impl<'a> Import<'a> {
             },
             None,
         )?;
+        import.warnings.extend(unchecked);
         Ok(Import {
             lengths,
             absent,
@@ -297,7 +330,12 @@ impl<'a> Import<'a> {
             hashes: BTreeMap::new(),
             ids: BTreeMap::new(),
         };
-        Self::new(library, source, cache, input, files, lock, Some(overrides))
+        let unchecked = input.unchecked(files.iter().map(|f| (f.0, None)));
+        let overrides = Some(overrides);
+        let mut import =
+            Self::new(library, source, cache, input, files, lock, overrides)?;
+        import.warnings.extend(unchecked);
+        Ok(import)
     }
 
     /// `files` holds the input file, key, and source fields of each file.
@@ -369,18 +407,10 @@ impl<'a> Import<'a> {
             .iter()
             .map(|(i, _, _)| input.dir.join(&input.files[*i].name))
             .collect();
-        let hashes = files.iter().zip(&paths).map(|((i, _, _), path)| {
-            Ok(match &input.media[*i].hash {
-                FileHash::Quick(hash) => Some(hash.clone()),
-                FileHash::Slow => Some(library.kind.hash(path)?),
-                FileHash::Unstable => None,
-            })
-        });
-        let hashes: Vec<_> = hashes.collect::<Result<_>>()?;
-        let on_disk = files.iter().zip(&paths).zip(&hashes);
-        let on_disk = on_disk.map(|(((i, _, _), path), hash)| OnDisk {
+        let on_disk = files.iter().zip(&paths);
+        let on_disk = on_disk.map(|((i, _, _), path)| OnDisk {
             path,
-            hash: hash.as_ref(),
+            hash: input.media[*i].hash.as_ref(),
             stat: input.media[*i].stat,
         });
         let on_disk: Vec<_> = on_disk.collect();
@@ -405,13 +435,14 @@ impl<'a> Import<'a> {
         Ok(Import {
             input,
             changes,
-            target: desired.path,
+            target: desired.path.clone(),
             lengths: Vec::new(),
             absent: Vec::new(),
             warnings,
             unused: additions.unused,
             lock,
             overrides,
+            desired,
             order: files.into_iter().map(|(i, _, _)| i).collect(),
             new: additions.files,
             left_out: left_out.map(|file| file.name.into()).collect(),
@@ -432,15 +463,29 @@ impl<'a> Import<'a> {
         self.input.cover.is_none() && !self.new.is_empty()
     }
 
-    /// Adds the item to the library, and returns its path. It is finished in
-    /// a staging folder and then moved into place, so a crash leaves either
-    /// all of it or nothing.
+    /// What will be done to the item's files besides copying them, and to how
+    /// many.
+    pub fn conversions(&self, library: &Library) -> Vec<(&'static str, usize)> {
+        let mut counts = BTreeMap::new();
+        for i in &self.order {
+            let name = &self.input.files[*i].name;
+            if let Some(what) = library.kind.conversion(name) {
+                *counts.entry(what).or_insert(0) += 1;
+            }
+        }
+        counts.into_iter().collect()
+    }
+
+    /// Adds the item to the library. Returns its path, and how many bytes were
+    /// saved by converting files, or 0 if they grew. It is finished in a
+    /// staging folder and then moved into place, so a crash leaves either all
+    /// of it or nothing.
     pub fn run(
         &self,
         library: &Library,
         source: &dyn Source,
         cache: &Cache,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, u64)> {
         let staged = library.root.join(&self.lock.item.path);
         let marker = staged.join(DIR);
         fs::create_dir_all(&marker).map_err(|e| Error::io(&marker, e))?;
@@ -459,26 +504,36 @@ impl<'a> Import<'a> {
         source: &dyn Source,
         cache: &Cache,
         staged: &Path,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, u64)> {
         clear(staged)?;
         let mut lock = self.lock.clone();
         for (file, i) in lock.item.files.iter().zip(&self.order) {
-            let from = self.input.dir.join(&self.input.files[*i].name);
+            let (input, media) = (&self.input.files[*i], &self.input.media[*i]);
+            let from = self.input.dir.join(&input.name);
             let to = staged.join(&file.name);
-            if Stat::of(&from)? != self.input.media[*i].stat {
+            if Stat::of(&from)? != media.stat {
                 return Err(Error::Changed(from));
             }
             copy(&from, &to)?;
             source.verify(&to).map_err(|e| Error::invalid(&from, e))?;
-            lock.hashes
-                .insert(file.key.clone(), library.kind.hash(&to)?);
+            // The changes that were approved are from what was read then.
+            let data = library.kind.read(&to)?;
+            let hash = library.kind.hash(&to)?.hash;
+            if data.fields != input.fields
+                || data.extra != media.extra
+                || media.hash.as_ref().is_some_and(|e| *e != hash)
+            {
+                return Err(Error::Changed(from));
+            }
+            lock.hashes.insert(file.key.clone(), hash);
         }
+        let unfinished = files::create_staging(staged)?;
+        let saved = self.convert(library, staged, &unfinished, &mut lock)?;
         for name in &self.input.others {
             if !self.left_out.contains(name) {
                 copy(&self.input.dir.join(name), &staged.join(name))?;
             }
         }
-        let unfinished = files::create_staging(staged)?;
         for new in &self.new {
             create(staged, new, &unfinished)?;
         }
@@ -492,23 +547,83 @@ impl<'a> Import<'a> {
         };
         texts.save(staged, &nothing)?;
 
-        // The copies already have their new names, and the folder the files
-        // that were approved, so the item must need no others.
+        // Converting can lose fields, so this compares what the item will be,
+        // and not the changes. What the input held was compared above. The
+        // folder has the files that were approved, and must need no others.
         let plan = plan(library, cache, &lock.item.path)?;
-        let renamed =
-            |change: &&Change| matches!(change, Change::Rename { .. });
-        let added = |change: &&Change| matches!(change, Change::File { .. });
-        let approved = self.changes.iter();
-        if plan.desired.path != self.target
-            || !plan
-                .changes
-                .iter()
-                .filter(|c| !renamed(c))
-                .eq(approved.filter(|c| !renamed(c) && !added(c)))
+        let schema = library.kind.schema();
+        let added = |change: &Change| matches!(change, Change::File { .. });
+        if !diff(schema, &self.desired, &plan.desired).is_empty()
+            || !diff(schema, &plan.desired, &self.desired).is_empty()
+            || plan.changes.iter().any(added)
         {
             return Err(Error::Changed(self.input.dir.clone()));
         }
-        apply_held(library, cache, &plan)
+        Ok((apply_held(library, cache, &plan)?, saved))
+    }
+
+    /// Replaces copies by what the kind converts them to, once that is known
+    /// to hold the same. Returns how many bytes that saves, or 0 if they grew.
+    fn convert(
+        &self,
+        library: &Library,
+        staged: &Path,
+        unfinished: &Path,
+        lock: &mut Lock,
+    ) -> Result<u64> {
+        let kind = library.kind;
+        let io = |e| Error::io(unfinished, e);
+        // A new one each time, since a program that an interrupted run started
+        // may still be writing.
+        let dir = tempfile::tempdir_in(unfinished).map_err(io)?;
+        let files = lock.item.files.iter().zip(&self.order);
+        let jobs: Vec<_> = files
+            .map(|(file, i)| (file, &lock.hashes[&file.key], *i))
+            .filter(|(.., i)| {
+                kind.conversion(&self.input.files[*i].name).is_some()
+            })
+            .collect();
+        let what = format!("converting {}", self.target.display());
+        let converted = in_parallel(&what, jobs.len(), |job| {
+            let (file, hash, i) = jobs[job];
+            let (input, media) = (&self.input.files[i], &self.input.media[i]);
+            let copy = staged.join(&file.name);
+            let to = dir.path().join(&file.name);
+            let convert = || {
+                let before = Stat::of(&copy)?.size;
+                kind.convert(&copy, &to)?;
+                kind.check_converted(&copy, hash, &to)?;
+                // It can hold less than the input, but anything else hasn't
+                // been approved.
+                let data = kind.read(&to)?;
+                let mut fields = data.fields.iter();
+                let mut extra = data.extra.iter();
+                if !fields.all(|(name, v)| input.fields.get(name) == Some(v))
+                    || !extra.all(|extra| media.extra.contains(extra))
+                {
+                    return Err(Error::Other(
+                        "converting it added metadata".into(),
+                    ));
+                }
+                let hash = kind.hash(&to)?.hash;
+                fs::File::open(&to)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| Error::io(&to, e))?;
+                crash_point();
+                let after = Stat::of(&to)?.size;
+                files::publish(&to, &copy)?;
+                Ok((file.key.clone(), hash, before, after))
+            };
+            let from = self.input.dir.join(&input.name);
+            convert().map_err(|e| Error::invalid(&from, e))
+        })?;
+        let (mut old, mut new) = (0_u64, 0);
+        for (key, hash, before, after) in converted {
+            lock.hashes.insert(key, hash);
+            old += before;
+            new += after;
+        }
+        Ok(old.saturating_sub(new))
     }
 }
 

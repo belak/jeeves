@@ -163,7 +163,9 @@ pub fn update(
         let files = new.item.files.iter().zip(&plan.files).zip(&parts);
         update.lengths = compare_lengths(files.map(|((file, found), part)| {
             let expected = part.and_then(|i| entry.parts[i].length);
-            (&file.key, found.length, expected)
+            let hashed = || library.kind.hash(&found.path).ok();
+            let length = found.length.or_else(|| hashed()?.length);
+            (&file.key, length, expected)
         }));
     }
     plan.offers = kept;

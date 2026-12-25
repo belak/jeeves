@@ -5,10 +5,9 @@ metadata, starting with music. What it knows about an album lives in a small
 folder beside the files, so there is no database to keep in sync, and every
 change is shown before it is made.
 
-It is in early development. Compression and other formats aren't managed yet. Try
-it on copies of files, not on a real library. See
-[DESIGN.md](DESIGN.md) for how it is meant to work and the order it is being
-built in.
+It is in early development. Formats other than FLAC and MP3 can't be imported
+yet. Try it on copies of files, not on a real library. See [DESIGN.md](DESIGN.md)
+for how it is meant to work and the order it is being built in.
 
 ## Usage
 
@@ -30,6 +29,9 @@ asking.
 `import` uses the release that the rip's tags name. Without one it searches and
 asks, unless `--metadata` gives a release's ID or URL. `--keep-tags` uses the
 rip's own tags instead, and saves them as overrides.
+
+FLACs are recompressed with `flac -8` during the import. The result is decoded, to
+check that the audio is exactly the same.
 
 An album's cover is `cover.jpg` or `cover.png` in its folder, and every file
 embeds a copy of up to 1024 pixels. `import` makes it from the largest of the rip's

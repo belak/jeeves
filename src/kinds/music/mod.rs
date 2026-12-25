@@ -19,8 +19,8 @@ use md5::{Digest, Md5};
 
 use crate::core::{
     Additions, ContentHash, Data, Error, FieldDef, Fields, FileData, FileHash,
-    Folder, Item, Kind, Result, Role, Schema, Scope, Setting, Settings, Source,
-    Thumbnail, Type, Value,
+    Folder, Hashed, Item, Kind, Result, Role, Schema, Scope, Setting, Settings,
+    Source, Thumbnail, Type, Value,
 };
 use album::Album;
 use cover::{ART, ART_CHOICES, COVER};
@@ -143,9 +143,9 @@ impl Kind for Music {
     fn read(&self, path: &Path) -> Result<FileData> {
         let (tags, mut more, pictures, hash, length) = match Format::of(path)? {
             Format::Flac => {
-                let (tags, pictures, hash, length) = flac::read(path)?;
-                let hash = FileHash::Quick(hash);
-                (tags, Vec::new(), pictures, hash, length)
+                let flac = flac::read(path)?;
+                let hash = flac.hash.map_or(FileHash::Slow, FileHash::Quick);
+                (flac.tags, flac.extra, flac.pictures, hash, flac.length)
             }
             Format::Mp3 => {
                 let (tags, more, pictures, length) = mp3::read(path)?;
@@ -168,10 +168,10 @@ impl Kind for Music {
         })
     }
 
-    fn hash(&self, path: &Path) -> Result<ContentHash> {
+    fn hash(&self, path: &Path) -> Result<Hashed> {
         match Format::of(path)? {
             Format::Flac => flac::hash(path),
-            Format::Mp3 => mp3::hash(path),
+            Format::Mp3 => mp3::hash(path).map(Hashed::from),
         }
     }
 
@@ -261,6 +261,26 @@ impl Kind for Music {
 
     fn check_cover(&self, bytes: Vec<u8>, settings: &Settings) -> Result<Data> {
         cover::check(bytes, settings)
+    }
+
+    fn conversion(&self, name: &Path) -> Option<&'static str> {
+        match Format::of(name) {
+            Ok(Format::Flac) => Some("recompressed"),
+            _ => None,
+        }
+    }
+
+    fn convert(&self, from: &Path, to: &Path) -> Result<()> {
+        flac::recompress(from, to)
+    }
+
+    fn check_converted(
+        &self,
+        from: &Path,
+        hash: &ContentHash,
+        to: &Path,
+    ) -> Result<()> {
+        flac::check_same(from, hash, to)
     }
 
     fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail> {

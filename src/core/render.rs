@@ -195,6 +195,23 @@ pub fn count(n: usize, noun: &str) -> String {
     }
 }
 
+/// A size as in "3.4 MB".
+pub fn size(bytes: u64) -> String {
+    let mut n = bytes as f64;
+    let mut units = ["B", "kB", "MB", "GB", "TB"].into_iter().peekable();
+    while let Some(unit) = units.next() {
+        // What would be rounded to 1000 gets the next unit too.
+        if n < 999.95 || units.peek().is_none() {
+            return match unit {
+                "B" => format!("{bytes} B"),
+                _ => format!("{n:.1} {unit}"),
+            };
+        }
+        n /= 1000.0;
+    }
+    unreachable!("the last unit takes everything")
+}
+
 fn entry(change: &Change) -> Entry<'_> {
     match change {
         Change::Set {
@@ -301,6 +318,21 @@ mod tests {
             "  a\\u{1b}, b cover:\n\n\n\x1b[2A    \
              \x1b_Ga=T,f=100,C=1,r=2,q=2,m=0;AAAA\x1b\\\r\x1b[2B\n"
         );
+    }
+
+    #[test]
+    fn sizes() {
+        for (bytes, want) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1.0 kB"),
+            (999_949, "999.9 kB"),
+            (999_950, "1.0 MB"),
+            (12_345_678, "12.3 MB"),
+            (2_000_000_000_000_000, "2000.0 TB"),
+        ] {
+            assert_eq!(size(bytes), want);
+        }
     }
 
     #[test]

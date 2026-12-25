@@ -228,7 +228,7 @@ pub(super) fn read(
             FileHash::Slow => {
                 let hash = match cache.get(&dir, &file.name, &stat) {
                     Some(hash) => hash,
-                    None => library.kind.hash(&path)?,
+                    None => library.kind.hash(&path)?.hash,
                 };
                 hashed.push((file.name.clone(), stat, hash.clone()));
                 Some(hash)

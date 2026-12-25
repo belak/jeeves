@@ -6,8 +6,8 @@ mod epub;
 use std::path::Path;
 
 use crate::core::{
-    ContentHash, Error, FieldDef, Fields, FileData, FileHash, Item, Kind,
-    Result, Role, Schema, Scope, Settings, Source, Type, Value,
+    Error, FieldDef, Fields, FileData, FileHash, Hashed, Item, Kind, Result,
+    Role, Schema, Scope, Settings, Source, Type, Value,
 };
 use book::Book;
 
@@ -69,7 +69,7 @@ impl Kind for Books {
         })
     }
 
-    fn hash(&self, path: &Path) -> Result<ContentHash> {
+    fn hash(&self, path: &Path) -> Result<Hashed> {
         Err(Error::invalid(path, "books can't be hashed yet"))
     }
 

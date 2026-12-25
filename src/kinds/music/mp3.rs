@@ -52,35 +52,20 @@ const MUSICBRAINZ: &str = "http://musicbrainz.org";
 const RECORDING: &str = "MUSICBRAINZ_TRACKID";
 
 /// What a file holds outside the tags that are fields, by name.
-type Extra = Vec<(String, Value)>;
+pub type Extra = Vec<(String, Value)>;
 
 /// Reads the ID3v2 tags, what else the file holds that `write` removes, the
 /// pictures, and the length.
 pub fn read(path: &Path) -> Result<(Tags, Extra, Vec<Picture>, Duration)> {
     let mp3 = open(path)?;
-    let mut tags = Tags::new();
-    let mut extra = Extra::new();
-    let data = || Value::Text("(data)".into());
-
-    if let Some(id3) = mp3.id3v2() {
-        for frame in id3 {
-            if matches!(frame, Frame::Picture(_)) {
-                continue;
-            }
-            let Some((name, values)) = tag(id3, frame) else {
-                extra.push((frame.id_str().to_owned(), data()));
-                continue;
-            };
-            tags.entry(name).or_default().extend(values);
-        }
-    }
+    let (tags, mut extra) = mp3.id3v2().map(contents).unwrap_or_default();
     if let Some(ape) = mp3.ape() {
         for item in ape {
             let value = match item.value() {
                 ItemValue::Text(s) | ItemValue::Locator(s) => {
                     Value::Text(s.clone())
                 }
-                ItemValue::Binary(_) => data(),
+                ItemValue::Binary(_) => Value::Text(DATA.into()),
             };
             extra.push((format!("APE {}", item.key()), value));
         }
@@ -106,17 +91,39 @@ pub fn read(path: &Path) -> Result<(Tags, Extra, Vec<Picture>, Duration)> {
             }
         }
     }
-    let pictures = attached(&mp3);
+    let pictures = mp3.id3v2().map(attached).unwrap_or_default();
     Ok((tags, extra, pictures, mp3.properties().duration()))
 }
 
-pub fn pictures(path: &Path) -> Result<Vec<Picture>> {
-    Ok(attached(&open(path)?))
+/// What stands for content that can't be shown as text.
+const DATA: &str = "(data)";
+
+/// The tags in an ID3v2 tag, and its other frames except for pictures.
+pub fn contents(id3: &Id3v2Tag) -> (Tags, Extra) {
+    let mut tags = Tags::new();
+    let mut extra = Extra::new();
+    for frame in id3 {
+        if matches!(frame, Frame::Picture(_)) {
+            continue;
+        }
+        let Some((name, values)) = tag(id3, frame) else {
+            let data = Value::Text(DATA.into());
+            extra.push((frame.id_str().to_owned(), data));
+            continue;
+        };
+        tags.entry(name).or_default().extend(values);
+    }
+    (tags, extra)
 }
 
-fn attached(mp3: &MpegFile) -> Vec<Picture> {
-    let frames = mp3.id3v2().into_iter().flatten();
-    frames
+pub fn pictures(path: &Path) -> Result<Vec<Picture>> {
+    let mp3 = open(path)?;
+    Ok(mp3.id3v2().map(attached).unwrap_or_default())
+}
+
+/// The pictures in an ID3v2 tag.
+pub fn attached(id3: &Id3v2Tag) -> Vec<Picture> {
+    id3.into_iter()
         .filter_map(|frame| match frame {
             Frame::Picture(frame) => Some(frame.picture.clone().into_owned()),
             _ => None,
@@ -137,7 +144,8 @@ pub fn write(
     for (name, values) in tags {
         id3.insert(frame(name, values));
     }
-    let pictures = cover::arrange(attached(&mp3), |p| p, |p| p, cover, keep)?;
+    let old = mp3.id3v2().map(attached).unwrap_or_default();
+    let pictures = cover::arrange(old, |p| p, |p| p, cover, keep)?;
     for picture in &pictures {
         let utf8 = TextEncoding::UTF8;
         let frame = AttachedPictureFrame::new(utf8, picture.clone());
@@ -156,7 +164,7 @@ pub fn write(
     if hash(path)? != audio {
         return Err(Error::invalid(path, "writing tags changed the audio"));
     }
-    if attached(&open(path)?) != pictures {
+    if self::pictures(path)? != pictures {
         return Err(Error::invalid(path, "writing tags changed a picture"));
     }
     Ok(())

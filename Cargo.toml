@@ -24,3 +24,8 @@ toml_edit = "0.25"
 unicode-normalization = "0.1"
 ureq = "3.6.0"
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+# Its arithmetic wraps on loud 32-bit audio, which is correct. Tests use this
+# profile too.
+[profile.dev.package.symphonia-bundle-flac]
+overflow-checks = false

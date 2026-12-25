@@ -9,7 +9,7 @@ use super::{
 };
 
 /// What core needs to know about one kind of media.
-pub trait Kind {
+pub trait Kind: Sync {
     fn schema(&self) -> &'static Schema;
 
     /// The library.toml that `init` writes.
@@ -22,8 +22,9 @@ pub trait Kind {
     /// knows which ones are managed.
     fn read(&self, path: &Path) -> Result<FileData>;
 
-    /// Calculates the content hash that `read` found too slow to return.
-    fn hash(&self, path: &Path) -> Result<ContentHash>;
+    /// Calculates the content hash that `read` found too slow to return, and
+    /// the length if the file doesn't say it.
+    fn hash(&self, path: &Path) -> Result<Hashed>;
 
     /// Whether `write` works yet.
     fn can_write(&self) -> bool;
@@ -82,6 +83,31 @@ pub trait Kind {
     /// Makes a small copy of an image to show, if it is one.
     fn thumbnail(&self, _bytes: &[u8]) -> Option<Thumbnail> {
         None
+    }
+
+    /// What an import does to a file besides copying it, to say in the review
+    /// after "will be". `None` if it stays in the format it has.
+    fn conversion(&self, _name: &Path) -> Option<&'static str> {
+        None
+    }
+
+    /// Converts a file that `conversion` is for to `to`, a new file. Both are
+    /// copies in staging.
+    fn convert(&self, _from: &Path, _to: &Path) -> Result<()> {
+        Err(Error::Other("there is no way to convert it".into()))
+    }
+
+    /// Checks that a converted file has the content of the original, whose
+    /// hash is `hash`. Must read the file to find out, rather than trust that
+    /// `convert` worked. Fields don't have to be there, since they are
+    /// written later.
+    fn check_converted(
+        &self,
+        _from: &Path,
+        _hash: &ContentHash,
+        _to: &Path,
+    ) -> Result<()> {
+        Err(Error::Other("there is no way to check it".into()))
     }
 
     /// Where metadata comes from, if this kind can be imported yet.
@@ -247,8 +273,27 @@ pub struct FileData {
     pub hash: FileHash,
     pub fields: Fields,
     pub extra: Vec<(String, Value)>,
-    /// How long it plays, if it does.
+    /// How long it plays, if it does and says so.
     pub length: Option<Duration>,
+}
+
+/// What reading a whole file tells.
+pub struct Hashed {
+    pub hash: ContentHash,
+    /// How long it plays, if it doesn't say so itself.
+    pub length: Option<Duration>,
+    /// Whether the end could be missing without anything showing it.
+    pub maybe_cut: bool,
+}
+
+impl From<ContentHash> for Hashed {
+    fn from(hash: ContentHash) -> Self {
+        Hashed {
+            hash,
+            length: None,
+            maybe_cut: false,
+        }
+    }
 }
 
 /// What is known of a file's content hash after reading its fields.
