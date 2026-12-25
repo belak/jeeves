@@ -67,6 +67,12 @@ impl Error {
         Error::Overridable(Box::new(Error::Other(problem.to_string())))
     }
 
+    /// Whether the user isn't allowed to read or write something.
+    pub fn is_denied(&self) -> bool {
+        matches!(self, Error::Io { source, .. }
+            if source.kind() == io::ErrorKind::PermissionDenied)
+    }
+
     /// Adds where a problem is.
     pub fn within(self, path: &Path) -> Self {
         let error = Error::invalid(path, &self);

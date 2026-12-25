@@ -808,7 +808,7 @@ fn clear(staged: &Path) -> Result<()> {
 }
 
 /// Copies a file to a new one, and checks that it reads back the same.
-fn copy(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
     if let Some(dir) = to.parent() {
         fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
     }

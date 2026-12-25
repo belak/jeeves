@@ -20,6 +20,7 @@ jeeves update         # fetch metadata again
 jeeves rm FILE        # remove a track
 
 jeeves init --from ~/music   # make the current folder a synced library
+jeeves sync                  # fill it from ~/music
 ```
 
 `status`, `fix`, and `update` cover the current folder and everything below it, or
@@ -58,7 +59,12 @@ library takes a while. The results are cached. Setting `gain = "track"` under
 A synced library is a copy of another library, for a device such as an iPod.
 `init --from` copies the kind and the name templates of the other one. Set `convert`
 in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest).
-`sync` and `status`, the only commands for it, aren't built yet.
+
+`sync` copies the albums that the synced library doesn't have, with the tags and covers
+that `fix` would give them. It never changes the library it reads, and never replaces
+files that it didn't make. `--from DIR` reads the library from another place once.
+Converting, updating albums that were synced before, and `status` aren't built yet
+for synced libraries.
 
 ## Development
 

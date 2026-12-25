@@ -11,6 +11,7 @@ mod folders;
 mod import;
 mod item;
 mod kind;
+mod manifest;
 mod names;
 mod pending;
 mod plan;
@@ -18,6 +19,7 @@ mod preview;
 mod remove;
 mod render;
 mod spool;
+mod sync;
 mod update;
 mod work;
 
@@ -40,5 +42,6 @@ pub use render::{
     count, printable, render, render_masked, render_previews, size,
 };
 pub use spool::Spool;
+pub use sync::Sync;
 pub use update::{Length, Masked, update};
 pub use work::in_parallel;

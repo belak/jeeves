@@ -343,13 +343,15 @@ skips folders that it isn't allowed to read.
 
 Symlinks and letter case don't matter, and neither does mounting a whole library in
 a second place. A subfolder of a library that is bind-mounted elsewhere isn't
-noticed, so `sync` checks again while it goes through the source.
+noticed here, so `sync` compares the folders of both libraries.
 
 ### status
 
 Changes nothing and uses no network. It gives one summary per item; `fix`
 shows the details. An item with an error doesn't stop the others, here or in
-`fix`, but the exit code is 1.
+`fix`, but the exit code is 1. A folder below the given one that the user isn't
+allowed to read is left out with a warning. An item inside another one stops the
+command.
 
 ### rm
 
@@ -517,8 +519,8 @@ when the library is mounted somewhere else.
 
 - `sync` only writes to a synced library, and never changes the one it reads.
 - `import` refuses files from a synced library. See [import](#import).
-- A manifest in `.jeeves/` records each item's final field values and what each
-  file was built from. Items have no lockfiles or overrides of their own.
+- A [manifest](#manifests) in `.jeeves/` records each item's final field values and
+  what each file was built from. Items have no lockfiles or overrides of their own.
 - A file is rebuilt when its source content or conversion settings change.
   A metadata change only rewrites tags. Converted files are never compared
   with a fresh conversion.
@@ -528,8 +530,104 @@ when the library is mounted somewhere else.
   isn't set, are copied as they are.
 - The encoder version is recorded, but a new version doesn't trigger a rebuild.
 - Files the manifest doesn't list are left alone.
+- An item is synced as `fix` would leave it, even if `fix` hasn't run yet. One that
+  `fix` would refuse is an error.
+- Only the files in the lockfile are synced, and not logs, cue sheets, or cover
+  files. A copy holds the same fields and pictures as `fix` would write.
+- Another library below either of the two is left out, with a warning if it is in the
+  source.
 - A synced library for a Kobo could convert EPUB to KEPUB by running `kepubify`.
   *(later)* *(proposed)*
+
+The review has one line per item with its number of files, then the totals and the
+size of the source's files. One question covers everything. Warnings about the
+source's own items, such as files that aren't in a lockfile, are left to `status`
+there.
+
+These are errors for the item, or for all of the items involved, and the others are
+synced anyway:
+
+- Two items need the same folder, or two files the same name. Names that differ only
+  in letter case or Unicode form count as the same everywhere, so that the result
+  doesn't depend on the filesystem and can be copied to any other.
+- Something that isn't in a manifest has the name of the item's folder. It is never
+  replaced or added to.
+- A folder above it is a link, a file, or in another library.
+- `fix` is changing the item, or was interrupted.
+- It holds another item. The inner one is synced as usual.
+
+These stop `sync` before it copies anything:
+
+- The source is missing, isn't the root of a library, holds another kind, or has no
+  items that can be read.
+- A folder is in both libraries, which happens if it is mounted in a second place.
+- A manifest can't be read, or two have the same source.
+- A folder in the source can't be read because of anything but its permissions, such
+  as a failing disk.
+
+A folder in the source that the user isn't allowed to read, such as `lost+found`, is
+left out with a warning. Items that were synced from it before are never taken as
+gone from the source, since nobody can tell.
+
+Nothing is written to the source, and neither is Jeeves's cache if that is in there.
+An item is locked while it is read and while its files are copied to staging, in a way
+that lets others read it too. The lock is gone before the copies get their tags. A
+command that changes the item, such as `fix`, waits up to five seconds for that lock,
+and then fails for this item, which can happen with a slow device.
+
+Several items are copied at once. Each is put together in `.jeeves/staging`, its files
+are read back and checked, its manifest is saved, and then its folder is moved into
+place in one step. After a crash, a manifest whose files are still in staging is
+dropped by the next `sync`, along with the rest of staging, and the item is copied
+again. Empty folders above it stay, since they could be someone else's. If the move
+fails without a crash, only the folders made for it are removed. Finished items are left as they are. Only one `sync` can run in a synced
+library at a time, including a dry run and the time spent at the question.
+
+Not built yet: `convert`, updating or moving items that were synced before, and
+syncing from a synced library. `sync` refuses these and changes nothing. An item that
+is gone from the source is kept, with a warning.
+
+#### Manifests
+
+There is one for each item, `.jeeves/manifest/N.toml`. `N` only makes the name unique.
+
+```toml
+version = 1
+source = "Miles Davis/Kind of Blue (1959)"   # its folder in the other library
+path = "Miles Davis/Kind of Blue (1959)"     # its folder here
+
+[item]   # final values, including calculated and measured ones
+album = "Kind of Blue"
+year = 1959
+cover = { hash = "md5:0cc1...", label = "600x600 JPEG, 81234 bytes" }
+
+[names]   # from the overrides, for this library's templates
+album = "KoB"
+
+[file."1-03"]
+name = "03. Blue in Green.flac"
+source = "flac-md5:6030..."   # content it was made from
+hash = "flac-md5:6030..."     # its own content
+made = "copy"                 # or what it was converted to
+size = 23817204
+modified = [1798229824, 123456789]   # seconds and nanoseconds
+
+[file."1-03".fields]   # these win over the item's, and an empty one hides it
+title = "Blue in Green"
+number = 3
+```
+
+A file's `extra` lists pictures that it holds outside the schema, and
+`[file."KEY".names]` holds its own overrides for names.
+
+- **The source or the settings changed** if the values, names, or `source` hashes
+  worked out now aren't those in the manifest.
+- **A copy was edited** if its fields or its own hash differ. It is only read when its
+  size or time isn't the one recorded.
+- **An item moved** if its `source` is gone, and an item with the same content is
+  somewhere else.
+- **Another library can sync from this one** with the values and `[names]` here, and the
+  files themselves.
 
 **Syncing from a synced library** works the same way, so albums can be encoded
 once and then copied to each device:
@@ -966,7 +1064,8 @@ pub enum Change {
 
 Copy to staging, write, verify, then rename over the original. A crash leaves
 the old file or the new one, never a mix. Refuse files that changed since they
-were read. Hold a per-item guard while writing.
+were read. Hold a per-item guard while writing. If another run is only reading the
+item, wait for it for a few seconds. If it holds the item alone, fail right away.
 
 The order is: add new files, save a changed lockfile, then changed overrides,
 write the files, save their new hashes, then rename them. New files come first
@@ -986,6 +1085,9 @@ changes of letter case on macOS, so every file first moves to a folder in
 under way, which is enough to tell where each file is. If Jeeves is interrupted,
 the next `fix` finishes them. Until then, `status` and `--dry-run` report the item
 as interrupted.
+
+A new item in a synced library is moved into place as a whole folder instead. See
+[sync](#sync).
 
 Copying a large video just to change its tags is slow, so Jeeves doesn't write
 tags to video files. Their metadata lives in the file name and lockfile.
@@ -1085,7 +1187,9 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   nothing. Restoring the name or running `jeeves rm` fixes it.
 - **Offline:** the fake servers are only used by debug builds, so the tests don't
   build with `--release`.
-- **Crashes:** killing Jeeves mid-write never damages a file.
+- **Crashes:** killing Jeeves mid-write never damages a file, and a killed `sync`
+  leaves each item complete or absent.
+- **Source:** `sync` leaves the library it reads exactly as it was.
 - **FLAC:** decoded audio must match exactly. A `flac` that is missing, fails, is
   killed, or makes the wrong thing leaves nothing in the library.
 - **WAV and AIFF:** the FLAC must have the MD5 of the generated samples, at every

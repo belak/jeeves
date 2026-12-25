@@ -17,10 +17,11 @@ use super::{
 };
 
 pub const DIR: &str = ".jeeves";
-const VERSION: i64 = 1;
+pub(super) const VERSION: i64 = 1;
 
 /// The fields templates see.
-const NAME_ROLES: &[Role] = &[Role::Stored, Role::Derived, Role::NameOnly];
+pub(super) const NAME_ROLES: &[Role] =
+    &[Role::Stored, Role::Derived, Role::NameOnly];
 
 /// Finds a kind by the name library.toml gives it.
 pub type FindKind = fn(&str) -> Option<&'static dyn Kind>;
@@ -28,10 +29,32 @@ pub type FindKind = fn(&str) -> Option<&'static dyn Kind>;
 pub struct Library {
     pub root: PathBuf,
     pub kind: &'static dyn Kind,
+    /// What library.toml calls the kind.
+    kind_name: String,
     pub normalize: BTreeMap<String, String>,
     pub names: Names,
     /// The library that this one is a copy of, if it is a synced one.
     pub sync_from: Option<PathBuf>,
+    /// What its files are converted to. `None` if they are copied as they are.
+    pub convert: Option<String>,
+}
+
+/// What is below a folder of a library, relative to the root.
+#[derive(Debug, Default)]
+pub struct Walked {
+    /// All items, even those that hold others.
+    pub items: Vec<PathBuf>,
+    /// Items that hold another one, which is an error, and the first of those.
+    pub nested: BTreeMap<PathBuf, PathBuf>,
+    /// Folders that can't be read, so items in them aren't known.
+    pub unreadable: Vec<PathBuf>,
+}
+
+impl Walked {
+    /// Whether an item could be at `path` without being found.
+    pub fn is_hidden(&self, path: &Path) -> bool {
+        self.unreadable.iter().any(|dir| path.starts_with(dir))
+    }
 }
 
 impl Library {
@@ -63,7 +86,7 @@ impl Library {
         let kind = find_kind(&name)
             .ok_or_else(|| top.error(format!("unknown kind: {name}")))?;
         let schema = kind.schema();
-        let sync_from = sync_from(&top, root, kind)?;
+        let (sync_from, convert) = sync_settings(&top, root, kind)?;
 
         let names = top
             .table("names")?
@@ -93,28 +116,65 @@ impl Library {
         Ok(Library {
             root: root.to_owned(),
             kind,
+            kind_name: name,
             normalize: settings(&top, schema)?,
             names,
             sync_from,
+            convert,
         })
+    }
+
+    /// Opens the library whose root is `root`.
+    fn open(root: &Path, find_kind: FindKind) -> Result<Self> {
+        let root = fs::canonicalize(root).map_err(|e| Error::io(root, e))?;
+        if !library_path(&root).is_file() {
+            return Err(Error::invalid(&root, "not the root of a library"));
+        }
+        Self::load(&root, find_kind)
+    }
+
+    /// Opens the library at `from` for this synced one to read.
+    pub fn open_source(
+        &self,
+        from: &Path,
+        find_kind: FindKind,
+    ) -> Result<Self> {
+        let source = Self::open(from, find_kind)?;
+        let (kind, other) = (&self.kind_name, &source.kind_name);
+        if other != kind {
+            return Err(Error::invalid(
+                &source.root,
+                format!("is a library of {other}, not {kind}"),
+            ));
+        }
+        check_apart(&self.root, &source.root)?;
+        Ok(source)
     }
 
     /// Finds the item holding `start`, or else the items below it. Paths
     /// are relative to the root.
-    pub fn items(&self, start: &Path) -> Result<Vec<PathBuf>> {
+    pub fn items(&self, start: &Path) -> Result<Walked> {
         let start = fs::canonicalize(start).map_err(|e| Error::io(start, e))?;
         let relative = start.strip_prefix(&self.root).map_err(|_| {
             let root = self.root.display();
             Error::invalid(&start, format!("not in the library {root}"))
         })?;
+        let mut walked = Walked::default();
         for dir in relative.ancestors() {
             if self.is_item(dir)? {
-                return Ok(vec![dir.to_owned()]);
+                walked.items.push(dir.to_owned());
+                return Ok(walked);
             }
         }
-        let mut items = Vec::new();
-        self.walk(relative, None, &mut items)?;
-        Ok(items)
+        self.walk(relative, None, &mut |_| Ok(true), &mut walked)?;
+        if let Some((outer, inner)) = walked.nested.first_key_value() {
+            let outer = outer.display();
+            return Err(Error::invalid(
+                inner,
+                format!("is an item inside another one, {outer}"),
+            ));
+        }
+        Ok(walked)
     }
 
     /// The item whose folder is `dir`, relative to the root.
@@ -127,28 +187,35 @@ impl Library {
     }
 
     fn is_item(&self, dir: &Path) -> Result<bool> {
-        Ok(!dir.as_os_str().is_empty()
-            && exists(&lock_path(&self.root.join(dir)))?)
+        if dir.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        let dir = self.root.join(dir);
+        exists(&lock_path(&dir)).map_err(|e| match e {
+            // The folder is what the user has to look at.
+            Error::Io { source, .. } => Error::io(&dir, source),
+            e => e,
+        })
     }
 
     /// Adds the items in `dir` in order of name, leaving out hidden folders.
-    /// `inside` is the item `dir` is part of.
-    fn walk(
+    /// `inside` is the item `dir` is part of. Folders that `enter` returns false
+    /// for are left out with all that is in them, and so are those below `dir`
+    /// that the user isn't allowed to read.
+    pub(super) fn walk(
         &self,
         dir: &Path,
         inside: Option<&Path>,
-        items: &mut Vec<PathBuf>,
+        enter: &mut dyn FnMut(&Path) -> Result<bool>,
+        walked: &mut Walked,
     ) -> Result<()> {
         let is_item = self.is_item(dir)?;
-        if let Some(outer) = inside.filter(|_| is_item) {
-            let outer = outer.display();
-            return Err(Error::invalid(
-                dir,
-                format!("is an item inside another one, {outer}"),
-            ));
-        }
         if is_item {
-            items.push(dir.to_owned());
+            if let Some(outer) = inside {
+                let inner = walked.nested.entry(outer.to_owned());
+                inner.or_insert_with(|| dir.to_owned());
+            }
+            walked.items.push(dir.to_owned());
         }
 
         let path = self.root.join(dir);
@@ -167,7 +234,16 @@ impl Library {
         };
         for name in below().map_err(|e| Error::io(&path, e))? {
             let inside = if is_item { Some(dir) } else { inside };
-            self.walk(&dir.join(name), inside, items)?;
+            let below = dir.join(name);
+            let result = match enter(&below) {
+                Ok(true) => self.walk(&below, inside, enter, walked),
+                Ok(false) => Ok(()),
+                Err(e) => Err(e),
+            };
+            match result {
+                Err(e) if e.is_denied() => walked.unreadable.push(below),
+                result => result?,
+            }
         }
         Ok(())
     }
@@ -187,12 +263,9 @@ pub fn init_synced(
     from: &Path,
     find_kind: FindKind,
 ) -> Result<PathBuf> {
-    let from = fs::canonicalize(from).map_err(|e| Error::io(from, e))?;
+    let source = Library::open(from, find_kind)?;
+    let from = source.root;
     let path = library_path(&from);
-    if !path.is_file() {
-        return Err(Error::invalid(&from, "not the root of a library"));
-    }
-    let source = Library::load(&from, find_kind)?;
     let dir = new_root(dir)?;
     check_apart(&dir, &from)?;
     if let Some(below) = library_below(&dir).map_err(|e| Error::io(&dir, e))? {
@@ -214,20 +287,27 @@ pub fn init_synced(
     head["sync_from"] = value(from);
     let mut text = head.to_string();
     let formats = source.kind.sync_formats();
-    if let Some(first) = formats.first() {
-        text += &format!(
+    let offer = match formats.first() {
+        Some(first) => format!(
             "# Files are copied as they are unless this is set to one of:\n\
              # {}\n\
              # convert = \"{first}\"\n",
             formats.join(", ")
-        );
-    }
+        ),
+        None => String::new(),
+    };
+    text += &offer;
     // Copied as it is written, to keep its comments.
     let comments = comments_after(&doc, "names");
     let mut names = doc.into_mut();
     names.retain(|key, _| key == "names");
     names.set_trailing(comments);
-    text += &format!("\n{}", names.to_string().trim_start());
+    let mut names = names.to_string();
+    // A synced library can have the offer above its names.
+    if !offer.is_empty() {
+        names = names.replacen(&offer, "", 1);
+    }
+    text += &format!("\n{}", names.trim_start());
     create(&dir, &text)
 }
 
@@ -383,7 +463,7 @@ pub fn refuse_synced(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn library_path(root: &Path) -> PathBuf {
+pub(super) fn library_path(root: &Path) -> PathBuf {
     root.join(DIR).join("library.toml")
 }
 
@@ -553,7 +633,7 @@ pub struct Overrides {
 }
 
 /// Values that only the name templates see.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NameOverrides {
     pub item: Fields,
     /// These win over the item's.
@@ -633,7 +713,7 @@ impl Overrides {
 }
 
 /// Adds fields to a table, in the schema's order.
-fn put_fields(table: &mut Table, schema: &Schema, fields: &Fields) {
+pub(super) fn put_fields(table: &mut Table, schema: &Schema, fields: &Fields) {
     for def in schema.fields {
         if let Some(v) = fields.get(def.name) {
             table[def.name] = value(toml_value(v));
@@ -688,15 +768,15 @@ fn settings(
 }
 
 /// Reads and checks the settings that only a synced library has.
-fn sync_from(
+fn sync_settings(
     top: &Section,
     root: &Path,
     kind: &dyn Kind,
-) -> Result<Option<PathBuf>> {
+) -> Result<(Option<PathBuf>, Option<String>)> {
     if !top.table.contains_key("sync_from") {
         return match top.table.contains_key("convert") {
             true => Err(top.error("convert needs sync_from")),
-            false => Ok(None),
+            false => Ok((None, None)),
         };
     }
     let from = PathBuf::from(top.string("sync_from")?);
@@ -709,6 +789,7 @@ fn sync_from(
              already normalized",
         ));
     }
+    let mut convert = None;
     if top.table.contains_key("convert") {
         let format = top.string("convert")?;
         let formats = kind.sync_formats();
@@ -719,22 +800,26 @@ fn sync_from(
             let formats = formats.join(", ");
             return Err(top.error(format!("convert must be one of: {formats}")));
         }
+        convert = Some(format);
     }
     check_apart(root, &from)?;
-    Ok(Some(from))
+    Ok((Some(from), convert))
 }
 
 /// A TOML table, with where it is for errors.
-struct Section<'a> {
+pub(super) struct Section<'a> {
     path: &'a Path,
     /// The table's heading, empty for the top level.
     name: String,
-    table: &'a dyn TableLike,
+    pub table: &'a dyn TableLike,
 }
 
 impl<'a> Section<'a> {
     /// The top level of a file, once its version is known to be supported.
-    fn top(path: &'a Path, doc: &'a Document<String>) -> Result<Self> {
+    pub(super) fn top(
+        path: &'a Path,
+        doc: &'a Document<String>,
+    ) -> Result<Self> {
         let top = Section {
             path,
             name: String::new(),
@@ -747,7 +832,7 @@ impl<'a> Section<'a> {
         }
     }
 
-    fn error(&self, problem: impl std::fmt::Display) -> Error {
+    pub(super) fn error(&self, problem: impl std::fmt::Display) -> Error {
         if self.name.is_empty() {
             Error::invalid(self.path, problem)
         } else {
@@ -755,14 +840,14 @@ impl<'a> Section<'a> {
         }
     }
 
-    fn only(&self, known: &[&str]) -> Result<()> {
+    pub(super) fn only(&self, known: &[&str]) -> Result<()> {
         match self.table.iter().find(|(k, _)| !known.contains(k)) {
             Some((key, _)) => Err(self.error(format!("unknown key: {key}"))),
             None => Ok(()),
         }
     }
 
-    fn string(&self, key: &str) -> Result<String> {
+    pub(super) fn string(&self, key: &str) -> Result<String> {
         self.table
             .get(key)
             .and_then(|v| v.as_str())
@@ -770,7 +855,7 @@ impl<'a> Section<'a> {
             .ok_or_else(|| self.error(format!("{key} must be a string")))
     }
 
-    fn table(&self, key: &str) -> Result<Option<Section<'a>>> {
+    pub(super) fn table(&self, key: &str) -> Result<Option<Section<'a>>> {
         let Some(value) = self.table.get(key) else {
             return Ok(None);
         };
@@ -789,7 +874,7 @@ impl<'a> Section<'a> {
     }
 
     /// The `[file."KEY"]` tables, in the order written.
-    fn files(&self) -> Result<Vec<(FileKey, Section<'a>)>> {
+    pub(super) fn files(&self) -> Result<Vec<(FileKey, Section<'a>)>> {
         let Some(files) = self.table("file")? else {
             return Ok(Vec::new());
         };
@@ -811,7 +896,7 @@ impl<'a> Section<'a> {
     }
 
     /// Reads the table's keys as fields, leaving out those in `skip`.
-    fn fields(
+    pub(super) fn fields(
         &self,
         schema: &Schema,
         skip: &[&str],

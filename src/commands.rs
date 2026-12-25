@@ -38,17 +38,6 @@ pub fn init(kind: Option<&str>, from: Option<&Path>) -> Result<bool> {
     Ok(true)
 }
 
-pub fn sync() -> Result<bool> {
-    let library = Library::find(Path::new("."), kinds::find)?;
-    Err(match library.sync_from {
-        Some(_) => Error::Other("`sync` isn't built yet".into()),
-        None => Error::invalid(
-            &library.root,
-            "not a synced library, since its library.toml has no sync_from",
-        ),
-    })
-}
-
 pub fn status(paths: &[PathBuf]) -> Result<bool> {
     let library = Library::find(&paths[0], kinds::find)?;
     if library.sync_from.is_some() {
@@ -785,6 +774,87 @@ impl Rm {
     }
 }
 
+#[derive(clap::Args)]
+pub struct Sync {
+    #[command(flatten)]
+    approval: Approval,
+    /// Sync from the library in this folder, only this time
+    #[arg(long, value_name = "DIR")]
+    from: Option<PathBuf>,
+}
+
+/// How many items an error lists.
+const LISTED: usize = 10;
+
+impl Sync {
+    pub fn run(&self) -> Result<bool> {
+        let library = Library::find(Path::new("."), kinds::find)?;
+        let from = self.from.as_deref();
+        let dry_run = self.approval.dry_run;
+        let sync = core::Sync::plan(&library, from, kinds::find, dry_run)?;
+        for path in &sync.skipped {
+            eprintln!(
+                "warning: not synced, since it is another library: {}",
+                show(path)
+            );
+        }
+        for path in &sync.gone {
+            eprintln!(
+                "warning: kept, but gone from the library it is from: {}",
+                show(path)
+            );
+        }
+        sync.unreadable.iter().for_each(|dir| warn_unreadable(dir));
+        sync.errors.iter().for_each(report);
+        if !sync.outdated.is_empty() {
+            let items = count(sync.outdated.len(), "item");
+            let mut text = format!(
+                "nothing was synced, since updating what was synced before \
+                 isn't built yet, and {items} would change"
+            );
+            for (path, why) in sync.outdated.iter().take(LISTED) {
+                text += &format!("\n  {}: {why}", show(path));
+            }
+            if let Some(more @ 1..) = sync.outdated.len().checked_sub(LISTED) {
+                text += &format!("\n  and {more} more");
+            }
+            return Err(Error::Other(text));
+        }
+
+        let ok = sync.errors.is_empty();
+        let (mut items, mut files, mut bytes) = (0, 0, 0);
+        for new in sync.copies() {
+            println!("{}: copy {}", show(new.path), count(new.files, "file"));
+            items += 1;
+            files += new.files;
+            bytes += new.size;
+        }
+        if items == 0 {
+            println!("no changes");
+            return Ok(ok);
+        }
+        println!(
+            "\n{}, {}, {}",
+            count(items, "item"),
+            count(files, "file"),
+            size(bytes)
+        );
+        if !library.kind.sync_formats().is_empty() {
+            println!(
+                "files are copied as they are, because `convert` isn't set in \
+                 library.toml"
+            );
+        }
+        if !self.approval.given("Copy these files?")? {
+            return Ok(ok);
+        }
+        let (done, errors) = sync.run()?;
+        errors.iter().for_each(report);
+        println!("synced {}", count(done, "item"));
+        Ok(ok && errors.is_empty())
+    }
+}
+
 fn show_plan(library: &Library, plan: &Plan, all: bool) -> String {
     let schema = library.kind.schema();
     render(schema, &plan.item, &plan.changes, &plan.unused, all)
@@ -875,11 +945,18 @@ fn find(paths: &[PathBuf]) -> Result<(Library, BTreeSet<PathBuf>)> {
 }
 
 fn items(library: &Library, paths: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
-    let mut items = BTreeSet::new();
+    let (mut items, mut unreadable) = (BTreeSet::new(), BTreeSet::new());
     for path in paths {
-        items.extend(library.items(path)?);
+        let walked = library.items(path)?;
+        items.extend(walked.items);
+        unreadable.extend(walked.unreadable);
     }
+    unreadable.iter().for_each(|dir| warn_unreadable(dir));
     Ok(items)
+}
+
+fn warn_unreadable(dir: &Path) {
+    eprintln!("warning: left out, since it can't be read: {}", show(dir));
 }
 
 fn warn(plan: &Plan) {

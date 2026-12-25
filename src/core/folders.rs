@@ -76,6 +76,32 @@ pub fn remove_empty_parents(root: &Path, from: &Path) {
     }
 }
 
+/// Makes the folders above `item` that aren't there. Returns the ones it made,
+/// so that `remove_made` can undo it.
+pub fn create_parents(root: &Path, item: &Path) -> Result<Vec<PathBuf>> {
+    let mut made = Vec::new();
+    let mut dir = root.to_owned();
+    for name in item.parent().unwrap_or(Path::new("")) {
+        dir.push(name);
+        match fs::create_dir(&dir) {
+            Ok(()) => made.push(dir.clone()),
+            Err(_) if dir.is_dir() => {}
+            Err(e) => {
+                remove_made(&made);
+                return Err(Error::io(&dir, e));
+            }
+        }
+    }
+    Ok(made)
+}
+
+/// Removes folders from `create_parents`, unless something is in them by now.
+pub fn remove_made(made: &[PathBuf]) {
+    for dir in made.iter().rev() {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 fn parents(path: &Path) -> impl Iterator<Item = &str> {
     let parent = path.parent().unwrap_or(Path::new(""));
     parent.iter().filter_map(|name| name.to_str())
@@ -102,4 +128,35 @@ fn entries(dir: &Path) -> Result<Vec<String>> {
             .collect()
     };
     read().map_err(|e| Error::io(dir, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_folders_that_were_made_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("mine/empty")).unwrap();
+        let item = Path::new("mine/empty/a/b/item");
+        let made = create_parents(root, item).unwrap();
+        let empty = root.join("mine/empty");
+        assert_eq!(made, [empty.join("a"), empty.join("a/b")]);
+        remove_made(&made);
+        assert!(empty.is_dir());
+        assert!(!empty.join("a").exists());
+
+        // Nothing is left of what was made before an error.
+        let long = "x".repeat(300);
+        let item = format!("mine/empty/a/{long}/item");
+        assert!(create_parents(root, Path::new(&item)).is_err());
+        assert_eq!(entries(&empty).unwrap(), [""; 0]);
+
+        // Someone else can use them in the meantime.
+        let made = create_parents(root, Path::new("a/b/item")).unwrap();
+        fs::write(root.join("a/theirs"), "").unwrap();
+        remove_made(&made);
+        assert_eq!(entries(&root.join("a")).unwrap(), ["theirs"]);
+    }
 }

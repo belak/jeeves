@@ -48,9 +48,7 @@ enum Command {
     /// Remove files, their lockfile entries, and their overrides
     Rm(commands::Rm),
     /// Update a synced library from the one it came from
-    // Hidden until it is built.
-    #[command(hide = true)]
-    Sync,
+    Sync(commands::Sync),
 }
 
 fn main() -> ExitCode {
@@ -81,6 +79,6 @@ fn run(cli: Cli) -> Result<bool> {
         Command::Fix(fix) => fix.run(),
         Command::Update(update) => update.run(),
         Command::Rm(rm) => rm.run(),
-        Command::Sync => commands::sync(),
+        Command::Sync(sync) => sync.run(),
     }
 }

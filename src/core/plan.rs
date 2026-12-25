@@ -8,7 +8,9 @@ use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
 use super::cache::Cache;
-use super::config::{DIR, Lock, NO_METADATA, Overrides, Texts, lock_path};
+use super::config::{
+    DIR, Lock, NO_METADATA, NameOverrides, Overrides, Texts, lock_path,
+};
 use super::diff::{Change, diff};
 use super::files::{Stat, exists, same};
 use super::names::fold;
@@ -36,6 +38,8 @@ pub struct Plan {
     pub(super) before: Texts,
     pub(super) after: Texts,
     pub(super) desired: Item,
+    /// What the item's overrides have for name templates.
+    pub(super) names: NameOverrides,
     pub(super) new: Vec<NewFile>,
     /// What the metadata source offered, so that it isn't downloaded again
     /// after approval. `None` if getting it failed.
@@ -75,7 +79,12 @@ pub fn plan_shown(
     Ok(plan)
 }
 
-fn plan_now(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
+/// Like `plan`, but with the content that would be written.
+pub(super) fn plan_now(
+    library: &Library,
+    cache: &Cache,
+    item: &Path,
+) -> Result<Plan> {
     let before = load(library, item)?;
     let after = before.clone();
     plan_with(library, cache, item, before, after, Some(&[]))
@@ -181,6 +190,7 @@ pub(super) fn plan_with(
         before,
         after,
         desired,
+        names: overrides.names,
         files,
     })
 }

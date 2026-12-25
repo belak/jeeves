@@ -115,14 +115,19 @@ pub fn write_small(item: &Path, path: &Path, text: &str) -> Result<()> {
     let dir = staging(item);
     fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     let staged = dir.join("text");
-    let write = || {
-        let mut file = fs::File::create(&staged)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    };
-    write().map_err(|e| Error::io(&staged, e))?;
+    write_synced(&staged, text.as_bytes())?;
     crash_point();
     publish(&staged, path)
+}
+
+/// Writes a file that nothing uses yet, and waits until it is on the disk.
+pub fn write_synced(path: &Path, bytes: &[u8]) -> Result<()> {
+    let write = || {
+        let mut file = fs::File::create(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    write().map_err(|e| Error::io(path, e))
 }
 
 /// Renames a finished file over the one it replaces.

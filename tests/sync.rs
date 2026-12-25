@@ -96,20 +96,27 @@ fn init_copies_kind_and_names() {
     assert_eq!(common::snapshot(&library.root), before);
 
     // The offered setting is one that works.
+    let offered = text.clone();
     let text = text.replace("# convert", "convert");
     library.write("../ipod/.jeeves/library.toml", text);
     let err = refused(&library, &["-C", "../ipod", "sync"]);
-    assert!(err.contains("`sync` isn't built yet"), "{err}");
+    assert!(err.contains("`convert` isn't built yet"), "{err}");
 
-    // Another one can be synced from it.
-    library.write("../dap/x", "");
-    library
-        .jeeves(&["-C", "../dap", "init", "--from", "../ipod"])
-        .unwrap();
-    let text = library.read("../dap/.jeeves/library.toml");
-    assert!(text.contains("/ipod\"\n"), "{text}");
-    assert!(text.contains("\n# convert = "), "{text}");
-    assert!(text.ends_with(NAMES), "{text}");
+    // Another one can be synced from it, and has the same offer once.
+    let ipod = library.root.join("../ipod").canonicalize().unwrap();
+    let want = offered.replace(&from.to_string(), ipod.to_str().unwrap());
+    for (dir, settings) in [
+        ("../dap", offered.clone()),
+        ("../dap2", offered.replace("# convert", "convert")),
+    ] {
+        library.write("../ipod/.jeeves/library.toml", settings);
+        fs::create_dir(library.root.join(dir)).unwrap();
+        library
+            .jeeves(&["-C", dir, "init", "--from", "../ipod"])
+            .unwrap();
+        let path = format!("{dir}/.jeeves/library.toml");
+        assert_eq!(library.read(&path), want);
+    }
 }
 
 #[test]
@@ -126,8 +133,9 @@ fn init_copies_names_written_in_other_ways() {
             .unwrap();
         let text = library.read("../ipod/.jeeves/library.toml");
         assert!(text.ends_with(names), "{text}");
-        let err = refused(&library, &["-C", "../ipod", "sync"]);
-        assert!(err.contains("`sync` isn't built yet"), "{err}");
+        library
+            .jeeves(&["-C", "../ipod", "sync", "--dry-run"])
+            .unwrap();
     }
 }
 
@@ -188,8 +196,7 @@ fn init_refuses_a_folder_with_a_library_below() {
 
     // It is only looked for by `init`.
     library.write("../ipod/a/.jeeves/library.toml", MUSIC);
-    let err = refused(&library, &["-C", "../ipod", "sync"]);
-    assert!(err.contains("`sync` isn't built yet"), "{err}");
+    library.jeeves(&["-C", "../ipod", "sync", "--yes"]).unwrap();
 }
 
 #[test]
@@ -219,7 +226,7 @@ fn libraries_further_up_are_checked() {
         .jeeves(&["-C", "../dap", "init", "--from", "../ipod"])
         .unwrap();
     let err = refused(&library, &dap);
-    assert!(err.contains("`sync` isn't built yet"), "{err}");
+    assert!(err.contains("from one isn't built yet"), "{err}");
 
     // The archive syncs from the last one.
     let from = base.join("dap");
@@ -242,18 +249,18 @@ fn libraries_further_up_are_checked() {
     // Settings that can't be read end the chain, and so does a missing one.
     library.write(path, "?");
     let err = refused(&library, &dap);
-    assert!(err.contains("`sync` isn't built yet"), "{err}");
+    assert!(err.contains("from one isn't built yet"), "{err}");
     fs::remove_dir_all(base.join("ipod")).unwrap();
     let err = refused(&library, &dap);
-    assert!(err.contains("`sync` isn't built yet"), "{err}");
+    assert!(err.contains("isn't there"), "{err}");
 }
 
 #[test]
-fn help_leaves_out_sync() {
+fn help_lists_sync() {
     let library = Library::new(MUSIC);
     let out = library.jeeves(&["--help"]).unwrap();
     assert!(out.contains("\n  status "), "{out}");
-    assert!(!out.contains("\n  sync"), "{out}");
+    assert!(out.contains("\n  sync "), "{out}");
 }
 
 #[test]
@@ -401,13 +408,13 @@ fn only_sync_and_status_work() {
             let err = refused(&library, &args);
             assert!(err.contains(&from), "{args:?}: {err}");
         }
-        for command in ["sync", "status"] {
-            let err = refused(&library, &["-C", "../ipod/A", command]);
-            let problem = format!("`{command}` isn't built yet");
-            assert!(err.contains(&problem), "{err}");
-        }
+        let err = refused(&library, &["-C", "../ipod/A", "status"]);
+        assert!(err.contains("`status` isn't built yet"), "{err}");
     };
     check();
+    library
+        .jeeves(&["-C", "../ipod/A", "sync", "--dry-run"])
+        .unwrap();
     // Paths lead there too, from the archive.
     for command in ["fix", "update", "edit"] {
         let err = refused(&library, &[command, "../ipod/A"]);

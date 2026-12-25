@@ -1,8 +1,9 @@
 //! Carries out a plan.
 
 use std::fs::{self, TryLockError};
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::cache::Cache;
 use super::config::DIR;
@@ -12,7 +13,8 @@ use super::pending::{Pending, Rename};
 use super::plan::{Found, Plan, load, plan_with};
 use super::spool::Spooled;
 use super::{
-    Data, Error, Fields, File, FileHash, Item, Library, NewFile, Result,
+    ContentHash, Data, Error, Fields, File, FileHash, Item, Kind, Library,
+    NewFile, Result,
 };
 
 /// Makes the changes in an approved plan, if they are still the ones needed.
@@ -133,13 +135,8 @@ pub fn recover(library: &Library, item: &Path) -> Result<(PathBuf, bool)> {
 pub(super) fn create(dir: &Path, new: &NewFile, staging: &Path) -> Result<()> {
     let staged = staging.join(&new.name);
     let bytes = new.data.bytes.as_deref().unwrap_or_default();
-    let write = || {
-        let mut file = fs::File::create(&staged)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::read(&staged)
-    };
-    let written = write().map_err(|e| Error::io(&staged, e))?;
+    files::write_synced(&staged, bytes)?;
+    let written = fs::read(&staged).map_err(|e| Error::io(&staged, e))?;
     if Data::hash(&written) != new.data.hash {
         return Err(Error::invalid(&staged, "didn't read back as written"));
     }
@@ -164,38 +161,9 @@ fn write(
     fs::copy(path, &staged).map_err(|e| Error::io(path, e))?;
     crash_point();
 
-    let fields: Fields = kind
-        .schema()
-        .fields
-        .iter()
-        .filter(|def| def.in_files())
-        .filter_map(|def| {
-            let value = item.value(file, def.name)?;
-            Some((def.name.to_owned(), value.clone()))
-        })
-        .collect();
-    kind.write(&staged, &fields, &file.extra)?;
+    kind.write(&staged, &written_fields(kind, item, file), &file.extra)?;
     crash_point();
-
-    let mut data = kind.read(&staged)?;
-    data.fields.retain(|_, value| !value.is_empty());
-    let hash = match data.hash {
-        FileHash::Quick(hash) => hash,
-        _ => kind.hash(&staged)?.hash,
-    };
-    // Whatever is on only one side.
-    let (kept, left) = (&file.extra, &data.extra);
-    let odd = kept
-        .iter()
-        .filter(|e| !left.contains(e))
-        .chain(left.iter().filter(|e| !kept.contains(e)));
-    let field = kind.schema().fields.iter().map(|def| def.name);
-    let differs = field
-        .filter(|name| data.fields.get(*name) != fields.get(*name))
-        .chain(odd.map(|(name, _)| name.as_str()))
-        .chain((hash != found.hash).then_some("the audio"))
-        .next();
-    if let Some(name) = differs {
+    if let Some(name) = difference(kind, item, file, &found.hash, &staged)? {
         return Err(Error::invalid(
             path,
             format!("not changed, because {name} didn't read back as written"),
@@ -209,6 +177,53 @@ fn write(
         return Err(Error::Changed(path.clone()));
     }
     publish(&staged, path)
+}
+
+/// The values that a file holds when it matches the item.
+pub(super) fn written_fields(
+    kind: &dyn Kind,
+    item: &Item,
+    file: &File,
+) -> Fields {
+    let fields = kind.schema().fields.iter().filter(|def| def.in_files());
+    fields
+        .filter_map(|def| {
+            let value = item.value(file, def.name)?;
+            Some((def.name.to_owned(), value.clone()))
+        })
+        .collect()
+}
+
+/// Reads a file, and returns the first thing in it that isn't as in the item.
+pub(super) fn difference(
+    kind: &dyn Kind,
+    item: &Item,
+    file: &File,
+    hash: &ContentHash,
+    path: &Path,
+) -> Result<Option<String>> {
+    let fields = written_fields(kind, item, file);
+    let mut data = kind.read(path)?;
+    data.fields.retain(|_, value| !value.is_empty());
+    // Whatever is on only one side.
+    let (kept, left) = (&file.extra, &data.extra);
+    let odd = kept
+        .iter()
+        .filter(|e| !left.contains(e))
+        .chain(left.iter().filter(|e| !kept.contains(e)));
+    let names = kind.schema().fields.iter().map(|def| def.name);
+    let differs = names
+        .filter(|name| data.fields.get(*name) != fields.get(*name))
+        .chain(odd.map(|(name, _)| name.as_str()))
+        .next();
+    if let Some(name) = differs {
+        return Ok(Some(name.to_owned()));
+    }
+    let found = match data.hash {
+        FileHash::Quick(hash) => hash,
+        _ => kind.hash(path)?.hash,
+    };
+    Ok((found != *hash).then(|| "the audio".into()))
 }
 
 /// Saves hashing the files again just because they were written or renamed.
@@ -232,23 +247,63 @@ pub(super) struct Guard(
     #[expect(dead_code, reason = "held for its lock")] fs::File,
 );
 
+/// How long a run that changes an item waits for others to finish reading it.
+const PATIENCE: Duration = Duration::from_secs(5);
+
 impl Guard {
+    /// Waits a little for runs that only read the item.
     pub fn take(item: &Path) -> Result<Self> {
-        let path = item.join(DIR);
-        let dir = fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
-        match dir.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
+        let (path, dir) = Self::open(item)?;
+        let start = Instant::now();
+        while !locked(&path, dir.try_lock())? {
+            // This only works while nobody holds it alone.
+            if !locked(&path, dir.try_lock_shared())? {
+                return Err(working(item));
+            }
+            dir.unlock().map_err(|e| Error::io(&path, e))?;
+            if start.elapsed() > PATIENCE {
                 return Err(Error::invalid(
                     item,
-                    "another run of jeeves is changing it",
+                    "another run of jeeves is still reading it, so try again \
+                     when that is done",
                 ));
             }
-            // Some network filesystems have no locks.
-            Err(TryLockError::Error(e))
-                if e.kind() == std::io::ErrorKind::Unsupported => {}
-            Err(TryLockError::Error(e)) => return Err(Error::io(&path, e)),
+            thread::sleep(Duration::from_millis(50));
         }
         Ok(Guard(dir))
+    }
+
+    /// Only keeps away runs that would change the item, for one that reads it.
+    pub fn share(item: &Path) -> Result<Self> {
+        let (path, dir) = Self::open(item)?;
+        match locked(&path, dir.try_lock_shared())? {
+            true => Ok(Guard(dir)),
+            false => Err(working(item)),
+        }
+    }
+
+    fn open(item: &Path) -> Result<(PathBuf, fs::File)> {
+        let path = item.join(DIR);
+        let dir = fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
+        Ok((path, dir))
+    }
+}
+
+fn working(item: &Path) -> Error {
+    Error::invalid(item, "another run of jeeves is working on it")
+}
+
+/// Whether a lock was free.
+fn locked(path: &Path, result: Result<(), TryLockError>) -> Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        // Some network filesystems have no locks.
+        Err(TryLockError::Error(e))
+            if e.kind() == std::io::ErrorKind::Unsupported =>
+        {
+            Ok(true)
+        }
+        Err(TryLockError::Error(e)) => Err(Error::io(path, e)),
     }
 }
