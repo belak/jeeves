@@ -8,7 +8,7 @@ use super::config::DIR;
 use super::diff::Change;
 use super::files::{self, Stat, crash_point, publish};
 use super::pending::{Pending, Rename};
-use super::plan::{Found, Plan, plan};
+use super::plan::{Found, Plan, load, plan_with};
 use super::{Error, Fields, File, FileHash, Item, Library, Result};
 
 /// Makes the changes in an approved plan, if they are still the ones needed.
@@ -18,16 +18,31 @@ pub fn apply(
     cache: &Cache,
     approved: &Plan,
 ) -> Result<PathBuf> {
+    let _guard = Guard::take(&library.root.join(&approved.item))?;
+    apply_held(library, cache, approved)
+}
+
+/// Does the work of `apply` for a caller that has the item's guard.
+pub(super) fn apply_held(
+    library: &Library,
+    cache: &Cache,
+    approved: &Plan,
+) -> Result<PathBuf> {
     let root = &library.root;
     let dir = root.join(&approved.item);
-    let _guard = Guard::take(&dir)?;
-
-    let now = plan(library, cache, &approved.item)?;
+    let changed = || Err(Error::Changed(approved.item.clone()));
+    let before = load(library, &approved.item)?;
+    if before != approved.before {
+        return changed();
+    }
+    let after = approved.after.clone();
+    let now = plan_with(library, cache, &approved.item, before, after)?;
     if now.changes != approved.changes {
-        return Err(Error::Changed(approved.item.clone()));
+        return changed();
     }
 
     let staging = files::create_staging(&dir)?;
+    now.after.save(&dir, &now.before)?;
     for (file, found) in now.desired.files.iter().zip(&now.files) {
         let written = now.changes.iter().any(|change| match change {
             Change::Set { file: key, .. } => {
@@ -174,10 +189,12 @@ fn remember(cache: &Cache, dir: &Path, plan: &Plan) {
 
 /// Keeps other runs away from an item until dropped. It is on the folder, so
 /// it holds when the item moves and leaves nothing behind.
-struct Guard(#[expect(dead_code, reason = "held for its lock")] fs::File);
+pub(super) struct Guard(
+    #[expect(dead_code, reason = "held for its lock")] fs::File,
+);
 
 impl Guard {
-    fn take(item: &Path) -> Result<Self> {
+    pub fn take(item: &Path) -> Result<Self> {
         let path = item.join(DIR);
         let dir = fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
         match dir.try_lock() {

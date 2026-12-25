@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::{ContentHash, Error, Fields, Item, Result, Value};
+use super::{ContentHash, Error, Fields, FileKey, Item, Result, Value};
 
 /// What core needs to know about one kind of media.
 pub trait Kind {
@@ -34,6 +35,80 @@ pub trait Kind {
     /// Fills in the fields calculated from others. Runs after overrides, so
     /// that they count.
     fn derive(&self, item: Item) -> Item;
+
+    /// Where metadata comes from, if this kind can be imported yet.
+    fn source(&self) -> Option<&'static dyn Source>;
+}
+
+/// Finds an item's metadata, and matches files to it.
+pub trait Source {
+    /// Checks that these media and other files, relative to the folder being
+    /// imported, are something this kind can import as one item.
+    fn check_input(&self, media: &[PathBuf], others: &[PathBuf]) -> Result<()>;
+
+    /// Checks that a file's content is whole.
+    fn verify(&self, path: &Path) -> Result<()>;
+
+    /// Reads the ID of an entry from what a user gives, such as a URL.
+    fn parse_id(&self, text: &str) -> Option<String>;
+
+    /// The ID of the entry that the files' own fields name.
+    fn identify(&self, files: &[InputFile]) -> Option<String>;
+
+    /// What to type to search for something, for the prompt.
+    fn search_help(&self) -> &'static str;
+
+    /// Finds entries the files could be, best first. Without `text`, searches
+    /// for what the files' own fields say.
+    fn search(
+        &self,
+        files: &[InputFile],
+        text: Option<&str>,
+    ) -> Result<Vec<Candidate>>;
+
+    fn fetch(&self, id: &str) -> Result<Entry>;
+
+    /// Finds the part of an entry that each file is, as an index. No part is
+    /// given to two files.
+    fn assign(&self, files: &[InputFile], parts: &[Part])
+    -> Vec<Option<usize>>;
+
+    /// Keys and field values for files without an entry, from their own
+    /// fields and names.
+    fn describe(&self, files: &[InputFile]) -> Result<Vec<(FileKey, Fields)>>;
+}
+
+/// A file to find metadata for.
+#[derive(Clone)]
+pub struct InputFile {
+    /// Relative to the folder being imported.
+    pub name: PathBuf,
+    pub fields: Fields,
+    pub length: Option<Duration>,
+}
+
+/// An entry that a search found.
+pub struct Candidate {
+    pub id: String,
+    pub description: String,
+}
+
+/// What a metadata source says about one item, before normalizing.
+pub struct Entry {
+    pub id: String,
+    pub description: String,
+    pub fields: Fields,
+    pub parts: Vec<Part>,
+}
+
+/// What an entry says about one file.
+#[derive(Clone)]
+pub struct Part {
+    pub key: FileKey,
+    /// The part's own ID in the metadata source.
+    pub id: String,
+    pub fields: Fields,
+    pub length: Option<Duration>,
 }
 
 /// One file as read.
@@ -41,6 +116,8 @@ pub struct FileData {
     pub hash: FileHash,
     pub fields: Fields,
     pub extra: Vec<(String, Value)>,
+    /// How long it plays, if it does.
+    pub length: Option<Duration>,
 }
 
 /// What is known of a file's content hash after reading its fields.
@@ -153,7 +230,7 @@ impl FieldDef {
 }
 
 /// Whether `s` is `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`.
-fn is_date(s: &str) -> bool {
+pub fn is_date(s: &str) -> bool {
     let parts: Vec<&str> = s.split('-').collect();
     let digits =
         |s: &str, len| s.len() == len && s.bytes().all(|b| b.is_ascii_digit());

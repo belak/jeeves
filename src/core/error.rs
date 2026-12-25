@@ -30,6 +30,13 @@ pub enum Error {
         path: PathBuf,
         problem: String,
     },
+    /// The metadata source has no entry with this ID.
+    NoEntry(String),
+    /// Files that are nothing in the entry they should match.
+    Unmatched {
+        id: String,
+        files: Vec<PathBuf>,
+    },
     /// A problem that isn't about one file.
     Other(String),
     Io {
@@ -66,6 +73,9 @@ impl Error {
                 Some("run `jeeves fix` to finish renaming its files")
             }
             Error::Changed(_) => Some("run it again to see what is needed now"),
+            Error::Unmatched { .. } => {
+                Some("choose another entry with --metadata")
+            }
             _ => None,
         }
     }
@@ -108,6 +118,14 @@ impl fmt::Display for Error {
             }
             Error::Invalid { path, problem } => {
                 write!(f, "{}: {problem}", path.display())
+            }
+            Error::NoEntry(id) => write!(f, "{id} doesn't exist"),
+            Error::Unmatched { id, files } => {
+                write!(f, "files don't match {id}")?;
+                for file in files {
+                    write!(f, "\n  no match: {}", file.display())?;
+                }
+                Ok(())
             }
             Error::Other(problem) => f.write_str(problem),
             Error::Io { path, source } => {

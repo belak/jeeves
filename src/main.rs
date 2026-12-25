@@ -27,14 +27,22 @@ enum Command {
         /// What it holds: music
         kind: String,
     },
+    /// Add a folder of files to the library
+    Import(commands::Import),
     /// List items that are out of date or have missing files
     Status {
         /// Folders to look in
         #[arg(default_value = ".")]
         paths: Vec<PathBuf>,
     },
+    /// Change an item's overrides in $EDITOR
+    Edit(commands::Edit),
     /// Make files match their lockfile and overrides
     Fix(commands::Fix),
+    /// Fetch metadata again and show what changed
+    Update(commands::Update),
+    /// Remove files, their lockfile entries, and their overrides
+    Rm(commands::Rm),
 }
 
 fn main() -> ExitCode {
@@ -58,6 +66,10 @@ fn run(cli: Cli) -> Result<bool> {
     match cli.command {
         Command::Init { kind } => commands::init(&kind),
         Command::Status { paths } => commands::status(&paths),
+        Command::Import(import) => import.run(),
+        Command::Edit(edit) => edit.run(),
         Command::Fix(fix) => fix.run(),
+        Command::Update(update) => update.run(),
+        Command::Rm(rm) => rm.run(),
     }
 }

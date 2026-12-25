@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::Duration;
 
 use lofty::TextEncoding;
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
@@ -48,11 +49,15 @@ const USER_TEXT: &[(&str, &str)] = &[
 const MUSICBRAINZ: &str = "http://musicbrainz.org";
 const RECORDING: &str = "MUSICBRAINZ_TRACKID";
 
-/// Reads the ID3v2 tags, and what else the file holds that `write` removes.
-pub fn read(path: &Path) -> Result<(Tags, Vec<(String, Value)>)> {
+/// What a file holds outside the tags that are fields, by name.
+type Extra = Vec<(String, Value)>;
+
+/// Reads the ID3v2 tags, what else the file holds that `write` removes, and
+/// the length.
+pub fn read(path: &Path) -> Result<(Tags, Extra, Duration)> {
     let mp3 = open(path)?;
     let mut tags = Tags::new();
-    let mut extra = Vec::new();
+    let mut extra = Extra::new();
     let data = || Value::Text("(data)".into());
 
     if let Some(id3) = mp3.id3v2() {
@@ -99,7 +104,7 @@ pub fn read(path: &Path) -> Result<(Tags, Vec<(String, Value)>)> {
             }
         }
     }
-    Ok((tags, extra))
+    Ok((tags, extra, mp3.properties().duration()))
 }
 
 /// Replaces every tag but ReplayGain's, leaving pictures and audio alone.

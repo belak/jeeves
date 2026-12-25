@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Document, TableLike};
+use toml_edit::{
+    Array, Datetime, Document, DocumentMut, Table, TableLike, value,
+};
 
-use super::files::exists;
+use super::files::{exists, write_small};
 use super::names::Names;
 use super::{
     ContentHash, Error, Fields, File, FileKey, Item, Kind, Result, Role,
@@ -102,6 +104,15 @@ impl Library {
         Ok(items)
     }
 
+    /// The item whose folder is `dir`, relative to the root.
+    pub fn item(&self, dir: &Path) -> Result<Option<PathBuf>> {
+        let dir = fs::canonicalize(dir).map_err(|e| Error::io(dir, e))?;
+        let Ok(relative) = dir.strip_prefix(&self.root) else {
+            return Ok(None);
+        };
+        Ok(self.is_item(relative)?.then(|| relative.to_owned()))
+    }
+
     fn is_item(&self, dir: &Path) -> Result<bool> {
         Ok(!dir.as_os_str().is_empty()
             && exists(&lock_path(&self.root.join(dir)))?)
@@ -174,23 +185,80 @@ pub fn lock_path(item: &Path) -> PathBuf {
     item.join(DIR).join("lock.toml")
 }
 
+pub fn overrides_path(item: &Path) -> PathBuf {
+    item.join(DIR).join("overrides.toml")
+}
+
+/// The text of the files that say what an item should be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Texts {
+    pub lock: String,
+    /// `None` when there is no such file.
+    pub overrides: Option<String>,
+}
+
+impl Texts {
+    /// Reads them from an item's folder.
+    pub fn load(dir: &Path) -> Result<Self> {
+        let path = overrides_path(dir);
+        Ok(Texts {
+            lock: read(&lock_path(dir))?,
+            overrides: match exists(&path)? {
+                true => Some(read(&path)?),
+                false => None,
+            },
+        })
+    }
+
+    /// Writes the ones that differ from `before`, which is what `dir` holds.
+    /// The lockfile goes first, since the overrides can depend on it.
+    pub fn save(&self, dir: &Path, before: &Texts) -> Result<()> {
+        if self.lock != before.lock {
+            write_small(dir, &lock_path(dir), &self.lock)?;
+        }
+        if let Some(text) = &self.overrides
+            && self.overrides != before.overrides
+        {
+            write_small(dir, &overrides_path(dir), text)?;
+        }
+        Ok(())
+    }
+}
+
+/// The `metadata` of an item that is in no metadata source.
+pub const NO_METADATA: &str = "none";
+
 /// An item's lock.toml.
+#[derive(Clone)]
 pub struct Lock {
+    /// The entry's ID in the metadata source, or `NO_METADATA`.
+    pub metadata: String,
+    pub fetched: Option<Datetime>,
     /// The metadata source's values, before normalizing.
     pub item: Item,
     pub hashes: BTreeMap<FileKey, ContentHash>,
+    /// The metadata source's IDs for the files that have one.
+    pub ids: BTreeMap<FileKey, String>,
 }
 
 impl Lock {
-    pub fn load(root: &Path, item: &Path, schema: &Schema) -> Result<Self> {
+    /// Reads the text of the lockfile of `item`, which is relative to `root`.
+    pub fn parse(
+        root: &Path,
+        item: &Path,
+        text: &str,
+        schema: &Schema,
+    ) -> Result<Self> {
         let path = lock_path(&root.join(item));
-        let doc = parse(&path)?;
+        let doc = parse_text(&path, text)?;
         let top = Section::top(&path, &doc)?;
         top.only(&["version", "metadata", "fetched", "item", "file"])?;
-        top.string("metadata")?;
+        let metadata = top.string("metadata")?;
+        let fetched = top.table.get("fetched").and_then(|v| v.as_datetime());
 
         let mut files = Vec::new();
         let mut hashes = BTreeMap::new();
+        let mut ids = BTreeMap::new();
         let mut seen = HashSet::new();
         for (key, section) in top.files()? {
             let name = section.string("name")?;
@@ -203,6 +271,9 @@ impl Lock {
             let hash = ContentHash::parse(&section.string("hash")?)
                 .ok_or_else(|| section.error("hash isn't valid"))?;
             hashes.insert(key.clone(), hash);
+            if section.table.contains_key("metadata_id") {
+                ids.insert(key.clone(), section.string("metadata_id")?);
+            }
 
             let reserved = ["name", "hash", "metadata_id"];
             files.push(File {
@@ -225,13 +296,44 @@ impl Lock {
             None => Fields::new(),
         };
         Ok(Lock {
+            metadata,
+            fetched: fetched.copied(),
             item: Item {
                 path: item.to_owned(),
                 fields,
                 files,
             },
             hashes,
+            ids,
         })
+    }
+
+    pub fn to_text(&self, schema: &Schema) -> String {
+        let mut doc = DocumentMut::new();
+        doc["version"] = value(VERSION);
+        doc["metadata"] = value(&self.metadata);
+        if let Some(fetched) = self.fetched {
+            doc["fetched"] = value(fetched);
+        }
+        if !self.item.fields.is_empty() {
+            let mut table = Table::new();
+            put_fields(&mut table, schema, &self.item.fields);
+            doc["item"] = toml_edit::Item::Table(table);
+        }
+        let mut files = Table::new();
+        files.set_implicit(true);
+        for file in &self.item.files {
+            let mut table = Table::new();
+            table["name"] = value(&file.name);
+            table["hash"] = value(self.hashes[&file.key].to_string());
+            if let Some(id) = self.ids.get(&file.key) {
+                table["metadata_id"] = value(id);
+            }
+            put_fields(&mut table, schema, &file.fields);
+            files.insert(&file.key.0, toml_edit::Item::Table(table));
+        }
+        doc["file"] = toml_edit::Item::Table(files);
+        doc.to_string()
     }
 }
 
@@ -253,13 +355,19 @@ pub struct NameOverrides {
 }
 
 impl Overrides {
-    /// Reads the overrides of the item `lock` belongs to, if it has any.
-    pub fn load(root: &Path, lock: &Lock, schema: &Schema) -> Result<Self> {
-        let path = root.join(&lock.item.path).join(DIR).join("overrides.toml");
-        if !exists(&path)? {
+    /// Reads the text of the overrides of the item `lock` belongs to, if it
+    /// has any.
+    pub fn parse(
+        root: &Path,
+        lock: &Lock,
+        text: Option<&str>,
+        schema: &Schema,
+    ) -> Result<Self> {
+        let path = overrides_path(&root.join(&lock.item.path));
+        let Some(text) = text else {
             return Ok(Self::default());
-        }
-        let doc = parse(&path)?;
+        };
+        let doc = parse_text(&path, text)?;
         // The user writes this file, so its version is optional.
         let top = Section {
             path: &path,
@@ -293,11 +401,60 @@ impl Overrides {
         }
         Ok(out)
     }
+
+    /// An overrides.toml that sets these fields.
+    pub fn to_text(
+        schema: &Schema,
+        item: &Fields,
+        files: &[(FileKey, Fields)],
+    ) -> String {
+        let mut doc = DocumentMut::new();
+        if !item.is_empty() {
+            let mut table = Table::new();
+            put_fields(&mut table, schema, item);
+            doc["item"] = toml_edit::Item::Table(table);
+        }
+        let mut tables = Table::new();
+        tables.set_implicit(true);
+        for (key, fields) in files.iter().filter(|(_, f)| !f.is_empty()) {
+            let mut table = Table::new();
+            put_fields(&mut table, schema, fields);
+            tables.insert(&key.0, toml_edit::Item::Table(table));
+        }
+        doc["file"] = toml_edit::Item::Table(tables);
+        doc.to_string()
+    }
+}
+
+/// Adds fields to a table, in the schema's order.
+fn put_fields(table: &mut Table, schema: &Schema, fields: &Fields) {
+    for def in schema.fields {
+        if let Some(v) = fields.get(def.name) {
+            table[def.name] = value(toml_value(v));
+        }
+    }
+}
+
+pub fn toml_value(v: &Value) -> toml_edit::Value {
+    match v {
+        Value::Text(s) => s.as_str().into(),
+        Value::Int(n) => (*n).into(),
+        Value::Bool(b) => (*b).into(),
+        Value::List(l) => l.iter().collect::<Array>().into(),
+    }
 }
 
 pub fn parse(path: &Path) -> Result<Document<String>> {
-    let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
-    Document::parse(text).map_err(|e| Error::invalid(path, e))
+    parse_text(path, &read(path)?)
+}
+
+/// Parses the text of the file at `path`.
+fn parse_text(path: &Path, text: &str) -> Result<Document<String>> {
+    Document::parse(text.to_owned()).map_err(|e| Error::invalid(path, e))
+}
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|e| Error::io(path, e))
 }
 
 /// Whether a name stays inside the folder it is joined to.

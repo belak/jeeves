@@ -2,7 +2,10 @@
 
 mod album;
 mod flac;
+mod matching;
 mod mp3;
+mod musicbrainz;
+mod source;
 mod tags;
 
 use std::collections::BTreeMap;
@@ -13,7 +16,7 @@ use md5::{Digest, Md5};
 
 use crate::core::{
     ContentHash, Error, FieldDef, Fields, FileData, FileHash, Item, Kind,
-    Result, Role, Schema, Scope, Setting, Settings, Type, Value,
+    Result, Role, Schema, Scope, Setting, Settings, Source, Type, Value,
 };
 use album::Album;
 
@@ -111,14 +114,14 @@ impl Kind for Music {
     }
 
     fn read(&self, path: &Path) -> Result<FileData> {
-        let (tags, mut more, hash) = match Format::of(path)? {
+        let (tags, mut more, hash, length) = match Format::of(path)? {
             Format::Flac => {
-                let (tags, hash) = flac::read(path)?;
-                (tags, Vec::new(), FileHash::Quick(hash))
+                let (tags, hash, length) = flac::read(path)?;
+                (tags, Vec::new(), FileHash::Quick(hash), length)
             }
             Format::Mp3 => {
-                let (tags, more) = mp3::read(path)?;
-                (tags, more, FileHash::Slow)
+                let (tags, more, length) = mp3::read(path)?;
+                (tags, more, FileHash::Slow, length)
             }
         };
         let (fields, mut extra) = tags::split(tags, &SCHEMA);
@@ -127,6 +130,8 @@ impl Kind for Music {
             hash,
             fields,
             extra,
+            // Lofty says 0 when it can't tell.
+            length: Some(length).filter(|length| !length.is_zero()),
         })
     }
 
@@ -193,6 +198,10 @@ impl Kind for Music {
             }
         }
         item
+    }
+
+    fn source(&self) -> Option<&'static dyn Source> {
+        Some(&source::MusicBrainz)
     }
 }
 

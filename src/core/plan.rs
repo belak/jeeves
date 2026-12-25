@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use unicode_normalization::UnicodeNormalization;
 
 use super::cache::Cache;
-use super::config::{DIR, Lock, Overrides, lock_path};
+use super::config::{DIR, Lock, Overrides, Texts, lock_path};
 use super::diff::{Change, diff};
 use super::files::{Stat, exists, same};
 use super::names::fold;
@@ -23,6 +24,9 @@ pub struct Plan {
     pub changes: Vec<Change>,
     /// Media in the folder that isn't in the lockfile.
     pub unmanaged: Vec<String>,
+    /// What the item's lockfile and overrides are, and what they become.
+    pub(super) before: Texts,
+    pub(super) after: Texts,
     pub(super) desired: Item,
     /// The files on disk, in the order of the item's.
     pub(super) files: Vec<Found>,
@@ -35,22 +39,44 @@ pub(super) struct Found {
     pub hash: ContentHash,
     /// Whether calculating the hash is worth avoiding.
     pub slow: bool,
+    pub length: Option<Duration>,
 }
 
 pub fn plan(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
+    let before = load(library, item)?;
+    let after = before.clone();
+    plan_with(library, cache, item, before, after)
+}
+
+/// Reads an item's lockfile and overrides, unless its files are half renamed.
+pub(super) fn load(library: &Library, item: &Path) -> Result<Texts> {
     let dir = library.root.join(item);
     if Pending::exists(&dir)? {
         return Err(Error::Interrupted(item.to_owned()));
     }
+    Texts::load(&dir)
+}
+
+/// Plans for the lockfile and overrides in `before` to become `after`.
+pub(super) fn plan_with(
+    library: &Library,
+    cache: &Cache,
+    item: &Path,
+    before: Texts,
+    after: Texts,
+) -> Result<Plan> {
     let schema = library.kind.schema();
-    let lock = Lock::load(&library.root, item, schema)?;
-    let overrides = Overrides::load(&library.root, &lock, schema)?;
+    let root = &library.root;
+    let lock = Lock::parse(root, item, &after.lock, schema)?;
+    let overrides =
+        Overrides::parse(root, &lock, after.overrides.as_deref(), schema)?;
     let (current, files, unmanaged) = read(library, cache, &lock)?;
 
     let mut desired = desired(library, lock.item, &overrides)
         .map_err(|e| Error::invalid(item, e))?;
     desired.path = folders::settle(&library.root, item, &desired.path)?;
-    check_free(library, item, &desired, &unmanaged)?;
+    check_free(library, item, &desired, &unmanaged)
+        .map_err(|e| Error::invalid(item, e))?;
 
     Ok(Plan {
         item: item.to_owned(),
@@ -59,6 +85,8 @@ pub fn plan(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
             .into_iter()
             .filter(|name| library.kind.is_media(name))
             .collect(),
+        before,
+        after,
         desired,
         files,
     })
@@ -141,6 +169,7 @@ fn read(
             stat,
             hash: expected.clone(),
             slow,
+            length: data.length,
         });
     }
     if !hashed.is_empty() {
@@ -156,21 +185,37 @@ fn read(
     Ok((item, on_disk, unmanaged))
 }
 
+/// Applies the tidy-up rules in effect for an item.
+pub(super) fn normalize(
+    library: &Library,
+    source: Item,
+    overrides: &Overrides,
+) -> Result<Item> {
+    let layers = [&library.normalize, &overrides.normalize];
+    let settings = library.kind.schema().settings(&layers);
+    library.kind.normalize(source, &settings)
+}
+
+/// An item's final field values, from the metadata source's.
+pub(super) fn resolve(
+    library: &Library,
+    source: Item,
+    overrides: &Overrides,
+) -> Result<Item> {
+    let mut item = normalize(library, source, overrides)?;
+    override_fields(&mut item, overrides);
+    Ok(library.kind.derive(item))
+}
+
 /// What an item should be, from the metadata source's values.
-fn desired(
+pub(super) fn desired(
     library: &Library,
     source: Item,
     overrides: &Overrides,
 ) -> Result<Item, String> {
-    let kind = library.kind;
-    let schema = kind.schema();
-    let settings = schema.settings(&[&library.normalize, &overrides.normalize]);
-
-    let mut item = kind
-        .normalize(source, &settings)
-        .map_err(|e| e.to_string())?;
-    override_fields(&mut item, overrides);
-    let mut item = kind.derive(item);
+    let schema = library.kind.schema();
+    let mut item =
+        resolve(library, source, overrides).map_err(|e| e.to_string())?;
 
     for def in schema.fields.iter().filter(|def| def.required) {
         for file in &item.files {
@@ -200,30 +245,28 @@ fn override_fields(item: &mut Item, overrides: &Overrides) {
 }
 
 /// Checks that nothing else has the names an item is about to get.
-fn check_free(
+pub(super) fn check_free(
     library: &Library,
     item: &Path,
     desired: &Item,
     unmanaged: &[String],
-) -> Result<()> {
+) -> Result<(), String> {
     for file in &desired.files {
         let name = fold(&file.name);
         if let Some(other) = unmanaged.iter().find(|n| fold(n) == name) {
-            return Err(Error::invalid(
-                item,
-                format!("{} needs a name that is taken: {other}", file.key),
-            ));
+            let key = &file.key;
+            return Err(format!("{key} needs a name that is taken: {other}"));
         }
     }
 
     let root = &library.root;
     let target = &desired.path;
+    let found = |path: &Path| exists(path).map_err(|e| e.to_string());
     let taken = |problem: &str| {
         let target = target.display();
-        Err(Error::invalid(item, format!("{problem}: {target}")))
+        Err(format!("{problem}: {target}"))
     };
-    if exists(&root.join(target))?
-        && !same(&root.join(target), &root.join(item))
+    if found(&root.join(target))? && !same(&root.join(target), &root.join(item))
     {
         return taken("the folder it needs already exists");
     }
@@ -232,7 +275,7 @@ fn check_free(
             return taken("its folder can't move inside itself");
         }
         if !above.as_os_str().is_empty()
-            && exists(&lock_path(&root.join(above)))?
+            && found(&lock_path(&root.join(above)))?
         {
             return taken("the folder it needs is inside another item");
         }

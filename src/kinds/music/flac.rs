@@ -1,6 +1,8 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::AudioFile;
@@ -12,8 +14,8 @@ use super::tags::{Tags, is_replaygain};
 use super::{digest, unreadable};
 use crate::core::{ContentHash, Error, Result};
 
-/// Reads the tags, and the audio MD5 from the header.
-pub fn read(path: &Path) -> Result<(Tags, ContentHash)> {
+/// Reads the tags, and the audio MD5 and length from the header.
+pub fn read(path: &Path) -> Result<(Tags, ContentHash, Duration)> {
     let flac = open(path, false)?;
     let mut tags = Tags::new();
     if let Some(comments) = flac.vorbis_comments() {
@@ -23,7 +25,26 @@ pub fn read(path: &Path) -> Result<(Tags, ContentHash)> {
         }
     }
     let md5 = flac.properties().signature().to_be_bytes();
-    Ok((tags, ContentHash::digest("flac-md5", &md5)))
+    let length = flac.properties().duration();
+    Ok((tags, ContentHash::digest("flac-md5", &md5), length))
+}
+
+/// Decodes the audio and checks it against the MD5 in the header.
+pub fn verify(path: &Path) -> Result<()> {
+    if open(path, false)?.properties().signature() == 0 {
+        return Err(Error::Other(
+            "has no audio MD5, so encode it again with `flac`".into(),
+        ));
+    }
+    let out = Command::new("flac")
+        .args(["--test", "--silent"])
+        .arg(path)
+        .output()
+        .map_err(|e| Error::Other(format!("can't run flac: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::Other("the audio is damaged".into()));
+    }
+    Ok(())
 }
 
 /// Replaces every tag but ReplayGain's, leaving pictures and audio alone.

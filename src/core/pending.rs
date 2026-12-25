@@ -74,8 +74,12 @@ impl Pending {
             }
             let folder = match doc.as_table().get("folder") {
                 Some(folder) => {
-                    let path = |field| inside(folder.get(field)?.as_str()?);
-                    Some((path("from")?, path("to")?))
+                    let path = |field| folder.get(field)?.as_str();
+                    // An import moves from a folder in the library's own.
+                    let from = path("from")?;
+                    let below = from.strip_prefix(".jeeves/").unwrap_or(from);
+                    inside(below)?;
+                    Some((from.into(), inside(path("to")?)?))
                 }
                 None => None,
             };

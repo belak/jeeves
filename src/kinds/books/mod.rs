@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::core::{
     ContentHash, Error, FieldDef, Fields, FileData, FileHash, Item, Kind,
-    Result, Role, Schema, Scope, Settings, Type,
+    Result, Role, Schema, Scope, Settings, Source, Type,
 };
 use book::Book;
 
@@ -65,6 +65,7 @@ impl Kind for Books {
             hash: FileHash::Unstable,
             fields: book.into(),
             extra: Vec::new(),
+            length: None,
         })
     }
 
@@ -91,5 +92,9 @@ impl Kind for Books {
             item.fields.insert("year".into(), year);
         }
         item
+    }
+
+    fn source(&self) -> Option<&'static dyn Source> {
+        None
     }
 }

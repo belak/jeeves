@@ -2,7 +2,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use super::diff::Change;
-use super::{FileKey, Schema, Value};
+use super::{FileKey, Masked, Schema, Value};
 
 /// One change as drawn, for every file that has it.
 struct Entry<'a> {
@@ -69,6 +69,30 @@ pub fn render(
         let _ = write!(out, ", {hidden} not shown (use --all)");
     }
     out.push('\n');
+    out
+}
+
+/// Draws the changes in the metadata source that overrides hide.
+pub fn render_masked(masked: &[Masked]) -> String {
+    let mut out = String::new();
+    for change in masked {
+        let file = change.file.iter().map(|key| format!("{key} "));
+        let file = printable(&file.collect::<String>());
+        let what = match change.removed {
+            true => "override removed, since the new metadata says the same",
+            false => "override kept, though the metadata changed to",
+        };
+        let _ = writeln!(out, "  {file}{}: {what}", change.field);
+        for value in change.source.iter().filter(|_| !change.removed) {
+            let lines = match value {
+                Some(value) => value_lines(value),
+                None => vec!["(none)".into()],
+            };
+            for line in lines {
+                let _ = writeln!(out, "      {}", printable(&line));
+            }
+        }
+    }
     out
 }
 

@@ -3,6 +3,8 @@
 // Each test file uses its own part of this.
 #![allow(dead_code)]
 
+pub mod musicbrainz;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,9 @@ impl Library {
             .args(args)
             .current_dir(&self.root)
             .env("XDG_CACHE_HOME", &self.cache)
+            // Nothing listens here, so that a test which forgets the fake
+            // server can't reach the real one.
+            .env("JEEVES_MUSICBRAINZ_URL", "http://127.0.0.1:9")
             .stdin(Stdio::null());
         command
     }

@@ -4,7 +4,7 @@ Jeeves is a command-line tool that keeps folders of media matching their
 metadata. It imports music, books, and eventually video into a tidy archive,
 and builds smaller converted copies for players and e-readers.
 
-Status: the first two milestones are built. Anything marked *(proposed)* fills
+Status: the first three milestones are built. Anything marked *(proposed)* fills
 a gap and hasn't been discussed in detail.
 
 The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
@@ -143,7 +143,7 @@ fetching anything.
 ```toml
 version = 1
 metadata = "musicbrainz:7e2d1c3a-..."
-fetched = 2026-12-24
+fetched = 2026-12-24   # when these values were new
 
 [item]
 album = "Kind of Blue"
@@ -165,6 +165,9 @@ it. `artist_credit` alternates names and the phrases that join them, as in
 `["A", " feat. ", "B"]`. The joined text isn't enough to find the featured
 artists again: "Little Feat & Friends" has none. Overrides and templates use
 `artist`, which is made from it.
+
+`metadata_id` is the file's own ID in the metadata source, such as a
+MusicBrainz release track. `update` finds each file's new values with it.
 
 Each file has a **key**, such as `1-03` (disc 1, track 3) or `s01e03` (season 1,
 episode 3). Jeeves picks it at import from the file's position, and it never
@@ -206,18 +209,20 @@ swapped. Other files use `sha256` of the whole file.
 Hashes other than `flac-md5` need the whole file, which is slow over a network, so
 they are only computed:
 
-- during import, while the file is being copied anyway
+- during import, from the copy
 - after Jeeves writes to the file
 - for files whose size or modified time differs from the cache: by `sync`, and
   for MP3s by `status` and `fix`
 
 An item with no entry in any metadata source uses `metadata = "none"` and gets
-its values from overrides. *(proposed)*
+its values from overrides. `import --keep-tags` makes one, and fills in its
+overrides from the files' tags. *(proposed)*
 
 ### overrides.toml
 
-Belongs to the user, and holds only what they chose. Jeeves edits it only for
-`jeeves edit`, and keeps comments and formatting when it does.
+Belongs to the user, and holds only what they chose. Jeeves changes it only in
+`edit`, in `rm` for the files removed, and in `update` for overrides that are no
+longer needed. It keeps comments and formatting when it does.
 
 ```toml
 [item]
@@ -254,7 +259,7 @@ title = "Blue"
 | Data | Where | If it's lost |
 |---|---|---|
 | Media, lockfile, overrides | Item folder | Real loss |
-| Fetched metadata, measurements, file stats | Cache | Rebuilt |
+| Measurements, file stats | Cache | Rebuilt |
 | Converted copies | Synced library | Built again by `sync` |
 | Its settings | Its `library.toml` | Set again with `init` |
 
@@ -263,11 +268,11 @@ title = "Blue"
 | Command | Does |
 |---|---|
 | `init` | Creates a library in the current folder |
-| `import INPUT` | Converts to the archive format, finds a match, writes the lockfile, and adds the item |
+| `import INPUT` | Finds a match, writes the lockfile, converts to the archive format, and adds the item |
 | `status` | Lists items that are out of date or have missing files |
 | `edit ITEM` | Changes overrides, showing every field, its value, and where it came from |
 | `fix` | Makes files match their lockfile and overrides |
-| `update` | Fetches metadata again and shows what changed |
+| `update` | Fetches metadata again, shows what changed, and makes the files match |
 | `rm FILE...` | Removes files, their lockfile entries, and their overrides |
 | `sync` | Updates a synced library from the one it came from |
 
@@ -307,18 +312,48 @@ shows the details. An item with an error doesn't stop the others, here or in
 ### rm
 
 Also works when the file is already gone, like `git rm`. To remove a whole
-item, delete its folder.
+item, delete its folder. `rm` refuses to remove an item's last file.
+
+Values that counted the file, such as the number of tracks on a disc, are left
+for `fix`.
+
+### edit
+
+Opens `overrides.toml` in `$VISUAL` or `$EDITOR`. Lines that start with `#=` show
+every field, its value, and where it came from, below the table that would
+override it:
+
+```toml
+[item]   #= the whole item
+#= album = "Kind of Blue"   # from musicbrainz
+#= genre = ""   # not set
+#= year is 1959, which is calculated
+```
+
+Taking the `#= ` off a line overrides that field. Saving removes the other `#=`
+lines and every table that wasn't used. The changes to the files are then shown
+and made as in `fix`. If something is wrong, the text isn't lost: the editor can
+be opened again, and otherwise the error says where the text is.
 
 ### import
 
-- Works in a staging folder on the same filesystem as the library.
+- Works in a staging folder in the library's `.jeeves/`, and moves the finished
+  item into place. A crash leaves all of it or nothing.
 - Leaves the input alone. Jeeves doesn't keep a copy of the original.
-- Compression and format conversion happen here, never in `fix`.
+- Compression and format conversion happen here, never in `fix`. Neither is built
+  yet: until milestone 4, music in other formats is refused.
+- Every copy is read back and compared, and FLACs are decoded to check them
+  against their audio MD5.
 - Uses the release ID in the input's tags if there is one. Otherwise it searches
-  and asks which match is right. `--metadata ID` answers in advance.
+  and asks which match is right. `--metadata ID` answers in advance, and also
+  takes a URL. `--keep-tags` uses no metadata source.
 - `--yes` never picks a match. Without an ID, it stops with an error.
-- Other files in the input, such as logs and cue sheets, are copied too.
-- If the item's folder already exists, it stops with an error.
+- Every file has to match a part of the entry. Parts without a file are a
+  warning.
+- Other files in the input, such as logs and cue sheets, are copied too, except
+  hidden ones such as `.DS_Store`.
+- If the item's folder already exists, it stops with an error. So does input that
+  has a `.jeeves` folder, since copying it by hand keeps its overrides.
 
 The `--metadata` and `--yes` behavior is *(proposed)*.
 
@@ -342,7 +377,13 @@ Compares the old lockfile, the new values, and the overrides:
 | Changed | Different | Keep the override and mention the change |
 | Changed | Now the same | Offer to remove the override |
 
-If the metadata source has deleted its entry, the lockfile still works.
+These are all shown at once, along with the changes to the files, and approved
+together. An override that is no longer needed is removed as part of that. An
+item whose metadata is the same as before isn't touched, even if its files are
+out of date.
+
+If the metadata source has deleted its entry, the lockfile still works, and
+`update` only warns about it.
 
 `update` only refreshes files already in the lockfile, so it never brings back
 a removed one. `update --metadata ID` switches the item to a different release.
@@ -421,8 +462,11 @@ replaces.
   converted.
 - **Metadata:** MusicBrainz, at no more than one request per second, with a
   User-Agent that identifies Jeeves.
-- **Matching:** files map to tracks by disc and number. Lengths that differ by
-  more than 3 seconds are shown as a warning.
+- **Matching:** files map to tracks by the release track ID in their tags, then
+  by recording ID if only one track has it, then by disc and number. Without
+  tags, the disc and number come from the folder and file name, as in
+  `CD1/03. Title.flac`. Lengths that differ by more than 3 seconds are shown as a
+  warning.
 - **Tags:** fields in the schema are written, and any other tag is removed. The
   review shows every value that would be lost.
 - **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1 and APE tags are removed
@@ -435,7 +479,9 @@ replaces.
 - **File names:** use turnip's replacement rules for characters that Windows and
   SMB don't allow, and its length limits. These are in core, since every kind
   needs them.
-- **Disc folders:** an input split into `CD1/`, `CD2/` becomes one item.
+- **Disc folders:** an input split into `CD1/`, `CD2/` becomes one item. The folder
+  has to be named like that, or with `Disc` or `Disk`, so that a folder of several
+  albums isn't mistaken for one. Its logs and cue sheets stay in it.
 
 ## Code
 
@@ -499,13 +545,32 @@ pub trait Kind {
     fn write(&self, path: &Path, fields: &Fields) -> Result<()>;
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
     fn derive(&self, item: Item) -> Item;
+    fn source(&self) -> Option<&'static dyn Source>;
 
-    // Still a sketch, for later milestones:
+    // Still a sketch, for milestone 4:
     fn convert(&self, input: &Path, staging: &Path) -> Result<()>;
-    fn search(&self, current: &Item) -> Result<Vec<Candidate>>;
-    fn fetch(&self, id: &MetadataId) -> Result<Item>;
+}
+
+pub trait Source {
+    fn check_input(&self, media: &[PathBuf], others: &[PathBuf]) -> Result<()>;
+    fn verify(&self, path: &Path) -> Result<()>;
+    fn parse_id(&self, text: &str) -> Option<String>;
+    fn identify(&self, files: &[InputFile]) -> Option<String>;
+    fn search_help(&self) -> &'static str;
+    fn search(&self, files: &[InputFile], text: Option<&str>)
+        -> Result<Vec<Candidate>>;
+    fn fetch(&self, id: &str) -> Result<Entry>;
+    fn assign(&self, files: &[InputFile], parts: &[Part]) -> Vec<Option<usize>>;
+    fn describe(&self, files: &[InputFile]) -> Result<Vec<(FileKey, Fields)>>;
 }
 ```
+
+A kind without a `Source`, such as books for now, can't be imported or updated.
+
+`fetch` returns an `Entry` rather than an `Item`, because an entry has parts, such
+as tracks, before anything says which files they are. `assign` matches the two,
+and core makes the item. `describe` does without an entry, for
+`metadata = "none"`.
 
 `read` takes one file rather than the folder, because only the lockfile knows
 which files are managed and what their keys are. It returns the file's fields, and
@@ -545,8 +610,11 @@ Copy to staging, write, verify, then rename over the original. A crash leaves
 the old file or the new one, never a mix. Refuse files that changed since they
 were read. Hold a per-item guard while writing.
 
-The order is: write the files, save their new hashes, then rename them. Writing
-music tags doesn't change the hashes, so there is nothing to save for music.
+The order is: save a changed lockfile, then changed overrides, write the files,
+save their new hashes, then rename them. After a crash, `fix` carries on from the
+new lockfile. Writing music tags doesn't change the hashes, so there is nothing
+to save for music. `rm` deletes the files first and changes the lockfile last, so
+that it can be run again.
 
 Renames are written to the item's `.jeeves/pending.toml` first and removed from
 it once the lockfile is updated. They must handle files swapping names, and
@@ -572,6 +640,7 @@ can be replaced.
 | FLAC decoding | `symphonia` |
 | Loudness | `ebur128` |
 | HTTP | `ureq` |
+| JSON | `serde_json` |
 | Config | `toml_edit` |
 | Audio hashes | `md-5` |
 | Renames that never replace a file | `rustix` |
@@ -655,8 +724,8 @@ Each milestone is usable or testable by itself. Stop after each one for review.
    milestone 4.
 3. **`import`, `edit`, `update`, and `rm` for music**, with MusicBrainz.
    Done when an album can go from a rip to a settled item.
-4. **Cover art, ReplayGain, and compression.** Done when every difference from
-   turnip is explained.
+4. **Cover art, ReplayGain, compression, and conversion** of other lossless
+   formats on import. Done when every difference from turnip is explained.
 5. **`sync`**, converting to MP3 and copying from another synced library. Done
    when it can replace turnip's `mirror` and then fill a device from the result.
    This completes the MVP.

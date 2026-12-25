@@ -5,8 +5,8 @@ metadata, starting with music. What it knows about an album lives in a small
 folder beside the files, so there is no database to keep in sync, and every
 change is shown before it is made.
 
-It is in early development. There is no `import` yet, so albums need a lockfile
-written by hand. Try it on copies of files, not on a real library. See
+It is in early development. Cover art, ReplayGain, and compression aren't managed
+yet. Try it on copies of files, not on a real library. See
 [DESIGN.md](DESIGN.md) for how it is meant to work and the order it is being
 built in.
 
@@ -14,13 +14,22 @@ built in.
 
 ```sh
 jeeves init music     # make the current folder a library
+jeeves import ~/rip   # find a FLAC or MP3 rip on MusicBrainz and copy it in
+jeeves edit ALBUM     # override fields in $EDITOR
 jeeves status         # list albums that are out of date
-jeeves fix            # show what would change, then ask
+jeeves fix            # make files match their metadata
+jeeves update         # fetch metadata again
+jeeves rm FILE        # remove a track
 ```
 
-`status` and `fix` cover the current folder and everything below it, or the
-folders they are given. `fix --dry-run` only shows the changes, and `fix --yes`
-makes them without asking.
+`status`, `fix`, and `update` cover the current folder and everything below it, or
+the folders they are given. Every command that changes files shows the changes
+first and asks. `--dry-run` only shows them, and `--yes` makes them without
+asking.
+
+`import` uses the release that the rip's tags name. Without one it searches and
+asks, unless `--metadata` gives a release's ID or URL. `--keep-tags` uses the
+rip's own tags instead, and saves them as overrides.
 
 ## Development
 

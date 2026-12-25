@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::core::{Error, Fields, File, Item, Result, Value};
 use crate::kinds::{put, take_list, take_text};
 
-const VARIOUS_ARTISTS: &str = "Various Artists";
+pub const VARIOUS_ARTISTS: &str = "Various Artists";
 
 /// Join phrases that introduce featured artists. Plain "with" isn't one,
 /// since it also joins equal billings.
