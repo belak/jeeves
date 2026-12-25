@@ -372,6 +372,9 @@ be opened again, and otherwise the error says where the text is.
 - Uses the release ID in the input's tags if there is one. Otherwise it searches
   and asks which match is right. `--metadata ID` answers in advance, and also
   takes a URL. `--keep-tags` uses no metadata source.
+- If a field that holds one value has several in a file's tags, the first is used,
+  both to match files and with `--keep-tags`. The review shows any that differ as
+  lost.
 - `--yes` never picks a match. Without an ID, it stops with an error.
 - Every file has to match a part of the entry. Parts without a file are a
   warning.
@@ -492,7 +495,7 @@ replaces.
   converted. `import` converts WAV and AIFF to FLAC, and refuses other formats.
 - **WAV and AIFF:** `.wav`, `.wave`, `.bwf`, `.rf64`, `.aif`, `.aiff`, and
   `.aifc`, with integer samples of 4 to 32 bits. In a library, they are files that Jeeves doesn't
-  manage. This isn't in turnip.
+  manage.
   - Jeeves reads these formats itself and gives `flac` only the samples, since
     `flac` makes a shorter file from one that is cut, without failing. The result
     is decoded, and has to have the same samples, sample rate, bit depth,
@@ -530,7 +533,7 @@ replaces.
     nothing.
 - **Compression:** `import` encodes every FLAC again with `flac -8`, and keeps the
   result even if it is larger, so that all files are consistent. There is no option
-  for it. Unlike turnip, `fix` never does this.
+  for it. `fix` never does this.
   - The result is decoded, without relying on `flac` to say that it worked. Its
     samples, sample rate, bit depth, channels, and length have to be the same, and
     so do its tags and pictures. Anything else stops the import.
@@ -565,6 +568,9 @@ replaces.
 - **Tags:** fields in the schema are written, and any other tag is removed. The
   review shows every value that would be lost. That includes an ID3v2 tag in front
   of a FLAC.
+  - The number of discs is the release's, or the highest disc number if that is
+    more, as after an override of a file's `disc`. An override of `discs` itself is
+    used as it is, even if it is lower.
   - Tags that a file needs to play correctly are kept, by every command. They
     aren't shown as a change, and can't be overridden. For now that is only
     `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` in FLACs, which says which speakers the
@@ -653,10 +659,35 @@ replaces.
     `art = "track"`, or any picture if there is no cover to replace it.
 - **File names:** use turnip's replacement rules for characters that Windows and
   SMB don't allow, and its length limits. These are in core, since every kind
-  needs them.
+  needs them. Like turnip's, they leave spaces outside ASCII alone, such as the
+  Japanese wide space, unless `ascii` is set.
 - **Disc folders:** an input split into `CD1/`, `CD2/` becomes one item. The folder
   has to be named like that, or with `Disc` or `Disk`, so that a folder of several
   albums isn't mistaken for one. Its logs and cue sheets stay in it.
+
+**Differences from turnip.** These are on purpose, and the reasons are above or
+under `import`. The first `fix` of an album from turnip makes the first five
+changes. After that it stays settled.
+
+- MP3s lose ID3v1 tags, which turnip writes, and APE tags and frames such as
+  `PRIV` and `POPM`, which it leaves. FLACs lose an ID3v2 tag in front.
+- Covers that have to be converted or made smaller are embedded again, since
+  another encoder gives other bytes. MP3 peaks can differ by one step of 16 bits.
+- Files imported with `--keep-tags` get disc 1 of 1 if nothing says which disc they
+  are, like those of a release with one disc. Turnip leaves the disc out.
+- An MP3 of a hidden track 0 gets track number 0, which turnip can't write.
+- MusicBrainz dates with unknown parts keep the known start: `1988-??-02` becomes
+  `1988`, and `????-03-05` is left out. Turnip writes them as they are.
+- The largest cover has the longest shorter side, not the most pixels. `fix` never
+  asks the Cover Art Archive.
+- A damaged cover file is an error, even if it could be embedded as it is.
+- `import` keeps every recompressed FLAC, even a larger one, and `fix` never
+  compresses.
+- `import` converts WAV and AIFF, so one beside the same track as a FLAC is an
+  error. So are other audio formats, which turnip copies like any other file.
+- `import` copies `.m3u` files but not hidden ones, and never removes the input.
+- Disc folders need no option, but have to be named like one.
+- `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` is kept.
 
 ## Books
 

@@ -193,19 +193,20 @@ fn checked(rendered: &str, ext: &str, ascii: bool) -> Result<String, String> {
 }
 
 /// Turnip's replacements, in order. They drop or soften what Windows and SMB
-/// refuse, and avoid hidden files and leading dashes.
+/// refuse, and avoid hidden files and leading dashes. Go's `\s` is only
+/// `[\t\n\f\r ]`, so other spaces stay as they are.
 static REPLACE: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     [
         (r"[\x{2018}\x{2019}]", "'"),
         (r#"[\x{201c}\x{201d}"]"#, "'"),
-        (r"\s+", " "),
-        (r"\s*::?\s*", " - "),
-        (r"\s+[\\/]\s+", " - "),
+        (r"[\t\n\f\r ]+", " "),
+        (r"[\t\n\f\r ]*::?[\t\n\f\r ]*", " - "),
+        (r"[\t\n\f\r ]+[\\/][\t\n\f\r ]+", " - "),
         (r"[\\/]", "-"),
         (r"[<>?*|\x00-\x1f]", ""),
         (r" {2,}", " "),
-        (r"^[\s.]+", ""),
-        (r"[\s.]+$", ""),
+        (r"^[\t\n\f\r .]+", ""),
+        (r"[\t\n\f\r .]+$", ""),
         (r"^-", "_"),
     ]
     .map(|(pattern, with)| (Regex::new(pattern).unwrap(), with))
@@ -215,8 +216,11 @@ static REPLACE: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 /// Spells a name in ASCII, as in "Agaetis" for "Ágætis". A symbol becomes its
 /// name, set apart from the letters beside it: "I❤NY" is "I Heart NY".
 fn to_ascii(name: &str) -> String {
+    // Not `is_alphanumeric`, which has more than turnip's, such as "½".
+    static ALPHANUMERIC: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\p{L}\p{Nd}]").unwrap());
     let mut out = String::new();
-    let mut chars = name.chars().peekable();
+    let mut chars = name.chars();
     while let Some(c) = chars.next() {
         let ascii = any_ascii::any_ascii_char(c);
         let symbol = ascii
@@ -238,7 +242,7 @@ fn to_ascii(name: &str) -> String {
             out.push_str(&first.to_ascii_uppercase());
             out.push_str(rest);
         }
-        if chars.peek().is_some_and(|c| c.is_alphanumeric()) {
+        if ALPHANUMERIC.is_match(chars.as_str()) {
             out.push(' ');
         }
     }
@@ -298,6 +302,29 @@ mod tests {
         }
     }
 
+    /// Turnip's patterns only match ASCII spaces.
+    #[test]
+    fn unicode_spaces_are_kept() {
+        for (name, want, ascii) in [
+            ("Wide\u{3000}Space", "Wide\u{3000}Space", "Wide Space"),
+            ("\u{3000}Lead", "\u{3000}Lead", "Lead"),
+            ("Trail\u{3000}", "Trail\u{3000}", "Trail"),
+            ("Trail.\u{a0}", "Trail.\u{a0}", "Trail"),
+            ("A\u{a0}: B", "A\u{a0} - B", "A - B"),
+            ("A\u{2009}/\u{2009}B", "A\u{2009}-\u{2009}B", "A - B"),
+            (
+                "Two\u{3000}\u{3000}Wide",
+                "Two\u{3000}\u{3000}Wide",
+                "Two Wide",
+            ),
+            ("Tab\t\u{b}\u{c}\r\nEnd", "Tab End", "Tab End"),
+            ("A\u{b}B", "AB", "AB"),
+        ] {
+            assert_eq!(checked(name, "", false).unwrap(), want, "{name:?}");
+            assert_eq!(checked(name, "", true).unwrap(), ascii, "{name:?}");
+        }
+    }
+
     /// Cases from turnip's `TestASCII`.
     #[test]
     fn ascii_matches_turnip() {
@@ -311,6 +338,8 @@ mod tests {
             ("I\u{2764}NY", "I Heart NY"),
             ("I \u{2764}\u{fe0f} NY", "I Heart NY"),
             ("(\u{271d})", "(Cross)"),
+            ("\u{2764}\u{e9}", "Heart e"),
+            ("\u{2764}\u{b2}", "Heart2"),
             ("\u{2605}", "_"),
             ("?", "_"),
         ] {

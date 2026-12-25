@@ -175,6 +175,52 @@ fn the_tags_can_name_the_release() {
     assert_eq!(requests.len(), 1, "{requests:?}");
 }
 
+/// The first of several values decides, whatever the others say.
+#[test]
+fn matching_uses_first_values() {
+    let server = Server::new();
+    let release = [("MUSICBRAINZ_ALBUMID", ID), ("MUSICBRAINZ_ALBUMID", OTHER)];
+    let first = [
+        ("TRACKNUMBER", "1/2"),
+        ("TRACKNUMBER", "2"),
+        ("DISCNUMBER", "2"),
+        ("DISCNUMBER", "1"),
+    ];
+    let second = [
+        ("MUSICBRAINZ_RELEASETRACKID", "rt-2"),
+        ("MUSICBRAINZ_RELEASETRACKID", "rt-1"),
+    ];
+    let third = [
+        ("MUSICBRAINZ_TRACKID", "rec-1"),
+        ("MUSICBRAINZ_TRACKID", "rec-3"),
+    ];
+    for ext in ["flac", "mp3"] {
+        let library = Library::new(MUSIC);
+        for (i, own) in [&first[..], &second, &third].iter().enumerate() {
+            let tags = [&release[..], own].concat();
+            let (path, tone) = (format!("../rip/{i}.{ext}"), i as i16 + 1);
+            match ext {
+                "flac" => drop(library.flac(&path, tone, &tags)),
+                _ => library.mp3(&path, tone, &tags),
+            }
+        }
+        let args = ["import", "--yes", "../rip"];
+        let out = server.run(&library, &args).unwrap();
+        for (i, name) in ["2.01. Third", "1.02. Second", "1.01. First"]
+            .iter()
+            .enumerate()
+        {
+            let renamed = format!("- {i}.{ext}\n    + {name}.{ext}\n");
+            assert!(out.contains(&renamed), "{renamed}: {out}");
+        }
+        assert!(
+            out.contains(&format!("mb_albumid:\n    - {ID}\n    - {OTHER}\n")),
+            "{out}"
+        );
+        library.assert_settled();
+    }
+}
+
 #[test]
 fn yes_never_picks_a_match() {
     let (library, server) = (rip(), Server::new());
@@ -318,6 +364,49 @@ fn kept_tags_become_overrides() {
     assert!(
         tags.contains(&"MUSICBRAINZ_TRACKID=rec-9".into()),
         "{tags:?}"
+    );
+}
+
+/// A field that holds one value keeps the first of several, and the review
+/// shows them all, even for one that it usually only counts.
+#[test]
+fn kept_tags_with_several_values() {
+    let library = Library::new(MUSIC);
+    let server = Server::new();
+    let tags = [
+        ("ALBUM", "Demo"),
+        ("ALBUMARTIST", "Me"),
+        ("ALBUMARTISTSORT", "Me, Sorted"),
+        ("ALBUMARTISTSORT", "You, Sorted"),
+        ("ARTIST", "Me"),
+        ("ARTIST", "You"),
+        ("COMPILATION", "1"),
+        ("COMPILATION", "0"),
+        ("GENRE", "Noise"),
+        ("GENRE", "Drone"),
+        ("TITLE", "One"),
+        ("TITLE", "Uno"),
+        ("TRACKNUMBER", "3/9"),
+        ("TRACKNUMBER", "4"),
+    ];
+    library.flac("../rip/01. x.flac", 1, &tags);
+    let args = ["import", "--yes", "--keep-tags", "../rip"];
+    let out = server.run(&library, &args).unwrap();
+    for shown in [
+        "albumartist_sort:\n    - Me, Sorted\n    - You, Sorted\n    + Me, Sorted\n",
+        "artist:\n    - Me\n    - You\n    + Me\n",
+        "genre:\n    - Noise\n    - Drone\n    + Noise\n",
+        "title:\n    - One\n    - Uno\n    + One\n",
+    ] {
+        assert!(out.contains(shown), "{shown}: {out}");
+    }
+    library.assert_settled();
+    assert_eq!(
+        library.read("Me/Demo/.jeeves/overrides.toml"),
+        "[item]\nalbum = \"Demo\"\nalbumartist = \"Me\"\n\
+         albumartist_sort = \"Me, Sorted\"\ngenre = \"Noise\"\n\
+         compilation = true\nartist = \"Me\"\ndisc = 1\n\n\
+         [file.1-03]\ntitle = \"One\"\nnumber = 3\n"
     );
 }
 

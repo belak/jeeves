@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::diff::Change;
 use super::preview::INDENT;
-use super::{FileKey, Masked, Preview, Schema, Unused, Value};
+use super::{FileKey, Masked, Preview, Schema, Type, Unused, Value};
 
 /// One change as drawn, for every file that has it.
 struct Entry<'a> {
@@ -28,8 +28,14 @@ pub fn render(
     let mut hidden = 0;
     for change in changes {
         let entry = entry(change);
-        let detail = schema.field(entry.name).is_some_and(|f| f.detail);
-        if detail && !all && !entry.after.is_empty() {
+        let def = schema.field(entry.name);
+        let detail = def.is_some_and(|f| f.detail);
+        // A field that holds one value loses the others of several, but not
+        // copies of the same one.
+        let loses = entry.after.is_empty()
+            || entry.before.windows(2).any(|pair| pair[0] != pair[1])
+                && def.is_some_and(|f| f.ty != Type::List);
+        if detail && !all && !loses {
             hidden += 1;
             continue;
         }
@@ -282,6 +288,7 @@ pub fn printable(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{FieldDef, Role, Scope};
 
     #[test]
     fn images_are_sent_in_chunks() {
@@ -303,6 +310,47 @@ mod tests {
                  \x1b_Gq=2,m=0;AA=={end}"
             )
         );
+    }
+
+    /// Bookkeeping is only shown if a value would be lost, which a copy of
+    /// the same one isn't.
+    #[test]
+    fn copies_of_a_value_are_not_lost() {
+        let def = |name, role| FieldDef {
+            name,
+            ty: Type::Text,
+            scope: Scope::File,
+            role,
+            required: false,
+            detail: true,
+        };
+        let schema = Schema {
+            fields: Box::leak(Box::new([
+                def("id", Role::Stored),
+                def("gain", Role::Measured),
+            ])),
+            settings: &[],
+        };
+        for (field, before, after, shown) in [
+            ("id", &["A", "A"][..], "A", false),
+            ("id", &["A", "A"], "B", false),
+            ("id", &["A", "B"], "A", true),
+            ("id", &["A", "A", "B"], "A", true),
+            ("gain", &["-1 dB", "-1 dB"], "-2 dB", false),
+            ("gain", &["-1 dB", "-3 dB"], "-2 dB", true),
+        ] {
+            let list = before.iter().map(|s| s.to_string()).collect();
+            let change = Change::Set {
+                file: Some(FileKey("1".into())),
+                field,
+                before: Some(Value::List(list)),
+                after: Some(Value::Text(after.into())),
+            };
+            let path = Path::new("item");
+            let out = render(&schema, path, &[change], &[], false);
+            assert_eq!(!out.contains("not shown"), shown, "{before:?}: {out}");
+            assert_eq!(out.contains(field), shown, "{before:?}: {out}");
+        }
     }
 
     #[test]

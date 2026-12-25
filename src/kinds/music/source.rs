@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use super::matching::{self, Fit, position, text};
 use super::musicbrainz::{self as mb, Id};
-use super::{Format, coverart, flac, mp3, pcm};
+use super::{Format, Music, coverart, flac, mp3, pcm, tags};
 use crate::core::{
-    Candidate, Data, Entry, Error, Fields, FileKey, InputFile, Offer, Part,
-    Result, Source, Value,
+    Candidate, Data, Entry, Error, Fields, FileKey, InputFile, Kind, Offer,
+    Part, Result, Source, Value,
 };
 use crate::kinds::picture;
 
@@ -68,7 +68,7 @@ impl Source for MusicBrainz {
     }
 
     fn identify(&self, files: &[InputFile]) -> Option<String> {
-        self.parse_id(common(files, "mb_albumid")?)
+        self.parse_id(common(&first_values(files), "mb_albumid")?)
     }
 
     fn search_help(&self) -> &'static str {
@@ -80,6 +80,7 @@ impl Source for MusicBrainz {
         files: &[InputFile],
         text: Option<&str>,
     ) -> Result<Vec<Candidate>> {
+        let files = &first_values(files);
         let found = match text.map(|text| (text, mb::parse_id(text))) {
             Some((_, Some(Id::Group(id)))) => mb::search_group(&id)?,
             Some((text, _)) => {
@@ -155,14 +156,14 @@ impl Source for MusicBrainz {
         files: &[InputFile],
         parts: &[Part],
     ) -> Vec<Option<usize>> {
-        matching::assign(files, parts)
+        matching::assign(&first_values(files), parts)
     }
 
     fn describe(&self, files: &[InputFile]) -> Result<Vec<(FileKey, Fields)>> {
         let mut seen = BTreeSet::new();
-        let describe = |file: &InputFile| {
+        let describe = |file: InputFile| {
             let name = file.name.display();
-            let place = position(file);
+            let place = position(&file);
             let Some(number) = place.number else {
                 return Err(Error::Other(format!(
                     "no track number in the tags or name: {name}"
@@ -175,7 +176,7 @@ impl Source for MusicBrainz {
                     "another file is disc {disc}, track {number} too: {name}"
                 )));
             }
-            let mut fields = file.fields.clone();
+            let mut fields = file.fields;
             fields.insert("disc".into(), Value::Int(disc));
             fields.insert("number".into(), Value::Int(number));
             if let Some(title) = place.title {
@@ -186,8 +187,17 @@ impl Source for MusicBrainz {
                 .retain(|name, _| !name.starts_with("mb_") && name != "discs");
             Ok((key, fields))
         };
-        files.iter().map(describe).collect()
+        first_values(files).into_iter().map(describe).collect()
     }
+}
+
+/// The files with only the first value of each field that holds one.
+fn first_values(files: &[InputFile]) -> Vec<InputFile> {
+    let mut files = files.to_vec();
+    for file in &mut files {
+        tags::keep_first(&mut file.fields, Music.schema());
+    }
+    files
 }
 
 /// The text that every file has in a field.

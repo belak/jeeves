@@ -91,6 +91,20 @@ fn parse(def: &FieldDef, values: Vec<String>) -> Value {
     any(values)
 }
 
+/// Reduces fields that hold one value, but were read with several, to the
+/// first.
+pub fn keep_first(fields: &mut Fields, schema: &Schema) {
+    for (name, value) in fields {
+        if let Some(def) = schema.field(name)
+            && def.ty != Type::List
+            && let Value::List(values) = value
+        {
+            values.truncate(1);
+            *value = parse(def, std::mem::take(values));
+        }
+    }
+}
+
 pub fn any(mut values: Vec<String>) -> Value {
     if values.len() == 1 {
         Value::Text(values.remove(0))

@@ -389,7 +389,10 @@ pub(super) fn resolve(
 ) -> Result<Item> {
     let mut item = normalize(library, source, overrides)?;
     override_fields(&mut item, overrides);
-    Ok(library.kind.derive(item))
+    let mut item = library.kind.derive(item);
+    // `derive` can raise the source's values, but not the user's.
+    override_fields(&mut item, overrides);
+    Ok(item)
 }
 
 /// What an item should be, from the metadata source's values.

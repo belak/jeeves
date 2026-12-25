@@ -43,7 +43,7 @@ pub trait Kind: Sync {
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
 
     /// Fills in the fields calculated from others. Runs after overrides, so
-    /// that they count.
+    /// that they count, but can't change an overridden field.
     fn derive(&self, item: Item) -> Item;
 
     /// Fills in what depends on the files themselves, such as a cover or a

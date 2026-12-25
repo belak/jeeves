@@ -81,7 +81,8 @@ static SCHEMA: Schema = Schema {
             field("original_year", Type::Int, Scope::Item),
         ),
         field("compilation", Type::Bool, Scope::Item),
-        // The release's disc count. Without one, the highest disc number.
+        // The release's disc count, or the highest disc number if that is more
+        // and this isn't overridden.
         detail(field("discs", Type::Int, Scope::Item)),
         detail(field("mb_albumid", Type::Text, Scope::Item)),
         detail(field("mb_albumartistid", Type::List, Scope::Item)),
@@ -239,9 +240,14 @@ impl Kind for Music {
         }
 
         if let Some(last) = discs.into_iter().flatten().max() {
-            item.fields
+            let discs = item
+                .fields
                 .entry("discs".into())
                 .or_insert(Value::Int(last));
+            // An override can move a file to a disc the release doesn't have.
+            if let Value::Int(discs) = discs {
+                *discs = last.max(*discs);
+            }
         }
         for (date, name) in
             [("date", "year"), ("original_date", "original_year")]
@@ -497,5 +503,14 @@ mod tests {
         // One disc of a set of three.
         let set = item(fields([("discs", Value::Int(3))]), [track(1, 1)]);
         assert_eq!(Music.derive(set).fields["discs"], Value::Int(3));
+
+        // Discs 1 and 3 of a release with two. Track totals are counts, so
+        // a gap in the numbers doesn't matter.
+        let tracks = [track(1, 1), track(1, 4), track(3, 1)];
+        let gap = item(fields([("discs", Value::Int(2))]), tracks);
+        let got = Music.derive(gap);
+        assert_eq!(got.fields["discs"], Value::Int(3));
+        let counts = got.files.iter().map(|f| &f.fields["disc_tracks"]);
+        assert!(counts.eq(&[2, 2, 1].map(Value::Int)));
     }
 }

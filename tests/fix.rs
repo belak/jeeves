@@ -165,6 +165,63 @@ fn files_can_swap_names() {
     assert!(library.tags(FIRST).contains(&"TITLE=So What".into()));
 }
 
+/// A release with one disc, whose tracks have the same title and number once
+/// the second is moved to a disc 2.
+fn moved_to_disc_2(item: &str) -> Library {
+    let library = settled();
+    let lock = format!("{ALBUM}/.jeeves/lock.toml");
+    let text = library.read(&lock);
+    let text = text.replace("[item]\n", "[item]\ndiscs = 1\n");
+    library.write(&lock, text.replace("Blue in Green\"\n", "So What\"\n"));
+    library.write(
+        &format!("{ALBUM}/.jeeves/overrides.toml"),
+        format!("[item]\n{item}[file.\"1-02\"]\ndisc = 2\nnumber = 1\n"),
+    );
+    library
+}
+
+#[test]
+fn a_track_can_move_to_a_disc_the_release_lacks() {
+    let library = moved_to_disc_2("");
+    library.fix(".");
+    for disc in ["1", "2"] {
+        let tags = library.tags(&format!("{ALBUM}/{disc}.01. So What.flac"));
+        for tag in [
+            &format!("DISCNUMBER={disc}"),
+            "DISCTOTAL=2",
+            "TITLE=So What",
+            "TRACKNUMBER=1",
+            "TRACKTOTAL=1",
+        ] {
+            assert!(tags.contains(&tag.into()), "{tag}: {tags:?}");
+        }
+    }
+}
+
+#[test]
+fn an_overridden_disc_count_is_used_as_it_is() {
+    let library = moved_to_disc_2("discs = 5\n");
+    library.fix(".");
+    let tags = library.tags(&format!("{ALBUM}/2.01. So What.flac"));
+    assert!(tags.contains(&"DISCTOTAL=5".into()), "{tags:?}");
+
+    // One that is too low counts too, so the names leave out the disc.
+    let library = moved_to_disc_2("discs = 1\n");
+    let err = library.run(".").unwrap_err();
+    assert!(
+        err.contains("would both be named 01. So What.flac"),
+        "{err}"
+    );
+    let path = format!("{ALBUM}/.jeeves/overrides.toml");
+    let text = library.read(&path);
+    library.write(&path, text + "title = \"Other\"\n");
+    library.fix(".");
+    let tags = library.tags(&format!("{ALBUM}/01. Other.flac"));
+    for tag in ["DISCNUMBER=2", "DISCTOTAL=1"] {
+        assert!(tags.contains(&tag.into()), "{tag}: {tags:?}");
+    }
+}
+
 #[test]
 fn letter_case_can_change() {
     let library = settled();
