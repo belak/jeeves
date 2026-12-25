@@ -721,9 +721,9 @@ mod tests {
 
         let start = Instant::now();
         assert!(get("a").unwrap().is_some());
-        // Answered from memory.
+        // Answered from memory. Another request would use up a status, and "b"
+        // would get the 404.
         assert!(get("a").unwrap().is_some());
-        assert!(start.elapsed() < interval);
         assert!(get("b").unwrap().is_some());
         assert!(start.elapsed() >= interval * 2);
         assert!(get("c").unwrap().is_none());
