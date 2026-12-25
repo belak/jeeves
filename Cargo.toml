@@ -1,0 +1,19 @@
+[package]
+name = "jeeves"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Keeps folders of media matching their metadata"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+lofty = "0.26"
+minijinja = "3.1"
+quick-xml = "0.43"
+regex = "1"
+toml_edit = "0.25"
+unicode-normalization = "0.1"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

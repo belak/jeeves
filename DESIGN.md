@@ -4,7 +4,7 @@ Jeeves is a command-line tool that keeps folders of media matching their
 metadata. It imports music, books, and eventually video into a tidy archive,
 and builds smaller converted copies for players and e-readers.
 
-Status: design only, nothing is built yet. Anything marked *(proposed)* fills
+Status: the first milestone is built. Anything marked *(proposed)* fills
 a gap and hasn't been discussed in detail.
 
 The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
@@ -56,7 +56,7 @@ and shouldn't be built yet.
 
 ```
 current = read(folder)
-desired = name(override(normalize(lockfile)))
+desired = name(derive(override(normalize(lockfile))))
 changes = diff(current, desired)
 apply(changes)              # after approval
 ```
@@ -68,6 +68,10 @@ For example, with the genre set as an override:
 | Album | Kind Of Blue | Kind of Blue | yes |
 | Genre | *(none)* | Jazz | yes |
 | Date | 1959 | 1959 | no |
+
+Deriving fills in fields that are calculated from others, such as `year` from
+`date` and the number of tracks on a disc. It comes after the overrides so that
+changing a date also changes the year.
 
 Everything needed to work out the changes is gathered while reading, so
 nothing is "known after apply". ReplayGain is measured at this point, cached
@@ -120,10 +124,12 @@ file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {
 
 Templates use Jinja syntax through MiniJinja. Each level is rendered and made
 safe separately, so a `/` in a title can't create a folder. Field names not in
-the schema are errors. A field the item doesn't have is empty, and a name that
-comes out empty is an error. Two files with the same name are an error too.
-Templates should stick to values, `if`, and simple filters. The file extension
-is added automatically.
+the schema are errors, even in a branch that isn't taken. Folder templates can
+only use fields that describe the whole item. A field the item doesn't have is
+empty, and a name that comes out empty is an error. So is a missing field that
+the kind requires, such as a title, since `03. ` isn't empty but is still wrong.
+Two files with the same name are an error too. Templates should stick to values,
+`if`, and simple filters. The file extension is added automatically.
 
 ### lock.toml
 
@@ -146,8 +152,16 @@ name = "03. Blue in Green.flac"
 hash = "flac-md5:60303ae22b998861bce3b28f33eec1be"
 metadata_id = "..."
 title = "Blue in Green"
+artist_credit = ["Miles Davis"]
+disc = 1
 number = 3
 ```
+
+Some values are stored in more detail than files hold, because normalizing needs
+it. `artist_credit` alternates names and the phrases that join them, as in
+`["A", " feat. ", "B"]`. The joined text isn't enough to find the featured
+artists again: "Little Feat & Friends" has none. Overrides and templates use
+`artist`, which is made from it.
 
 Each file has a **key**, such as `1-03` (disc 1, track 3) or `s01e03` (season 1,
 episode 3). Jeeves picks it at import from the file's position, and it never
@@ -205,6 +219,12 @@ genre = "Jazz"
 [file."1-03"]   # Blue in Green
 composer = "Bill Evans"
 ```
+
+From weakest to strongest, a file's value comes from the lockfile's `[item]`, the
+lockfile's entry for the file, the overrides' `[item]`, and the overrides' entry
+for the file. So `artist` under `[item]` applies to every track, although the
+lockfile has one for each. Fields that always differ by file, such as `title`,
+can't be set under `[item]`.
 
 A key that isn't in the lockfile is an error. Setting a field to an empty value
 clears it. Removing the line goes back to the lockfile's value.
@@ -393,7 +413,8 @@ replaces.
   Every file embeds a copy up to 1024 pixels. Without one, use the largest of
   the embedded covers and the Cover Art Archive's.
 - **File names:** use turnip's replacement rules for characters that Windows and
-  SMB don't allow.
+  SMB don't allow, and its length limits. These are in core, since every kind
+  needs them.
 - **Disc folders:** an input split into `CD1/`, `CD2/` becomes one item.
 
 ## Code
@@ -419,17 +440,23 @@ kind.
 
 ```rust
 pub struct Item {
-    pub fields: Fields,     // name -> values
+    pub path: PathBuf,      // the folder, relative to the library
+    pub fields: Fields,     // name -> value
     pub files: Vec<File>,
 }
 
 pub struct File {
     pub key: FileKey,
-    pub name: PathBuf,
-    pub hash: ContentHash,
-    pub fields: Fields,
+    pub name: String,
+    pub fields: Fields,     // win over the item's
+    pub extra: Vec<(String, Value)>,
 }
 ```
+
+Files are read one at a time, and each holds its own copy of the album's name, so
+what is read goes in the file's `fields`. Core compares the value that applies to
+each file, and shows a change once when it is the same for all of them. `extra`
+holds what a file has outside the schema that writing would remove.
 
 Core needs fields by name to apply overrides, compare, display, and save them.
 Inside a kind, real types such as `Album` and `Book` are used for matching and
@@ -437,33 +464,44 @@ normalizing, then converted at the edge.
 
 ### Kinds
 
-A sketch, to be settled by the first milestone:
-
 ```rust
 pub trait Kind {
-    fn schema(&self) -> &Schema;
-    fn read(&self, dir: &Path) -> Result<Item>;
+    fn schema(&self) -> &'static Schema;
+    fn read(&self, path: &Path) -> Result<FileData>;
+    fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
+    fn derive(&self, item: Item) -> Item;
+
+    // Still a sketch, for later milestones:
     fn convert(&self, input: &Path, staging: &Path) -> Result<()>;
     fn search(&self, current: &Item) -> Result<Vec<Candidate>>;
     fn fetch(&self, id: &MetadataId) -> Result<Item>;
-    fn normalize(&self, item: Item) -> Result<Item>;
     fn write(&self, path: &Path, file: &File) -> Result<()>;
 }
 ```
 
-The schema lists a kind's fields and their types. Core rejects fields that
+`read` takes one file rather than the folder, because only the lockfile knows
+which files are managed and what their keys are. It returns the file's fields, and
+its hash only if that is quick to read.
+
+The schema lists a kind's fields and their types, which ones describe the whole
+item, which are required, which are calculated, and the settings `[normalize]`
+accepts. Core rejects fields that
 aren't in it, which catches typos in overrides and templates.
 
 ### Changes
 
 ```rust
 pub enum Change {
-    Set { file: Option<PathBuf>, field: Field, before: Value, after: Value },
-    Rename { from: PathBuf, to: PathBuf },
-    Remove { path: PathBuf },
+    Set { file: Option<FileKey>, field: &'static str,
+          before: Option<Value>, after: Option<Value> },
+    Drop { file: FileKey, name: String, value: Value },
+    Rename { file: Option<FileKey>, from: PathBuf, to: PathBuf },
 }
 ```
 
+- A change without a file is to the whole item, and renaming the item moves its
+  folder.
+- `Drop` is a tag outside the schema, which has no field to set.
 - Changes hold data, never display text. One renderer draws them for every
   command.
 - Match quality, such as track lengths against the release, is evidence. It is
@@ -499,8 +537,10 @@ can be replaced.
 | FLAC decoding | `symphonia` |
 | Loudness | `ebur128` |
 | HTTP | `ureq` |
-| Config | `serde`, `toml_edit` |
+| Config | `toml_edit` |
 | Templates | `minijinja` |
+| File names | `regex`, `unicode-normalization` |
+| EPUB | `zip`, `quick-xml` |
 | Command line | `clap` |
 | FLAC encoding | `flac`, then verify the audio MD5 |
 | MP3 encoding | `lame` |
@@ -569,10 +609,12 @@ Each milestone is usable or testable by itself. Stop after each one for review.
 
 1. **Compare, without writing.** Read, normalize, and diff one album and one
    EPUB, from hand-written lockfiles. Done when both convert to and from `Item`
-   without special cases in core. Keep the EPUB as a permanent test, so core
+   without special cases in core. `fix --dry-run ITEM` shows the result, for
+   FLAC only. Keep the EPUB as a permanent test, so core
    doesn't drift towards music.
-2. **`init`, `status`, and `fix` for music**, with safe writes and the review
-   screen. Done when the settled, crash, and no-guessing tests pass.
+2. **`init`, `status`, and `fix` for music**, including MP3, with safe writes
+   and the review screen. Done when the settled, crash, and no-guessing tests
+   pass.
 3. **`import`, `edit`, `update`, and `rm` for music**, with MusicBrainz.
    Done when an album can go from a rip to a settled item.
 4. **Cover art, ReplayGain, and compression.** Done when every difference from

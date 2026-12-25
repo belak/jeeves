@@ -1,0 +1,350 @@
+//! Reads the TOML files in `.jeeves` folders.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use toml_edit::{Document, TableLike};
+
+use super::names::Names;
+use super::{
+    ContentHash, Error, Fields, File, FileKey, Item, Kind, Result, Role,
+    Schema, Scope, Value,
+};
+
+pub const DIR: &str = ".jeeves";
+const VERSION: i64 = 1;
+
+/// Finds a kind by the name library.toml gives it.
+pub type FindKind = fn(&str) -> Option<&'static dyn Kind>;
+
+pub struct Library {
+    pub root: PathBuf,
+    pub kind: &'static dyn Kind,
+    pub normalize: BTreeMap<String, String>,
+    pub names: Names,
+}
+
+impl Library {
+    /// Finds the library holding `start`, looking upward from it.
+    pub fn find(start: &Path, find_kind: FindKind) -> Result<Self> {
+        let start = fs::canonicalize(start).map_err(|e| Error::io(start, e))?;
+        let root = start
+            .ancestors()
+            .find(|dir| dir.join(DIR).join("library.toml").is_file())
+            .ok_or_else(|| Error::invalid(&start, "not inside a library"))?;
+        Self::load(root, find_kind)
+    }
+
+    fn load(root: &Path, find_kind: FindKind) -> Result<Self> {
+        let path = root.join(DIR).join("library.toml");
+        let doc = parse(&path)?;
+        let top = Section::top(&path, &doc)?;
+        top.only(&["version", "kind", "normalize", "names"])?;
+
+        let name = top.string("kind")?;
+        let kind = find_kind(&name)
+            .ok_or_else(|| top.error(format!("unknown kind: {name}")))?;
+        let schema = kind.schema();
+
+        let names = top
+            .table("names")?
+            .ok_or_else(|| top.error("names is missing"))?;
+        names.only(&["path", "file"])?;
+        let folders = names
+            .table
+            .get("path")
+            .and_then(|v| v.as_array())
+            .and_then(|a| {
+                a.iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .filter(|folders| !folders.is_empty())
+            .ok_or_else(|| names.error("path must be a list of templates"))?;
+        let file = names.string("file")?;
+        let names =
+            Names::new(&folders, &file, schema).map_err(|e| names.error(e))?;
+
+        Ok(Library {
+            root: root.to_owned(),
+            kind,
+            normalize: settings(&top, schema)?,
+            names,
+        })
+    }
+
+    /// Finds the item holding `start`, as a path relative to the root.
+    pub fn find_item(&self, start: &Path) -> Result<PathBuf> {
+        let start = fs::canonicalize(start).map_err(|e| Error::io(start, e))?;
+        start
+            .ancestors()
+            .take_while(|dir| *dir != self.root)
+            .find(|dir| dir.join(DIR).join("lock.toml").is_file())
+            .and_then(|dir| dir.strip_prefix(&self.root).ok())
+            .map(Path::to_owned)
+            .ok_or_else(|| Error::invalid(&start, "not inside an item"))
+    }
+}
+
+/// An item's lock.toml.
+pub struct Lock {
+    /// The metadata source's values, before normalizing.
+    pub item: Item,
+    pub hashes: BTreeMap<FileKey, ContentHash>,
+}
+
+impl Lock {
+    pub fn load(root: &Path, item: &Path, schema: &Schema) -> Result<Self> {
+        let path = root.join(item).join(DIR).join("lock.toml");
+        let doc = parse(&path)?;
+        let top = Section::top(&path, &doc)?;
+        top.only(&["version", "metadata", "fetched", "item", "file"])?;
+        top.string("metadata")?;
+
+        let mut files = Vec::new();
+        let mut hashes = BTreeMap::new();
+        let mut seen = HashSet::new();
+        for (key, section) in top.files()? {
+            let name = section.string("name")?;
+            if !is_file_name(&name) {
+                return Err(section.error("name must be a plain file name"));
+            }
+            if !seen.insert(name.clone()) {
+                return Err(section.error("another file has the same name"));
+            }
+            let hash = ContentHash::parse(&section.string("hash")?)
+                .ok_or_else(|| section.error("hash isn't valid"))?;
+            hashes.insert(key.clone(), hash);
+
+            let reserved = ["name", "hash", "metadata_id"];
+            files.push(File {
+                key,
+                name,
+                fields: section.lock_fields(schema, &reserved)?,
+                extra: Vec::new(),
+            });
+        }
+        if files.is_empty() {
+            return Err(top.error("no files are listed"));
+        }
+
+        let fields = match top.table("item")? {
+            Some(section) => {
+                let fields = section.lock_fields(schema, &[])?;
+                section.no_file_fields(schema, fields.keys())?;
+                fields
+            }
+            None => Fields::new(),
+        };
+        Ok(Lock {
+            item: Item {
+                path: item.to_owned(),
+                fields,
+                files,
+            },
+            hashes,
+        })
+    }
+}
+
+/// An item's overrides.toml. An empty value clears the field.
+#[derive(Default)]
+pub struct Overrides {
+    pub item: Fields,
+    pub files: BTreeMap<FileKey, Fields>,
+    pub normalize: BTreeMap<String, String>,
+    pub names: Fields,
+}
+
+impl Overrides {
+    /// Reads the overrides of the item `lock` belongs to, if it has any.
+    pub fn load(root: &Path, lock: &Lock, schema: &Schema) -> Result<Self> {
+        let path = root.join(&lock.item.path).join(DIR).join("overrides.toml");
+        if !path.try_exists().map_err(|e| Error::io(&path, e))? {
+            return Ok(Self::default());
+        }
+        let doc = parse(&path)?;
+        // The user writes this file, so its version is optional.
+        let top = Section {
+            path: &path,
+            name: String::new(),
+            table: doc.as_table(),
+        };
+        top.only(&["item", "file", "normalize", "names"])?;
+
+        let mut out = Overrides {
+            normalize: settings(&top, schema)?,
+            ..Self::default()
+        };
+        if let Some(section) = top.table("item")? {
+            out.item = section.fields(schema, &[], &[Role::Stored])?;
+            section.no_file_fields(schema, out.item.keys())?;
+        }
+        if let Some(section) = top.table("names")? {
+            let roles = [Role::Stored, Role::Derived, Role::NameOnly];
+            out.names = section.fields(schema, &[], &roles)?;
+            section.no_file_fields(schema, out.names.keys())?;
+        }
+        for (key, section) in top.files()? {
+            if !lock.hashes.contains_key(&key) {
+                return Err(section.error("no such file in the lockfile"));
+            }
+            let fields = section.fields(schema, &[], &[Role::Stored])?;
+            out.files.insert(key, fields);
+        }
+        Ok(out)
+    }
+}
+
+fn parse(path: &Path) -> Result<Document<String>> {
+    let text = fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
+    Document::parse(text).map_err(|e| Error::invalid(path, e))
+}
+
+/// Whether a name stays inside the folder it is joined to.
+fn is_file_name(name: &str) -> bool {
+    !matches!(name, "" | "." | ".." | DIR) && !name.contains(['/', '\\', '\0'])
+}
+
+fn settings(
+    top: &Section,
+    schema: &Schema,
+) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let Some(section) = top.table("normalize")? else {
+        return Ok(out);
+    };
+    for (name, _) in section.table.iter() {
+        let value = section.string(name)?;
+        schema
+            .check_setting(name, &value)
+            .map_err(|e| section.error(e))?;
+        out.insert(name.to_owned(), value);
+    }
+    Ok(out)
+}
+
+/// A TOML table, with where it is for errors.
+struct Section<'a> {
+    path: &'a Path,
+    /// The table's heading, empty for the top level.
+    name: String,
+    table: &'a dyn TableLike,
+}
+
+impl<'a> Section<'a> {
+    /// The top level of a file, once its version is known to be supported.
+    fn top(path: &'a Path, doc: &'a Document<String>) -> Result<Self> {
+        let top = Section {
+            path,
+            name: String::new(),
+            table: doc.as_table(),
+        };
+        match top.table.get("version").and_then(|v| v.as_integer()) {
+            Some(VERSION) => Ok(top),
+            Some(v) => Err(top.error(format!("unsupported version: {v}"))),
+            None => Err(top.error("version is missing")),
+        }
+    }
+
+    fn error(&self, problem: impl std::fmt::Display) -> Error {
+        if self.name.is_empty() {
+            Error::invalid(self.path, problem)
+        } else {
+            Error::invalid(self.path, format!("[{}] {problem}", self.name))
+        }
+    }
+
+    fn only(&self, known: &[&str]) -> Result<()> {
+        match self.table.iter().find(|(k, _)| !known.contains(k)) {
+            Some((key, _)) => Err(self.error(format!("unknown key: {key}"))),
+            None => Ok(()),
+        }
+    }
+
+    fn string(&self, key: &str) -> Result<String> {
+        self.table
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| self.error(format!("{key} must be a string")))
+    }
+
+    fn table(&self, key: &str) -> Result<Option<Section<'a>>> {
+        let Some(value) = self.table.get(key) else {
+            return Ok(None);
+        };
+        let table = value
+            .as_table_like()
+            .ok_or_else(|| self.error(format!("{key} must be a table")))?;
+        Ok(Some(Section {
+            path: self.path,
+            name: key.to_owned(),
+            table,
+        }))
+    }
+
+    /// The `[file."KEY"]` tables, in the order written.
+    fn files(&self) -> Result<Vec<(FileKey, Section<'a>)>> {
+        let Some(files) = self.table("file")? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for (key, _) in files.table.iter() {
+            if let Some(mut section) = files.table(key)? {
+                section.name = format!("file.\"{key}\"");
+                out.push((FileKey(key.to_owned()), section));
+            }
+        }
+        Ok(out)
+    }
+
+    fn lock_fields(&self, schema: &Schema, skip: &[&str]) -> Result<Fields> {
+        let mut fields =
+            self.fields(schema, skip, &[Role::Stored, Role::Source])?;
+        fields.retain(|_, value: &mut Value| !value.is_empty());
+        Ok(fields)
+    }
+
+    /// Reads the table's keys as fields, leaving out those in `skip`.
+    fn fields(
+        &self,
+        schema: &Schema,
+        skip: &[&str],
+        roles: &[Role],
+    ) -> Result<Fields> {
+        let mut out = Fields::new();
+        for (name, value) in self.table.iter() {
+            if skip.contains(&name) {
+                continue;
+            }
+            let def = schema
+                .field(name)
+                .ok_or_else(|| self.error(format!("unknown field: {name}")))?;
+            if !roles.contains(&def.role) {
+                return Err(self.error(format!("{name} can't be set here")));
+            }
+            let value = def.parse(value).map_err(|e| self.error(e))?;
+            out.insert(name.to_owned(), value);
+        }
+        Ok(out)
+    }
+
+    /// Refuses fields that only make sense for a single file.
+    fn no_file_fields<'n>(
+        &self,
+        schema: &Schema,
+        names: impl IntoIterator<Item = &'n String>,
+    ) -> Result<()> {
+        for name in names {
+            let def = schema.field(name);
+            if def.is_some_and(|def| def.scope == Scope::File) {
+                return Err(
+                    self.error(format!("{name} must be set for each file"))
+                );
+            }
+        }
+        Ok(())
+    }
+}
