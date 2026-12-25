@@ -9,16 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use md5::{Digest, Md5};
 use toml_edit::{Date, Datetime};
 
-use super::apply::{Guard, apply_held};
+use super::apply::{Guard, apply_held, create};
 use super::cache::Cache;
 use super::config::{DIR, Lock, NO_METADATA, Overrides, Texts, toml_value};
 use super::diff::Change;
-use super::files::{Stat, crash_point, exists};
-use super::plan::{check_free, compare, desired, plan};
+use super::files::{self, Stat, crash_point, exists};
+use super::plan::{ask, check_free, compare, desired, plan};
 use super::update::{Length, compare_lengths};
 use super::{
     ContentHash, Entry, Error, Fields, File, FileKey, Folder, InputFile, Item,
-    Library, Result, Role, Scope, Source, Value, folders,
+    Library, NewFile, Result, Role, Scope, Source, Value, folders,
 };
 
 /// A folder of files to import, as read.
@@ -143,6 +143,10 @@ pub struct Import<'a> {
     overrides: Option<String>,
     /// Which input file each of the item's files is.
     order: Vec<usize>,
+    /// Files that are added to the input's.
+    new: Vec<NewFile>,
+    /// The input's files that aren't copied.
+    left_out: Vec<PathBuf>,
 }
 
 impl<'a> Import<'a> {
@@ -186,6 +190,7 @@ impl<'a> Import<'a> {
         }));
         let import = Self::new(
             library,
+            source,
             cache,
             input,
             files,
@@ -268,12 +273,13 @@ impl<'a> Import<'a> {
             hashes: BTreeMap::new(),
             ids: BTreeMap::new(),
         };
-        Self::new(library, cache, input, files, lock, Some(overrides))
+        Self::new(library, source, cache, input, files, lock, Some(overrides))
     }
 
     /// `files` holds the input file, key, and source fields of each file.
     fn new(
         library: &Library,
+        source: &dyn Source,
         cache: &Cache,
         input: &'a Input,
         files: Vec<(usize, FileKey, Fields)>,
@@ -327,7 +333,10 @@ impl<'a> Import<'a> {
                 })
                 .collect(),
         };
-        // The copy has the same files, so planning for it gives the same.
+        let mut warnings = Vec::new();
+        let id = &lock.metadata;
+        let offers =
+            ask(library, source, id, &beside, true, &parsed, &mut warnings);
         let paths: Vec<_> = files
             .iter()
             .map(|(i, _, _)| input.dir.join(&input.files[*i].name))
@@ -338,6 +347,8 @@ impl<'a> Import<'a> {
             item: &current,
             paths: &paths,
             others: &beside,
+            offers: offers.as_deref(),
+            importing: true,
             cache,
         };
         let (changes, additions) =
@@ -346,16 +357,20 @@ impl<'a> Import<'a> {
         for (file, desired) in lock.item.files.iter_mut().zip(&desired.files) {
             file.name.clone_from(&desired.name);
         }
+        warnings.extend(additions.warnings);
+        let left_out = additions.left_out.into_iter();
         Ok(Import {
             input,
             changes,
             target: desired.path,
             lengths: Vec::new(),
             absent: Vec::new(),
-            warnings: additions.warnings,
+            warnings,
             lock,
             overrides,
             order: files.into_iter().map(|(i, _, _)| i).collect(),
+            new: additions.files,
+            left_out: left_out.map(|file| file.name.into()).collect(),
         })
     }
 
@@ -401,7 +416,13 @@ impl<'a> Import<'a> {
                 .insert(file.key.clone(), library.kind.hash(&to)?);
         }
         for name in &self.input.others {
-            copy(&self.input.dir.join(name), &staged.join(name))?;
+            if !self.left_out.contains(name) {
+                copy(&self.input.dir.join(name), &staged.join(name))?;
+            }
+        }
+        let unfinished = files::create_staging(staged)?;
+        for new in &self.new {
+            create(staged, new, &unfinished)?;
         }
         let texts = Texts {
             lock: lock.to_text(library.kind.schema()),
@@ -413,15 +434,19 @@ impl<'a> Import<'a> {
         };
         texts.save(staged, &nothing)?;
 
-        // The copies already have their new names.
+        // The copies already have their new names, and the folder the files
+        // that were approved, so the item must need no others.
         let plan = plan(library, cache, &lock.item.path)?;
-        let same = |change: &&Change| !matches!(change, Change::Rename { .. });
+        let renamed =
+            |change: &&Change| matches!(change, Change::Rename { .. });
+        let added = |change: &&Change| matches!(change, Change::File { .. });
+        let approved = self.changes.iter();
         if plan.desired.path != self.target
             || !plan
                 .changes
                 .iter()
-                .filter(same)
-                .eq(self.changes.iter().filter(same))
+                .filter(|c| !renamed(c))
+                .eq(approved.filter(|c| !renamed(c) && !added(c)))
         {
             return Err(Error::Changed(self.input.dir.clone()));
         }

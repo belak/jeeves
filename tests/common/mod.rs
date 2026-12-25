@@ -3,6 +3,12 @@
 // Each test file uses its own part of this.
 #![allow(dead_code)]
 
+#[cfg(not(debug_assertions))]
+compile_error!(
+    "these tests need a debug build: a release build of jeeves ignores the \
+     fake servers, and would use the real MusicBrainz and Cover Art Archive"
+);
+
 pub mod musicbrainz;
 
 use std::collections::BTreeMap;
@@ -69,8 +75,9 @@ impl Library {
             .current_dir(&self.root)
             .env("XDG_CACHE_HOME", &self.cache)
             // Nothing listens here, so that a test which forgets the fake
-            // server can't reach the real one.
+            // server can't reach a real one.
             .env("JEEVES_MUSICBRAINZ_URL", "http://127.0.0.1:9")
+            .env("JEEVES_COVERART_URL", "http://127.0.0.1:9")
             .stdin(Stdio::null());
         command
     }

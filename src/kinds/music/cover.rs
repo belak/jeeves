@@ -23,6 +23,16 @@ pub const ART_CHOICES: &[&str] = &["album", "track"];
 /// What a file holds besides its fields, by name.
 type Extra = Vec<(String, Value)>;
 
+/// Whether the Cover Art Archive's front cover could become the cover file.
+pub fn wants_offers(
+    others: &[String],
+    importing: bool,
+    settings: &Settings,
+) -> bool {
+    settings[ART] != "track"
+        && (importing || !others.iter().any(|name| is_cover(name)))
+}
+
 /// Fills in the cover each file should embed.
 pub fn complete(
     folder: &Folder,
@@ -82,25 +92,47 @@ pub fn complete(
         })
     };
     let copy = match original {
-        Some((name, bytes)) => {
+        // The cover file of a folder to import is only the first candidate.
+        Some((name, bytes)) if !folder.importing => {
             let hash = Data::hash(&bytes);
-            copy(folder.cache, &hash, || Ok(bytes), held)?
-                .map_err(|e| unreadable(name, e))?
+            let copy = copy(folder.cache, &hash, || Ok(bytes), held)?;
+            Some(copy.map_err(|e| unreadable(name, e))?)
         }
-        None => match choose(folder, held, &mut out)? {
-            Some(copy) => copy,
-            None => {
-                // Without a cover, any other pictures are better than none.
-                for (file, now) in item.files.iter_mut().zip(&folder.item.files)
-                {
-                    keep_pictures(file, now);
-                }
-                return Ok(out);
-            }
-        },
+        // With a cover file, the archive would never be asked again.
+        None if !folder.importing && folder.offers.is_none() => None,
+        _ => choose(folder, held, &mut out)?,
+    };
+    if folder.importing && folder.offers.is_none() {
+        out.warnings.push(retry(folder, &out.files));
+    }
+    let Some(copy) = copy else {
+        // Without a cover, any other pictures are better than none.
+        for (file, now) in item.files.iter_mut().zip(&folder.item.files) {
+            keep_pictures(file, now);
+        }
+        return Ok(out);
     };
     item.fields.insert(COVER.into(), Value::Data(copy));
     Ok(out)
+}
+
+/// How to ask the Cover Art Archive again after an import that couldn't.
+fn retry(folder: &Folder, new: &[NewFile]) -> String {
+    let Some(NewFile { name, .. }) = new.first() else {
+        return "run `jeeves update` on the item to retry the download".into();
+    };
+    // Under another name, the cover still competes in its original size.
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let names = ["front", "folder", "album", "art"];
+    let mut names = names.iter().map(|stem| format!("{stem}.{ext}"));
+    let free = names.find(|name| {
+        !folder.others.iter().any(|n| n.eq_ignore_ascii_case(name))
+    });
+    let step = match free {
+        Some(free) => format!("rename the item's {name} to {free}"),
+        None => format!("move {name} out of the item"),
+    };
+    format!("to retry the download, {step} and run `jeeves update`")
 }
 
 /// Leaves a file's pictures as they are.
@@ -148,18 +180,28 @@ fn unreadable(name: &str, e: impl std::fmt::Display) -> Error {
 struct Candidate<'a> {
     /// Where it is, for warnings.
     from: String,
+    /// The same for the review, which only needs one place.
+    short: String,
+    /// Its name, if it is a file in the folder.
+    file: Option<&'a str>,
     read: Box<dyn Fn() -> Result<Vec<u8>> + 'a>,
 }
 
-/// The images that can become the cover file: first the files named like one,
-/// then the covers that the media embeds.
+/// The images that can become the cover file: the one that a folder to import
+/// has, other files named like one, the covers that the media embeds, and what
+/// the metadata source offers.
 fn candidates<'a>(folder: &'a Folder) -> Vec<Candidate<'a>> {
     let mut out = Vec::new();
-    for name in folder.others.iter().filter(|n| is_named_like_cover(n)) {
+    let covers = folder.others.iter().filter(|n| is_cover(n));
+    let named = folder.others.iter().filter(|n| is_named_like_cover(n));
+    for name in covers.chain(named) {
         if !folder.dir.join(name).is_dir() {
-            let read = Box::new(move || read(folder, name));
-            let from = name.clone();
-            out.push(Candidate { from, read });
+            out.push(Candidate {
+                from: name.clone(),
+                short: name.clone(),
+                file: Some(name),
+                read: Box::new(move || read(folder, name)),
+            });
         }
     }
 
@@ -175,13 +217,26 @@ fn candidates<'a>(folder: &'a Folder) -> Vec<Candidate<'a>> {
     }
     out.extend(covers.into_iter().map(|(held, path, names)| Candidate {
         from: format!("the cover in {}", names.join(", ")),
+        short: format!("the cover in {}", names[0]),
+        file: None,
         read: Box::new(move || front(path, held)),
+    }));
+    out.extend(folder.offers.unwrap_or_default().iter().map(|offer| {
+        Candidate {
+            from: format!("the cover from {}", offer.from),
+            short: offer.from.clone(),
+            file: None,
+            read: Box::new(move || {
+                Ok(offer.data.bytes.as_deref().unwrap_or_default().to_vec())
+            }),
+        }
     }));
     out
 }
 
 /// Makes the largest candidate that can be read the cover file, and returns
-/// the copy of it to embed. The first one wins a tie.
+/// the copy of it to embed. The first one wins a tie. An import leaves out the
+/// file it is made from, and the cover file it replaces.
 fn choose(
     folder: &Folder,
     held: impl Fn(&Data) -> bool,
@@ -205,12 +260,41 @@ fn choose(
         let hash = Data::hash(&bytes);
         match copy(folder.cache, &hash, || Ok(bytes.clone()), &held)? {
             Ok(copy) => {
-                let label = describe(&bytes);
+                if folder.importing {
+                    let used = |name: &&String| {
+                        is_cover(name) || Some(name.as_str()) == candidate.file
+                    };
+                    for name in folder.others.iter().filter(used) {
+                        let bytes = read(folder, name)?;
+                        // Damage in a smaller one wasn't noticed yet.
+                        if Some(name.as_str()) != candidate.file
+                            && let Err(e) = embedded(bytes.clone())
+                        {
+                            out.warnings.push(format!(
+                                "{name} can't be read, and is replaced by a \
+                                 larger image: {e}"
+                            ));
+                        }
+                        out.left_out.push(NewFile {
+                            name: name.clone(),
+                            data: Data {
+                                hash: Data::hash(&bytes),
+                                label: describe(&bytes),
+                                bytes: None,
+                            },
+                        });
+                    }
+                }
+                let label =
+                    format!("{}, from {}", describe(&bytes), candidate.short);
                 out.files.push(NewFile {
                     name: format!("cover.{}", info.extension()),
                     data: Data::new(bytes, label),
                 });
                 return Ok(Some(copy));
+            }
+            Err(e) if candidate.file.is_some_and(is_cover) => {
+                return Err(unreadable(&candidate.from, e));
             }
             Err(e) => out.warnings.push(skipped(&candidate.from, e)),
         }

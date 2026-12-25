@@ -1,4 +1,4 @@
-//! A fake MusicBrainz server.
+//! A fake server for MusicBrainz and the Cover Art Archive.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -14,7 +14,7 @@ pub const ID: &str = "11111111-2222-3333-4444-555555555555";
 pub const OTHER: &str = "22222222-2222-3333-4444-555555555555";
 
 pub struct Server {
-    url: String,
+    base: String,
     state: Arc<Mutex<State>>,
 }
 
@@ -22,16 +22,20 @@ pub struct Server {
 struct State {
     releases: BTreeMap<String, String>,
     requests: Vec<String>,
+    /// What the Cover Art Archive has, by path: everything of a response
+    /// after "HTTP/1.1 ".
+    covers: BTreeMap<String, Vec<u8>>,
+    cover_requests: Vec<String>,
 }
 
 impl Server {
     /// A server with both releases.
     pub fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/ws/2", listener.local_addr().unwrap());
+        let base = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State::default()));
         let server = Server {
-            url,
+            base,
             state: state.clone(),
         };
         server.set(ID, &release());
@@ -58,10 +62,55 @@ impl Server {
         std::mem::take(&mut self.state.lock().unwrap().requests)
     }
 
+    /// Gives a release a front cover, listed after a back cover. As in the
+    /// real archive, a redirect leads to the image.
+    pub fn set_cover(&self, id: &str, image: &[u8]) {
+        let base = &self.base;
+        let listing = format!(
+            r#"{{"images": [
+                {{"id": 1, "front": false, "approved": true,
+                  "image": "{base}/caa/release/{id}/1.jpg"}},
+                {{"id": "2", "front": true, "approved": true,
+                  "image": "{base}/caa/release/{id}/2.jpg"}}]}}"#
+        );
+        self.set_listing(id, "200 OK", &listing);
+        let to = format!("302 Found\r\nLocation: {base}/caa/stored/{id}");
+        self.respond(&format!("release/{id}/2.jpg"), &to, b"");
+        self.respond(&format!("stored/{id}"), "200 OK", image);
+    }
+
+    pub fn set_listing(&self, id: &str, status: &str, body: &str) {
+        self.respond(&format!("release/{id}"), status, body.as_bytes());
+    }
+
+    /// Sets the Cover Art Archive's response for a path. `head` is the status
+    /// and any headers.
+    pub fn respond(&self, path: &str, head: &str, body: &[u8]) {
+        let length = body.len();
+        let head = format!("{head}\r\nContent-Length: {length}\r\n");
+        let mut response = head.into_bytes();
+        response.extend(b"Connection: close\r\n\r\n");
+        response.extend(body);
+        let mut state = self.state.lock().unwrap();
+        state.covers.insert(format!("/caa/{path}"), response);
+    }
+
+    /// The paths asked of the Cover Art Archive since the last time.
+    pub fn cover_requests(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().cover_requests)
+    }
+
+    fn urls(&self) -> [(&'static str, String); 2] {
+        [
+            ("JEEVES_MUSICBRAINZ_URL", format!("{}/ws/2", self.base)),
+            ("JEEVES_COVERART_URL", format!("{}/caa", self.base)),
+        ]
+    }
+
     /// A command that uses this server.
     pub fn command(&self, library: &Library, args: &[&str]) -> Command {
         let mut command = library.command(args);
-        command.env("JEEVES_MUSICBRAINZ_URL", &self.url);
+        command.envs(self.urls());
         command
     }
 
@@ -88,13 +137,25 @@ impl Server {
         args: &[&str],
         answers: &str,
     ) -> String {
+        self.type_after(library, args, answers, "")
+    }
+
+    /// Like `type_into`, but runs a shell command while a review is shown.
+    pub fn type_after(
+        &self,
+        library: &Library,
+        args: &[&str],
+        answers: &str,
+        meanwhile: &str,
+    ) -> String {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pty.py");
         let out = Command::new("python3")
             .args(["-I", script, answers, env!("CARGO_BIN_EXE_jeeves")])
             .args(args)
             .current_dir(&library.root)
             .env("XDG_CACHE_HOME", &library.cache)
-            .env("JEEVES_MUSICBRAINZ_URL", &self.url)
+            .envs(self.urls())
+            .env("MEANWHILE", meanwhile)
             .output()
             .unwrap();
         let out = String::from_utf8(out.stdout).unwrap();
@@ -120,8 +181,18 @@ fn answer(mut stream: TcpStream, state: &Mutex<State>) {
     );
 
     let target = first.split(' ').nth(1).unwrap();
-    assert!(target.ends_with("fmt=json"), "{target}");
     let mut state = state.lock().unwrap();
+    if target.starts_with("/caa/") {
+        state.cover_requests.push(target.to_owned());
+        let missing = b"404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        let response = state.covers.get(target);
+        let response = response.map_or(&missing[..], Vec::as_slice);
+        // Jeeves hangs up on one that is too large.
+        let _ = stream.write_all(b"HTTP/1.1 ");
+        let _ = stream.write_all(response);
+        return;
+    }
+    assert!(target.ends_with("fmt=json"), "{target}");
     state.requests.push(target.to_owned());
     let (path, _) = target.split_once('?').unwrap();
     let body = match path.strip_prefix("/ws/2/release").unwrap() {

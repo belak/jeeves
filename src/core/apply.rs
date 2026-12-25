@@ -10,6 +10,7 @@ use super::diff::Change;
 use super::files::{self, Stat, crash_point, publish};
 use super::pending::{Pending, Rename};
 use super::plan::{Found, Plan, load, plan_with};
+use super::spool::Spooled;
 use super::{
     Data, Error, Fields, File, FileHash, Item, Library, NewFile, Result,
 };
@@ -39,24 +40,29 @@ pub(super) fn apply_held(
         return changed();
     }
     let after = approved.after.clone();
-    let now = plan_with(library, cache, &approved.item, before, after)?;
+    let load = |kept: &Vec<_>| kept.iter().map(Spooled::load).collect();
+    let offers: Option<Result<Vec<_>>> = approved.offers.as_ref().map(load);
+    let offers = offers.transpose()?;
+    let offers = offers.as_deref();
+    let now = plan_with(library, cache, &approved.item, before, after, offers)?;
     if now.changes != approved.changes {
         return changed();
     }
 
     let staging = files::create_staging(&dir)?;
-    now.after.save(&dir, &now.before)?;
-    // These can hold what writing the files removes from them.
+    // These can hold what writing the files removes from them, or what `fix`
+    // couldn't download after a crash.
     for new in &now.new {
         create(&dir, new, &staging)?;
     }
+    now.after.save(&dir, &now.before)?;
     for (file, found) in now.desired.files.iter().zip(&now.files) {
         let written = now.changes.iter().any(|change| match change {
             Change::Set { file: key, .. } => {
                 key.as_ref().is_none_or(|key| *key == file.key)
             }
             Change::Drop { file: key, .. } => *key == file.key,
-            Change::Create { .. } | Change::Rename { .. } => false,
+            Change::File { .. } | Change::Rename { .. } => false,
         });
         if written {
             write(library, &now.desired, file, found, &staging)?;
@@ -124,7 +130,7 @@ pub fn recover(library: &Library, item: &Path) -> Result<(PathBuf, bool)> {
 }
 
 /// Adds a file to an item's folder, unless something has its name by now.
-fn create(dir: &Path, new: &NewFile, staging: &Path) -> Result<()> {
+pub(super) fn create(dir: &Path, new: &NewFile, staging: &Path) -> Result<()> {
     let staged = staging.join(&new.name);
     let bytes = new.data.bytes.as_deref().unwrap_or_default();
     let write = || {

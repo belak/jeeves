@@ -31,8 +31,11 @@ asks, unless `--metadata` gives a release's ID or URL. `--keep-tags` uses the
 rip's own tags instead, and saves them as overrides.
 
 An album's cover is `cover.jpg` or `cover.png` in its folder, and every file
-embeds a copy of up to 1024 pixels. Without one, `fix` makes it from the largest
-of the covers the files embed and images named like `folder.jpg`. Setting `art = "track"` under `[normalize]`, in
+embeds a copy of up to 1024 pixels. `import` makes it from the largest of the rip's
+cover file, images named like `folder.jpg`, the covers the files embed, and the
+front cover in the [Cover Art Archive](https://coverartarchive.org). For an album
+without a cover file, `update` chooses in the same way, and `fix` does so without
+the Cover Art Archive. Setting `art = "track"` under `[normalize]`, in
 `library.toml` or an album's `overrides.toml`, keeps each file's own cover
 instead.
 

@@ -83,7 +83,8 @@ impl Edit {
             overrides: Some(text),
         };
         let before = self.before.clone();
-        plan_with(library, cache, &self.item, before, after).map(Some)
+        plan_with(library, cache, &self.item, before, after, Some(&[]))
+            .map(Some)
     }
 }
 

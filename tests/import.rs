@@ -389,12 +389,11 @@ fn the_prompt_can_keep_the_tags() {
     library.assert_settled();
 }
 
-/// An import follows the same rules as `fix`, so the item is settled.
 #[test]
 fn covers_are_embedded() {
     let (library, server) = (rip(), Server::new());
     let first = "../rip/CD1/01. first.flac";
-    library.embed(first, &[("Front Cover", &common::jpeg(400, 400, 1))]);
+    library.embed(first, &[("Front Cover", &common::jpeg(200, 200, 1))]);
     let cover = common::jpeg(300, 300, 2);
     library.write("../rip/cover.jpg", &cover);
     let args = ["import", "--yes", "--metadata", ID, "../rip"];
@@ -412,6 +411,10 @@ fn covers_are_embedded() {
     library.embed(first, &[("Front Cover", &embedded)]);
     let out = server.run(&library, &args).unwrap();
     assert!(out.contains("  cover.png:\n    + 500x400 PNG"), "{out}");
+    assert!(
+        out.contains("from the cover in CD1/01. first.flac\n"),
+        "{out}"
+    );
     let kept = fs::read(library.root.join(TARGET).join("cover.png"));
     assert_eq!(kept.unwrap(), embedded);
     library.assert_settled();
@@ -433,9 +436,8 @@ fn covers_are_embedded() {
     library.write("../rip/Folder.jpg", &cover);
     server.run(&library, &args).unwrap();
     assert_eq!(library.covers(&path), common::front(&cover));
-    for name in ["Folder.jpg", "cover.jpg"] {
-        let kept = fs::read(library.root.join(TARGET).join(name));
-        assert_eq!(kept.unwrap(), cover);
-    }
+    let kept = fs::read(library.root.join(TARGET).join("cover.jpg"));
+    assert_eq!(kept.unwrap(), cover);
+    assert!(!library.exists(&format!("{TARGET}/Folder.jpg")));
     library.assert_settled();
 }

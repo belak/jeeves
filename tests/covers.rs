@@ -175,8 +175,11 @@ fn the_largest_embedded_cover_becomes_the_cover_file() {
     library.embed(MP3, &[("Front Cover", &square)]);
 
     let screen = library.run(".").unwrap();
-    let want =
-        format!("  cover.png:\n    + 800x800 PNG, {} bytes\n", square.len());
+    let want = format!(
+        "  cover.png:\n    + 800x800 PNG, {} bytes, from the cover in \
+         02. Blue in Green.mp3\n",
+        square.len()
+    );
     assert!(screen.contains(&want), "{screen}");
     assert!(!library.exists(&cover("cover.png")));
 

@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use super::cache::Cache;
 use super::config::{Lock, NO_METADATA, Overrides, Texts};
+use super::diff::Change;
 use super::edit::remove_field;
 use super::import::today;
-use super::plan::{Plan, load, normalize, plan_with, resolve};
+use super::plan::{Plan, ask, load, normalize, others, plan_with, resolve};
+use super::spool::Spool;
 use super::{Error, FileKey, InputFile, Item, Library, Result, Source, Value};
 
 /// How far a file's length may be from what its entry says.
@@ -15,13 +17,16 @@ const TOLERANCE: Duration = Duration::from_secs(3);
 
 /// New metadata for an item, for review.
 pub struct Update {
-    /// Makes the files match, and saves the new metadata.
-    pub plan: Plan,
+    /// Makes the files match, and saves the new metadata. `None` if there is
+    /// nothing new.
+    pub plan: Option<Plan>,
     /// Changes that an override hides.
     pub masked: Vec<Masked>,
     /// Files whose length differs from the entry's, after switching to
     /// another one.
     pub lengths: Vec<Length>,
+    /// What went wrong, besides the plan's own warnings.
+    pub warnings: Vec<String>,
 }
 
 /// A change in the metadata source to a field that is overridden.
@@ -43,14 +48,15 @@ pub struct Length {
 }
 
 /// Works out what fetching an item's metadata again changes, or switching it
-/// to the entry `id`. Returns `None` if that is nothing.
+/// to the entry `id`. Downloads are kept in `spool`.
 pub fn update(
     library: &Library,
     source: &dyn Source,
     cache: &Cache,
+    spool: &mut Spool,
     item: &Path,
     id: Option<&str>,
-) -> Result<Option<Update>> {
+) -> Result<Update> {
     let before = load(library, item)?;
     let schema = library.kind.schema();
     let root = &library.root;
@@ -58,8 +64,14 @@ pub fn update(
     let text = before.overrides.as_deref();
     let overrides = Overrides::parse(root, &old, text, schema)?;
     let id = id.unwrap_or(&old.metadata);
+    let mut update = Update {
+        plan: None,
+        masked: Vec::new(),
+        lengths: Vec::new(),
+        warnings: Vec::new(),
+    };
     if id == NO_METADATA {
-        return Ok(None);
+        return Ok(update);
     }
 
     let entry = source.fetch(id)?;
@@ -83,16 +95,56 @@ pub fn update(
         let error = Error::Unmatched { id, files };
         return Err(Error::invalid(item, error));
     }
+    let mut offers = ask(
+        library,
+        source,
+        &new.metadata,
+        &others(library, &old)?,
+        false,
+        &overrides,
+        &mut update.warnings,
+    );
+    let mut kept = None;
+    if let Some(found) = &offers {
+        let all = found.iter().map(|offer| spool.keep(offer));
+        match all.collect::<Result<Vec<_>>>() {
+            Ok(all) => kept = Some(all),
+            Err(e) => {
+                let problem = format!("can't store a download: {e}");
+                update.warnings.push(problem);
+                offers = None;
+            }
+        }
+    }
+    if offers.is_none() {
+        let advice = "run `jeeves update` again to retry the download";
+        update.warnings.push(advice.into());
+    }
+    let offers = offers.as_deref();
     if (&new.metadata, &new.item, &new.ids)
         == (&old.metadata, &old.item, &old.ids)
     {
-        return Ok(None);
+        if offers.is_none_or(<[_]>::is_empty) {
+            return Ok(update);
+        }
+        let after = before.clone();
+        let mut plan = plan_with(library, cache, item, before, after, offers)?;
+        // Without a file to add, there is still nothing new.
+        let adds = |change: &Change| matches!(change, Change::File { .. });
+        if plan.changes.iter().any(adds) {
+            plan.offers = kept;
+            plan.forget_content();
+            update.plan = Some(plan);
+        } else {
+            update.warnings.extend(plan.warnings);
+        }
+        return Ok(update);
     }
     new.fetched = Some(today());
 
     let mut text = before.overrides.clone();
-    let masked = masked(library, &old.item, &new.item, &overrides)?;
-    for change in masked.iter().filter(|m| m.removed) {
+    update.masked = masked(library, &old.item, &new.item, &overrides)?;
+    for change in update.masked.iter().filter(|m| m.removed) {
         text = text
             .map(|t| remove_field(&t, change.file.as_ref(), change.field))
             .transpose()
@@ -102,23 +154,18 @@ pub fn update(
         lock: new.to_text(schema),
         overrides: text,
     };
-    let mut plan = plan_with(library, cache, item, before, after)?;
+    let mut plan = plan_with(library, cache, item, before, after, offers)?;
+    if new.metadata != old.metadata {
+        let files = new.item.files.iter().zip(&plan.files).zip(&parts);
+        update.lengths = compare_lengths(files.map(|((file, found), part)| {
+            let expected = part.and_then(|i| entry.parts[i].length);
+            (&file.key, found.length, expected)
+        }));
+    }
+    plan.offers = kept;
     plan.forget_content();
-    let lengths = match new.metadata == old.metadata {
-        true => Vec::new(),
-        false => {
-            let files = new.item.files.iter().zip(&plan.files).zip(&parts);
-            compare_lengths(files.map(|((file, found), part)| {
-                let expected = part.and_then(|i| entry.parts[i].length);
-                (&file.key, found.length, expected)
-            }))
-        }
-    };
-    Ok(Some(Update {
-        plan,
-        masked,
-        lengths,
-    }))
+    update.plan = Some(plan);
+    Ok(update)
 }
 
 /// Finds the part each file is: the one it was before, or else whichever the

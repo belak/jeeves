@@ -18,8 +18,13 @@ pub enum Change {
         name: String,
         value: Value,
     },
-    /// Adds a file to the item's folder.
-    Create { name: String, data: Data },
+    /// Adds a file to the item's folder. `before` is only for an import, and is
+    /// the input's file of that name, which isn't copied.
+    File {
+        name: String,
+        before: Option<Data>,
+        after: Option<Data>,
+    },
     /// Renames a file within its folder, or moves the item's folder within
     /// the library.
     Rename {

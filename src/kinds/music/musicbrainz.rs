@@ -13,7 +13,7 @@ use ureq::Agent;
 use crate::core::{Error, Fields, FileKey, Part, Result, Value, is_date};
 
 const URL: &str = "https://musicbrainz.org/ws/2";
-const USER_AGENT: &str = concat!(
+pub const USER_AGENT: &str = concat!(
     "jeeves/",
     env!("CARGO_PKG_VERSION"),
     " ( https://github.com/belak/jeeves )"
@@ -228,7 +228,7 @@ impl Client {
 
 /// Reads null as the default, which MusicBrainz uses for what it doesn't
 /// know.
-fn nullable<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub fn nullable<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Default + Deserialize<'de>,

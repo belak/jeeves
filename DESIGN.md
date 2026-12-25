@@ -345,7 +345,9 @@ be opened again, and otherwise the error says where the text is.
   yet: until milestone 4, music in other formats is refused.
 - Every copy is read back and compared, and FLACs are decoded to check them
   against their audio MD5.
-- Covers follow the same rules as in `fix`, applied to the input.
+- The cover is chosen as described under Music, and the Cover Art Archive is
+  asked for one. The input's own cover file can lose to a larger image. The review
+  shows the images of the input that aren't kept.
 - Uses the release ID in the input's tags if there is one. Otherwise it searches
   and asks which match is right. `--metadata ID` answers in advance, and also
   takes a URL. `--keep-tags` uses no metadata source.
@@ -382,7 +384,9 @@ Compares the old lockfile, the new values, and the overrides:
 These are all shown at once, along with the changes to the files, and approved
 together. An override that is no longer needed is removed as part of that. An
 item whose metadata is the same as before isn't touched, even if its files are
-out of date.
+out of date. The exception is an item without a cover file, for which `update` asks
+the Cover Art Archive too. If that has a cover, the item gets a cover file, along
+with any other changes `fix` would make.
 
 If the metadata source has deleted its entry, the lockfile still works, and
 `update` only warns about it.
@@ -482,8 +486,20 @@ replaces.
   - Without a cover file, the largest of these becomes it, unchanged: images in
     the item folder named `cover`, `front`, `art`, `album`, or `folder` (`.jpg`,
     `.jpeg`, or `.png`, in any letter case), the embedded front covers, and the
-    Cover Art Archive's. The named image stays where it is. `status` and `fix`
-    don't ask the Cover Art Archive.
+    Cover Art Archive's. The named image stays where it is.
+  - On `import`, the input's `cover.jpg` or `cover.png` is only the first of these,
+    so a larger image replaces it. The input's cover file and the image that is
+    chosen aren't copied, only written as the new cover file. Other images are
+    copied like any other file.
+  - The Cover Art Archive is asked for the release's front cover, in its original
+    size, by `import`, and by `update` for items without a cover file. `status` and
+    `fix` never ask it, and neither does anything for an item with
+    `metadata = "none"` or `art = "track"`.
+  - As in turnip, the first approved front cover is used, or else the first one,
+    and never one from the release group. Having none is normal. Anything else
+    that goes wrong is a warning. The archive currently has no rate limit, so
+    requests to it don't count towards MusicBrainz's. A download stops at 64 MiB
+    or 2 minutes.
   - The largest has the longest shorter side, so that a wide scan doesn't beat a
     square front. In a tie, the first in that order wins.
   - One of these that can't be read is skipped with a warning. That includes
@@ -491,7 +507,14 @@ replaces.
     pixels with transparency.
   - If no cover is left, the pictures in the files stay as they are.
   - A `cover.jpg` or `cover.png` that can't be read is an error, and so is having
-    both.
+    both, also in an input. The exception is a damaged one in an input that has
+    readable dimensions and loses to a larger image: it is replaced, with a
+    warning.
+  - If the archive can't be asked, or its image can't be stored until approval,
+    `update` leaves the item's pictures alone and makes no cover file, since it
+    would never ask again with one. `import` chooses from the rest, and says how to
+    retry: rename the cover file to something like `front.jpg`, so that it still
+    competes, and run `update`.
   - With `art = "track"`, for folders of unrelated tracks, each file keeps a copy
     of its own front cover, and the cover file isn't used. A file with other
     pictures but no front cover loses them, as in turnip. One whose front cover
@@ -573,6 +596,8 @@ pub trait Kind {
     fn derive(&self, item: Item) -> Item;
     fn complete(&self, folder: &Folder, settings: &Settings, item: &mut Item)
         -> Result<Additions>;
+    fn wants_offers(&self, others: &[String], importing: bool,
+        settings: &Settings) -> bool;
     fn source(&self) -> Option<&'static dyn Source>;
 
     // Still a sketch, for milestone 4:
@@ -588,6 +613,7 @@ pub trait Source {
     fn search(&self, files: &[InputFile], text: Option<&str>)
         -> Result<Vec<Candidate>>;
     fn fetch(&self, id: &str) -> Result<Entry>;
+    fn offers(&self, id: &str) -> Result<Vec<Offer>>;
     fn assign(&self, files: &[InputFile], parts: &[Part]) -> Vec<Option<usize>>;
     fn describe(&self, files: &[InputFile]) -> Result<Vec<(FileKey, Fields)>>;
 }
@@ -607,8 +633,15 @@ back before using it.
 
 `complete` fills in what depends on the files themselves, such as covers. It runs
 last, sees the folder as it is, and never uses the network. It returns files to
-add to the folder, such as a cover, and warnings. A kind that needs nothing from
-the files leaves it out.
+add to the folder, such as a cover, and warnings. For an import, it also returns
+files of the input to leave out. A kind that needs nothing from the files leaves it
+out.
+
+`offers` downloads files that the metadata source has for an entry, such as a
+cover. Core only calls it for `import` and `update`, and only if `wants_offers` says
+that the kind could use them. `complete` is given the result, or told that getting
+it failed, and decides. For `update`, the downloads are kept in an unnamed temporary
+file until approval, so that applying the changes doesn't repeat them.
 
 The schema lists a kind's fields and their types, which ones describe the whole
 item, which are required, which are calculated, and the settings `[normalize]`
@@ -622,7 +655,7 @@ pub enum Change {
     Set { file: Option<FileKey>, field: &'static str,
           before: Option<Value>, after: Option<Value> },
     Drop { file: FileKey, name: String, value: Value },
-    Create { name: String, data: Data },
+    File { name: String, before: Option<Data>, after: Option<Data> },
     Rename { file: Option<FileKey>, from: PathBuf, to: PathBuf },
 }
 ```
@@ -630,7 +663,8 @@ pub enum Change {
 - A change without a file is to the whole item, and renaming the item moves its
   folder.
 - `Drop` is a tag or picture outside the schema, which has no field to set.
-- `Create` adds a file to the item's folder. It never replaces one.
+- `File` adds a file to the item's folder. It never replaces one that is there.
+  Only an import has a `before`, which is a file of the input that isn't copied.
 - Changes hold data, never display text. One renderer draws them for every
   command.
 - Match quality, such as track lengths against the release, is evidence. It is
@@ -645,12 +679,16 @@ Copy to staging, write, verify, then rename over the original. A crash leaves
 the old file or the new one, never a mix. Refuse files that changed since they
 were read. Hold a per-item guard while writing.
 
-The order is: save a changed lockfile, then changed overrides, add new files,
+The order is: add new files, save a changed lockfile, then changed overrides,
 write the files, save their new hashes, then rename them. New files come first
-because a cover file can hold what writing the others removes from them. After a
-crash, `fix` carries on from the new lockfile. Writing music tags doesn't change
-the hashes, so there is nothing to save for music. `rm` deletes the files first
-and changes the lockfile last, so that it can be run again.
+because a cover file can hold what writing the others removes from them, or a
+download that `fix` couldn't get again. After a crash, `fix` carries on from the
+new lockfile if that was saved. If only the new files were added, they sit beside
+the old lockfile, and running the same command again finishes the job. After
+`update --metadata`, `fix` would embed the new release's cover in the old one's
+files instead. Writing music tags doesn't change the hashes, so there is nothing
+to save for music. `rm` deletes the files first and changes the lockfile last, so
+that it can be run again.
 
 Renames are written to the item's `.jeeves/pending.toml` first and removed from
 it once the lockfile is updated. They must handle files swapping names, and
@@ -677,6 +715,7 @@ can be replaced.
 | Images | `image`, with only JPEG and PNG |
 | Loudness | `ebur128` |
 | HTTP | `ureq` |
+| Temporary files | `tempfile` |
 | JSON | `serde_json` |
 | Config | `toml_edit` |
 | Audio hashes | `md-5` |
@@ -740,6 +779,8 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Portable:** a copied or moved item folder keeps its overrides.
 - **No guessing:** renaming a file outside Jeeves gives an error and changes
   nothing. Restoring the name or running `jeeves rm` fixes it.
+- **Offline:** the fake servers are only used by debug builds, so the tests don't
+  build with `--release`.
 - **Crashes:** killing Jeeves mid-write never damages a file.
 - **FLAC:** decoded audio must match exactly.
 - **MP3:** check length, tags, and that it decodes. Don't compare hashes.

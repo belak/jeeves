@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use crate::core::{
     self, Cache, Error, Input, Length, Library, Plan, Removal, Result, Source,
-    apply, count, init as init_library, plan, printable, recover, render,
-    render_masked,
+    Spool, apply, count, init as init_library, plan, printable, recover,
+    render, render_masked,
 };
 use crate::kinds;
 
@@ -464,18 +464,22 @@ impl Update {
         let schema = library.kind.schema();
         let mut ok = true;
         let mut plans = Vec::new();
+        let mut spool = Spool::default();
         for item in items {
             let update =
                 self.approval
                     .settle(&library, item.clone())
                     .and_then(|item| {
                         let id = id.as_deref();
-                        core::update(&library, source, &cache, &item, id)
+                        let spool = &mut spool;
+                        core::update(&library, source, &cache, spool, &item, id)
                     });
             match update {
-                Ok(None) => {}
-                Ok(Some(update)) => {
-                    let plan = update.plan;
+                Ok(update) => {
+                    warn_about(&item, &update.warnings);
+                    let Some(plan) = update.plan else {
+                        continue;
+                    };
                     warn(&plan);
                     warn_lengths(&update.lengths);
                     let changes = &plan.changes;
@@ -642,9 +646,12 @@ fn warn(plan: &Plan) {
         let path = plan.item.join(name);
         eprintln!("warning: not in the lockfile: {}", show(&path));
     }
-    for warning in &plan.warnings {
-        let item = show(&plan.item);
-        eprintln!("warning: {item}: {}", printable(warning));
+    warn_about(&plan.item, &plan.warnings);
+}
+
+fn warn_about(item: &Path, warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("warning: {}: {}", show(item), printable(warning));
     }
 }
 

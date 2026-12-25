@@ -123,11 +123,15 @@ fn entry(change: &Change) -> Entry<'_> {
             before: value_lines(value),
             after: vec![],
         },
-        Change::Create { name, data } => Entry {
+        Change::File {
+            name,
+            before,
+            after,
+        } => Entry {
             files: vec![],
             name,
-            before: vec![],
-            after: vec![data.label.clone()],
+            before: before.iter().map(|data| data.label.clone()).collect(),
+            after: after.iter().map(|data| data.label.clone()).collect(),
         },
         Change::Rename { file, from, to } => Entry {
             files: file.iter().collect(),

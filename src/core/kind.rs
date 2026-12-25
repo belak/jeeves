@@ -54,6 +54,18 @@ pub trait Kind {
         Ok(Additions::default())
     }
 
+    /// Whether `complete` could use what the metadata source offers for an
+    /// item, given the names of the other files in its folder. The network is
+    /// only used if so.
+    fn wants_offers(
+        &self,
+        _others: &[String],
+        _importing: bool,
+        _settings: &Settings,
+    ) -> bool {
+        false
+    }
+
     /// Where metadata comes from, if this kind can be imported yet.
     fn source(&self) -> Option<&'static dyn Source>;
 }
@@ -67,7 +79,21 @@ pub struct Folder<'a> {
     pub paths: &'a [&'a Path],
     /// The names of everything else in the folder.
     pub others: &'a [String],
+    /// What the metadata source has for the item, which is nothing if it
+    /// wasn't asked. `None` if getting it failed, so that asking again later
+    /// could find something.
+    pub offers: Option<&'a [Offer]>,
+    /// Whether this is a folder to import. The item is made from a copy, so
+    /// it doesn't need to have all of the folder's files.
+    pub importing: bool,
     pub cache: &'a Cache,
+}
+
+/// A file from the metadata source that an item can use, such as a cover.
+pub struct Offer {
+    /// Where it is from, to show the user.
+    pub from: String,
+    pub data: Data,
 }
 
 /// What an item needs besides changes to its files.
@@ -75,6 +101,9 @@ pub struct Folder<'a> {
 pub struct Additions {
     /// Files to add to the folder. They never replace one that is there.
     pub files: Vec<NewFile>,
+    /// Files that the folder has and the item won't. Only for an import, since
+    /// nothing is deleted from an item. One in `files` can have the same name.
+    pub left_out: Vec<NewFile>,
     pub warnings: Vec<String>,
 }
 
@@ -110,6 +139,12 @@ pub trait Source {
     ) -> Result<Vec<Candidate>>;
 
     fn fetch(&self, id: &str) -> Result<Entry>;
+
+    /// Downloads the files that the source has for an entry and the kind can
+    /// use, such as a cover. It is normal to have none.
+    fn offers(&self, _id: &str) -> Result<Vec<Offer>> {
+        Ok(Vec::new())
+    }
 
     /// Finds the part of an entry that each file is, as an index. No part is
     /// given to two files.

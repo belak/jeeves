@@ -8,14 +8,15 @@ use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
 use super::cache::Cache;
-use super::config::{DIR, Lock, Overrides, Texts, lock_path};
+use super::config::{DIR, Lock, NO_METADATA, Overrides, Texts, lock_path};
 use super::diff::{Change, diff};
 use super::files::{Stat, exists, same};
 use super::names::fold;
 use super::pending::Pending;
+use super::spool::Spooled;
 use super::{
     Additions, ContentHash, Error, Fields, File, FileHash, Folder, Item,
-    Library, NewFile, Result, Settings, Value, folders,
+    Library, NewFile, Offer, Result, Settings, Source, Value, folders,
 };
 
 /// The changes that would make an item match its lockfile and overrides.
@@ -31,6 +32,9 @@ pub struct Plan {
     pub(super) after: Texts,
     pub(super) desired: Item,
     pub(super) new: Vec<NewFile>,
+    /// What the metadata source offered, so that it isn't downloaded again
+    /// after approval. `None` if getting it failed.
+    pub(super) offers: Option<Vec<Spooled>>,
     /// The files on disk, in the order of the item's.
     pub(super) files: Vec<Found>,
 }
@@ -48,7 +52,7 @@ pub(super) struct Found {
 pub fn plan(library: &Library, cache: &Cache, item: &Path) -> Result<Plan> {
     let before = load(library, item)?;
     let after = before.clone();
-    let mut plan = plan_with(library, cache, item, before, after)?;
+    let mut plan = plan_with(library, cache, item, before, after, Some(&[]))?;
     plan.forget_content();
     Ok(plan)
 }
@@ -65,7 +69,9 @@ impl Plan {
         for change in &mut self.changes {
             match change {
                 Change::Set { after, .. } => after.iter_mut().for_each(forget),
-                Change::Create { data, .. } => data.bytes = None,
+                Change::File { after, .. } => {
+                    after.iter_mut().for_each(|data| data.bytes = None);
+                }
                 Change::Drop { .. } | Change::Rename { .. } => {}
             }
         }
@@ -93,6 +99,7 @@ pub(super) fn plan_with(
     item: &Path,
     before: Texts,
     after: Texts,
+    offers: Option<&[Offer]>,
 ) -> Result<Plan> {
     let schema = library.kind.schema();
     let root = &library.root;
@@ -112,6 +119,8 @@ pub(super) fn plan_with(
         item: &current,
         paths: &paths,
         others: &unmanaged,
+        offers,
+        importing: false,
         cache,
     };
     let (changes, additions) =
@@ -123,6 +132,7 @@ pub(super) fn plan_with(
         changes,
         warnings: additions.warnings,
         new: additions.files,
+        offers: Some(Vec::new()),
         unmanaged: unmanaged
             .into_iter()
             .filter(|name| library.kind.is_media(name))
@@ -143,16 +153,7 @@ fn read(
     let item = &lock.item;
     let dir = library.root.join(&item.path);
 
-    // Names are compared in NFC, since some filesystems return them in NFD.
-    let mut found = BTreeMap::new();
-    for entry in fs::read_dir(&dir).map_err(|e| Error::io(&dir, e))? {
-        let path = entry.map_err(|e| Error::io(&dir, e))?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name != DIR {
-            found.insert(name.nfc().collect::<String>(), path);
-        }
-    }
-
+    let mut found = list(&dir)?;
     let mut managed = Vec::new();
     let mut missing = Vec::new();
     for file in &item.files {
@@ -227,6 +228,50 @@ fn read(
     Ok((item, on_disk, unmanaged))
 }
 
+/// What is in an item's folder, by name. The names are in NFC, since some
+/// filesystems return them in NFD.
+fn list(dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
+        let path = entry.map_err(|e| Error::io(dir, e))?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name != DIR {
+            found.insert(name.nfc().collect::<String>(), path);
+        }
+    }
+    Ok(found)
+}
+
+/// The names of everything in an item's folder that isn't in its lockfile.
+pub(super) fn others(library: &Library, lock: &Lock) -> Result<Vec<String>> {
+    let mut found = list(&library.root.join(&lock.item.path))?;
+    for file in &lock.item.files {
+        found.remove(&file.name.nfc().collect::<String>());
+    }
+    Ok(found.into_keys().collect())
+}
+
+/// Asks the metadata source for the files it has for an entry, if the kind can
+/// use them. Returns `None` with a warning if that fails.
+pub(super) fn ask(
+    library: &Library,
+    source: &dyn Source,
+    id: &str,
+    others: &[String],
+    importing: bool,
+    overrides: &Overrides,
+    warnings: &mut Vec<String>,
+) -> Option<Vec<Offer>> {
+    let settings = settings(library, overrides);
+    if id == NO_METADATA
+        || !library.kind.wants_offers(others, importing, &settings)
+    {
+        return Some(Vec::new());
+    }
+    let offers = source.offers(id);
+    offers.map_err(|e| warnings.push(e.to_string())).ok()
+}
+
 /// Fills in what depends on the files, and compares them with the result.
 pub(super) fn compare(
     library: &Library,
@@ -237,19 +282,41 @@ pub(super) fn compare(
     let settings = settings(library, overrides);
     let additions = library.kind.complete(folder, &settings, desired)?;
     let mut changes = diff(library.kind.schema(), folder.item, desired);
-    for file in &additions.files {
+    let (new, left_out) = (&additions.files, &additions.left_out);
+    if !folder.importing && !left_out.is_empty() {
+        return Err(Error::Other("only an import can leave files out".into()));
+    }
+    for file in left_out {
+        if !new.iter().any(|f| f.name == file.name) {
+            changes.push(Change::File {
+                name: file.name.clone(),
+                before: Some(file.data.clone()),
+                after: None,
+            });
+        }
+    }
+    for file in new {
         let name = fold(&file.name);
         let mut names = desired.files.iter().map(|f| &f.name);
+        let mut others = folder.others.iter();
         if names.any(|n| fold(n) == name)
-            || folder.others.iter().any(|n| fold(n) == name)
+            || others.any(|n| {
+                fold(n) == name && !left_out.iter().any(|f| f.name == *n)
+            })
         {
             let name = &file.name;
             return Err(Error::Other(format!("the name {name} is taken")));
         }
-        changes.push(Change::Create {
-            name: file.name.clone(),
-            data: file.data.clone(),
-        });
+        let before = left_out.iter().find(|f| f.name == file.name);
+        let before = before.map(|f| f.data.clone());
+        // An import can keep one as it is.
+        if before.as_ref() != Some(&file.data) {
+            changes.push(Change::File {
+                name: file.name.clone(),
+                before,
+                after: Some(file.data.clone()),
+            });
+        }
     }
     Ok((changes, additions))
 }

@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use super::matching::{self, Fit, position, text};
 use super::musicbrainz::{self as mb, Id};
-use super::{Format, flac, mp3};
+use super::{Format, coverart, flac, mp3};
 use crate::core::{
-    Candidate, Entry, Error, Fields, FileKey, InputFile, Part, Result, Source,
-    Value,
+    Candidate, Data, Entry, Error, Fields, FileKey, InputFile, Offer, Part,
+    Result, Source, Value,
 };
+use crate::kinds::picture;
 
 /// How many releases to offer. Each one is a request.
 const MAX_CANDIDATES: usize = 9;
@@ -132,6 +133,20 @@ impl Source for MusicBrainz {
             fields: release.fields(),
             parts: release.parts(),
         })
+    }
+
+    fn offers(&self, id: &str) -> Result<Vec<Offer>> {
+        let Some(Id::Release(id)) = mb::parse_id(id) else {
+            return Ok(Vec::new());
+        };
+        let front = coverart::front(&id)?.map(|bytes| {
+            let label = picture::describe(&bytes);
+            Offer {
+                from: "the Cover Art Archive".into(),
+                data: Data::new(bytes, label),
+            }
+        });
+        Ok(front.into_iter().collect())
     }
 
     fn assign(

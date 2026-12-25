@@ -2,6 +2,7 @@
 
 mod album;
 mod cover;
+mod coverart;
 mod flac;
 mod matching;
 mod mp3;
@@ -229,6 +230,15 @@ impl Kind for Music {
         item: &mut Item,
     ) -> Result<Additions> {
         cover::complete(folder, settings, item)
+    }
+
+    fn wants_offers(
+        &self,
+        others: &[String],
+        importing: bool,
+        settings: &Settings,
+    ) -> bool {
+        cover::wants_offers(others, importing, settings)
     }
 
     fn source(&self) -> Option<&'static dyn Source> {
