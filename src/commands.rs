@@ -822,30 +822,55 @@ impl Sync {
         }
 
         let ok = sync.errors.is_empty();
-        let (mut items, mut files, mut bytes) = (0, 0, 0);
+        let to = library.convert.as_deref().unwrap_or_default();
+        let steps = |converted: usize, copied: usize| {
+            let mut steps = Vec::new();
+            if converted > 0 {
+                let files = count(converted, "file");
+                steps.push(format!("convert {files} to {to}"));
+            }
+            if copied > 0 {
+                steps.push(format!("copy {}", count(copied, "file")));
+            }
+            steps.join(", ")
+        };
+        let (mut items, mut converted, mut copied) = (0, 0, 0);
+        let mut bytes = 0;
         for new in sync.copies() {
-            println!("{}: copy {}", show(new.path), count(new.files, "file"));
+            let steps = steps(new.converted, new.copied);
+            println!("{}: {steps}", show(new.path));
             items += 1;
-            files += new.files;
+            converted += new.converted;
+            copied += new.copied;
             bytes += new.size;
         }
         if items == 0 {
             println!("no changes");
             return Ok(ok);
         }
-        println!(
-            "\n{}, {}, {}",
-            count(items, "item"),
-            count(files, "file"),
-            size(bytes)
-        );
-        if !library.kind.sync_formats().is_empty() {
+        let (items, bytes) = (count(items, "item"), size(bytes));
+        match converted {
+            0 => {
+                let files = count(copied, "file");
+                println!("\n{items}, {files}, {bytes}");
+            }
+            _ => {
+                let steps = steps(converted, copied);
+                println!("\n{items}: {steps}, {bytes} before converting");
+            }
+        }
+        let formats = library.kind.sync_formats();
+        if library.convert.is_none() && !formats.is_empty() {
             println!(
                 "files are copied as they are, because `convert` isn't set in \
                  library.toml"
             );
         }
-        if !self.approval.given("Copy these files?")? {
+        let question = match converted {
+            0 => "Copy these files?",
+            _ => "Sync these files?",
+        };
+        if !self.approval.given(question)? {
             return Ok(ok);
         }
         let (done, errors) = sync.run()?;

@@ -1,9 +1,10 @@
 //! Slow work on several files at once.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::io::{IsTerminal, Write, stderr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 
 use super::{Result, printable};
@@ -60,6 +61,93 @@ pub fn in_parallel<T: Send>(
     });
     // Jobs start in order, so every one before a failed one has a result.
     results.into_iter().flatten().collect()
+}
+
+/// Does jobs that can each return more, on as many threads as there are cores.
+/// Those go before the ones that haven't started, so that what was begun gets
+/// finished first. `count` is how much there is to do for the user, and a job
+/// says how much of that it did by calling its second argument. Jobs handle
+/// their own errors, so that one doesn't stop the others.
+pub fn in_steps<J: Send>(
+    what: &str,
+    count: usize,
+    jobs: Vec<J>,
+    step: impl Fn(J, &(dyn Fn(usize) + Sync)) -> Vec<J> + Sync,
+) {
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let threads = cores.min(count.max(jobs.len()));
+    let steps = Steps {
+        queue: Mutex::new(Queue {
+            begun: VecDeque::new(),
+            waiting: jobs.into(),
+            busy: 0,
+        }),
+        changed: Condvar::new(),
+    };
+    let progress = Progress::new(what, count);
+    let done = Mutex::new(0);
+    let done = |more| {
+        let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+        *done += more;
+        progress.show(*done);
+    };
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                WORKING.set(true);
+                while let Some(job) = steps.next() {
+                    // Counts as busy until dropped, even by a panic.
+                    let _busy = Busy(&steps);
+                    let more = step(job, &done);
+                    steps.lock().begun.extend(more);
+                }
+            });
+        }
+    });
+}
+
+struct Steps<J> {
+    queue: Mutex<Queue<J>>,
+    changed: Condvar,
+}
+
+struct Queue<J> {
+    begun: VecDeque<J>,
+    waiting: VecDeque<J>,
+    /// How many threads have a job, and so could add more.
+    busy: usize,
+}
+
+impl<J> Steps<J> {
+    fn lock(&self) -> MutexGuard<'_, Queue<J>> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for a job. Returns `None` once there can't be any more.
+    fn next(&self) -> Option<J> {
+        let mut queue = self.lock();
+        loop {
+            let begun = queue.begun.pop_front();
+            if let Some(job) = begun.or_else(|| queue.waiting.pop_front()) {
+                queue.busy += 1;
+                return Some(job);
+            }
+            if queue.busy == 0 {
+                return None;
+            }
+            let woken = self.changed.wait(queue);
+            queue = woken.unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+struct Busy<'a, J>(&'a Steps<J>);
+
+impl<J> Drop for Busy<'_, J> {
+    fn drop(&mut self) {
+        self.0.lock().busy -= 1;
+        self.0.changed.notify_all();
+    }
 }
 
 /// A line on stderr that is replaced as work gets done, and then removed. Only
@@ -119,6 +207,39 @@ mod tests {
             in_parallel("test", 3, |j| Ok(i * j)).map(|all| all[2])
         });
         assert_eq!(got.unwrap(), (0..20).map(|i| i * 2).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn steps_add_steps() {
+        for count in [0, 1, 3, 100] {
+            let (seen, total) = (Mutex::new(vec![]), AtomicUsize::new(0));
+            let jobs = (0..count).map(|i| (i, None)).collect();
+            in_steps("test", count * 4, jobs, |(i, part), done| match part {
+                None => (0..4).map(|part| (i, Some(part))).collect(),
+                Some(part) => {
+                    done(1);
+                    total.fetch_add(1, Ordering::Relaxed);
+                    seen.lock().unwrap().push((i, part));
+                    vec![]
+                }
+            });
+            let mut seen = seen.into_inner().unwrap();
+            seen.sort();
+            let all = (0..count).flat_map(|i| (0..4).map(move |j| (i, j)));
+            assert!(seen.into_iter().eq(all));
+            assert_eq!(total.into_inner(), count * 4);
+        }
+    }
+
+    #[test]
+    fn a_panic_in_a_step_doesnt_hang() {
+        let run = || {
+            in_steps("test", 20, (0..20).collect(), |i, _| {
+                assert_ne!(i, 7);
+                vec![]
+            });
+        };
+        assert!(std::panic::catch_unwind(run).is_err());
     }
 
     #[test]

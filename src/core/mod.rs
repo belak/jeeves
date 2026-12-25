@@ -33,7 +33,7 @@ pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
     Additions, Candidate, Conversion, Entry, FieldDef, FileData, FileHash,
     Folder, Hashed, InputFile, Kind, NewFile, Offer, OnDisk, Part, Role,
-    Schema, Scope, Setting, Settings, Source, Type, Unused, is_date,
+    Schema, Scope, Setting, Settings, Source, Target, Type, Unused, is_date,
 };
 pub use plan::{Plan, plan, plan_shown};
 pub use preview::{Preview, Previews, Thumbnail};
@@ -45,3 +45,4 @@ pub use spool::Spool;
 pub use sync::Sync;
 pub use update::{Length, Masked, update};
 pub use work::in_parallel;
+use work::in_steps;

@@ -6,10 +6,12 @@ mod cover;
 mod coverart;
 mod flac;
 mod gain;
+mod lame;
 mod matching;
 mod mp3;
 mod musicbrainz;
 mod pcm;
+mod program;
 mod source;
 mod tags;
 
@@ -17,18 +19,20 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::Path;
 
+use lofty::picture::Picture;
 use md5::{Digest, Md5};
 
 use crate::core::{
     Additions, ContentHash, Conversion, Data, Error, FieldDef, Fields,
     FileData, FileHash, Folder, Hashed, Item, Kind, Result, Role, Schema,
-    Scope, Setting, Settings, Source, Thumbnail, Type, Value,
+    Scope, Setting, Settings, Source, Target, Thumbnail, Type, Value,
 };
 use album::Album;
 use cover::{ART, ART_CHOICES, COVER};
 use gain::{
     ALBUM_GAIN, ALBUM_PEAK, GAIN, GAIN_CHOICES, TRACK_GAIN, TRACK_PEAK,
 };
+use tags::Tags;
 
 pub struct Music;
 
@@ -64,12 +68,6 @@ const fn role(role: Role, field: FieldDef) -> FieldDef {
 const fn measured(name: &'static str, scope: Scope) -> FieldDef {
     detail(role(Role::Measured, field(name, Type::Text, scope)))
 }
-
-/// LAME's VBR qualities, from best to smallest.
-const MP3_FORMATS: &[&str] = &[
-    "mp3-v0", "mp3-v1", "mp3-v2", "mp3-v3", "mp3-v4", "mp3-v5", "mp3-v6",
-    "mp3-v7", "mp3-v8", "mp3-v9",
-];
 
 const FEATURED: &str = "featured_artists";
 
@@ -146,7 +144,11 @@ impl Kind for Music {
     }
 
     fn sync_formats(&self) -> &'static [&'static str] {
-        MP3_FORMATS
+        lame::NAMES
+    }
+
+    fn target(&self, name: &str) -> Option<&'static dyn Target> {
+        lame::target(name)
     }
 
     fn is_media(&self, name: &str) -> bool {
@@ -154,39 +156,7 @@ impl Kind for Music {
     }
 
     fn read(&self, path: &Path) -> Result<FileData> {
-        let mut warnings = Vec::new();
-        let (tags, mut more, pictures, hash, length) = match Format::of(path)? {
-            Format::Flac => {
-                let flac = flac::read(path)?;
-                let hash = flac.hash.map_or(FileHash::Slow, FileHash::Quick);
-                (flac.tags, flac.extra, flac.pictures, hash, flac.length)
-            }
-            Format::Mp3 => {
-                let (tags, more, pictures, length) = mp3::read(path)?;
-                (tags, more, pictures, FileHash::Slow, length)
-            }
-            Format::Pcm => {
-                let pcm = pcm::read(path)?;
-                let slow = FileHash::Slow;
-                warnings = pcm.warnings;
-                (pcm.tags, pcm.extra, pcm.pictures, slow, pcm.length)
-            }
-        };
-        let (mut fields, mut extra) = tags::split(tags, &SCHEMA);
-        extra.append(&mut more);
-        let (cover, mut others) = cover::split(&pictures);
-        if let Some(cover) = cover {
-            fields.insert(COVER.into(), Value::Data(cover));
-        }
-        extra.append(&mut others);
-        Ok(FileData {
-            hash,
-            fields,
-            extra,
-            // Lofty says 0 when it can't tell.
-            length: Some(length).filter(|length| !length.is_zero()),
-            warnings,
-        })
+        read(path, |_| {})
     }
 
     fn hash(&self, path: &Path) -> Result<Hashed> {
@@ -211,11 +181,36 @@ impl Kind for Music {
         let cover = fields.get(COVER);
         match Format::of(path)? {
             Format::Flac => flac::write(path, tags, cover, keep),
-            Format::Mp3 => mp3::write(path, tags, cover, keep),
+            Format::Mp3 => {
+                mp3::write(path, tags, mp3::pictures(path)?, cover, keep)
+            }
             Format::Pcm => {
                 Err(Error::invalid(path, "only an import can convert it"))
             }
         }
+    }
+
+    fn read_synced(&self, path: &Path) -> Result<FileData> {
+        match Format::of(path)? {
+            Format::Mp3 => read(path, tags::unfold_totals),
+            _ => self.read(path),
+        }
+    }
+
+    fn write_synced(
+        &self,
+        from: &Path,
+        path: &Path,
+        fields: &Fields,
+        keep: &[(String, Value)],
+    ) -> Result<()> {
+        let Format::Mp3 = Format::of(path)? else {
+            return self.write(path, fields, keep);
+        };
+        let mut tags = tags::join(fields);
+        tags::fold_totals(&mut tags);
+        let old = pictures(from)?.into_iter().map(mp3::attachable);
+        mp3::write(path, tags, old.collect(), fields.get(COVER), keep)
     }
 
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item> {
@@ -335,19 +330,60 @@ impl Kind for Music {
     }
 }
 
+/// Reads a file, whose tags are first passed to `change`.
+fn read(path: &Path, change: impl FnOnce(&mut Tags)) -> Result<FileData> {
+    let mut warnings = Vec::new();
+    let (mut tags, mut more, pictures, hash, length) = match Format::of(path)? {
+        Format::Flac => {
+            let flac = flac::read(path)?;
+            let hash = flac.hash.map_or(FileHash::Slow, FileHash::Quick);
+            (flac.tags, flac.extra, flac.pictures, hash, flac.length)
+        }
+        Format::Mp3 => {
+            let (tags, more, pictures, length) = mp3::read(path)?;
+            (tags, more, pictures, FileHash::Slow, length)
+        }
+        Format::Pcm => {
+            let pcm = pcm::read(path)?;
+            let slow = FileHash::Slow;
+            warnings = pcm.warnings;
+            (pcm.tags, pcm.extra, pcm.pictures, slow, pcm.length)
+        }
+    };
+    change(&mut tags);
+    let (mut fields, mut extra) = tags::split(tags, &SCHEMA);
+    extra.append(&mut more);
+    let (cover, mut others) = cover::split(&pictures);
+    if let Some(cover) = cover {
+        fields.insert(COVER.into(), Value::Data(cover));
+    }
+    extra.append(&mut others);
+    Ok(FileData {
+        hash,
+        fields,
+        extra,
+        // Lofty says 0 when it can't tell.
+        length: Some(length).filter(|length| !length.is_zero()),
+        warnings,
+    })
+}
+
 /// The content of a file's cover, which `read` only described.
 fn front(path: &Path, described: &Data) -> Result<Vec<u8>> {
-    let pictures = match Format::of(path)? {
-        Format::Flac => flac::pictures(path)?,
-        Format::Mp3 => mp3::pictures(path)?,
-        Format::Pcm => pcm::pictures(path)?,
-    };
-    pictures
+    pictures(path)?
         .into_iter()
         .find(cover::is_front)
         .map(|picture| picture.into_data())
         .filter(|bytes| Data::hash(bytes) == described.hash)
         .ok_or_else(|| Error::Changed(path.to_owned()))
+}
+
+fn pictures(path: &Path) -> Result<Vec<Picture>> {
+    match Format::of(path)? {
+        Format::Flac => flac::pictures(path),
+        Format::Mp3 => mp3::pictures(path),
+        Format::Pcm => pcm::pictures(path),
+    }
 }
 
 enum Format {

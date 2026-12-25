@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::apply::{Guard, difference, written_fields};
 use super::config::{DIR, FindKind, NameOverrides, Walked, library_path};
@@ -17,12 +17,16 @@ use super::names::fold;
 use super::plan::plan_now;
 use super::{
     Cache, ContentHash, Error, File, Item, Library, Result, Role, Schema,
-    Value, in_parallel,
+    Target, Value, in_parallel, in_steps,
 };
 
 /// What a synced library needs, and the hold on it that keeps others away.
 pub struct Sync<'a> {
     library: &'a Library,
+    /// How files are converted, unless all of them are only copied.
+    target: Option<&'static dyn Target>,
+    /// The program that converts files. Only known if any need it.
+    encoder: Option<String>,
     source: Library,
     cache: Cache,
     wanted: Vec<Wanted>,
@@ -57,13 +61,18 @@ struct Original {
     path: PathBuf,
     stat: Stat,
     hash: ContentHash,
+    /// Whether it is converted, and not only copied.
+    converts: bool,
 }
 
-/// An item to copy, for the review.
+/// An item to make, for the review.
 pub struct NewCopy<'a> {
     /// Its folder in the synced library.
     pub path: &'a Path,
-    pub files: usize,
+    /// How many files are copied.
+    pub copied: usize,
+    /// How many files are converted.
+    pub converted: usize,
     /// How many bytes the source's files have.
     pub size: u64,
 }
@@ -95,16 +104,17 @@ impl<'a> Sync<'a> {
                  sync_from",
             ));
         };
-        if library.convert.is_some() {
-            return Err(Error::Other(
-                "`convert` isn't built yet, so nothing was synced".into(),
-            ));
-        }
         if !library.kind.can_write() {
             return Err(Error::Other(
                 "this kind of library can't be synced yet".into(),
             ));
         }
+        let target = match &library.convert {
+            Some(name) => Some(library.kind.target(name).ok_or_else(|| {
+                Error::Other(format!("{name} can't be made yet"))
+            })?),
+            None => None,
+        };
         let guard = Guard::take(&library.root)?;
         let from = from.unwrap_or(sync_from);
         if !exists(from)? {
@@ -167,6 +177,22 @@ impl<'a> Sync<'a> {
         // An item keeps its content when it moves.
         let moved: HashSet<_> = gone.iter().map(|m| content(m)).collect();
 
+        let mut sync = Sync {
+            library,
+            target,
+            encoder: None,
+            source,
+            cache,
+            wanted: Vec::new(),
+            next: ids.last().map_or(1, |last| last + 1),
+            outdated: Vec::new(),
+            gone: gone.iter().map(|m| m.item.path.clone()).collect(),
+            skipped,
+            unreadable: Vec::new(),
+            errors: Vec::new(),
+            _guard: guard,
+        };
+        let (source, cache) = (&sync.source, &sync.cache);
         let what = format!("reading {}", source.root.display());
         let states = in_parallel(&what, items.len(), |i| {
             let state = || {
@@ -178,10 +204,10 @@ impl<'a> Sync<'a> {
                     ));
                 }
                 let mut wanted =
-                    Wanted::read(library, &source, &cache, &items[i])?;
+                    Wanted::read(library, target, source, cache, &items[i])?;
                 wanted.forget_content();
                 let state = match known.get(&items[i]) {
-                    Some(manifest) => wanted.compare(library, manifest)?,
+                    Some(manifest) => sync.compare(&wanted, manifest)?,
                     None if moved.contains(&wanted.content()) => {
                         State::Outdated("moved in the library it is from")
                     }
@@ -192,20 +218,15 @@ impl<'a> Sync<'a> {
             Ok(state())
         })?;
 
-        let mut sync = Sync {
-            library,
-            source,
-            cache,
-            wanted: Vec::new(),
-            next: ids.last().map_or(1, |last| last + 1),
-            outdated: Vec::new(),
-            gone: gone.iter().map(|m| m.item.path.clone()).collect(),
-            skipped,
-            unreadable: walked.unreadable,
-            errors: Vec::new(),
-            _guard: guard,
-        };
         sync.place(states, &known);
+        sync.unreadable = walked.unreadable;
+        // Asked once, and not for every file.
+        let mut files = sync.wanted.iter().flat_map(|wanted| &wanted.files);
+        if let Some(target) = target
+            && files.any(|file| file.converts)
+        {
+            sync.encoder = Some(target.encoder()?);
+        }
         Ok(sync)
     }
 
@@ -278,86 +299,236 @@ impl<'a> Sync<'a> {
     }
 
     pub fn copies(&self) -> impl Iterator<Item = NewCopy<'_>> {
-        self.wanted.iter().map(|wanted| NewCopy {
-            path: &wanted.item.path,
-            files: wanted.files.len(),
-            size: wanted.files.iter().map(|file| file.stat.size).sum(),
+        self.wanted.iter().map(|wanted| {
+            let converted = wanted.files.iter().filter(|file| file.converts);
+            let converted = converted.count();
+            NewCopy {
+                path: &wanted.item.path,
+                copied: wanted.files.len() - converted,
+                converted,
+                size: wanted.files.iter().map(|file| file.stat.size).sum(),
+            }
         })
     }
 
-    /// Copies the items. Returns how many worked, and what went wrong with the
+    /// Makes the items. Returns how many worked, and what went wrong with the
     /// others.
     pub fn run(&self) -> Result<(usize, Vec<Error>)> {
         let root = &self.library.root;
         let staging = files::create_staging(root)?;
         let manifests = manifest::folder(root);
         fs::create_dir_all(&manifests).map_err(|e| Error::io(&manifests, e))?;
+        // A new one each time, since a program that an interrupted run started
+        // may still be writing.
+        let converted = tempfile::tempdir_in(&staging)
+            .map_err(|e| Error::io(&staging, e))?;
         let placing = Mutex::new(());
-        let what = format!("copying to {}", root.display());
-        let results = in_parallel(&what, self.wanted.len(), |i| {
-            let id = self.next + i as u64;
-            let work = staging.join(id.to_string());
-            let result = self.copy(&self.wanted[i], id, &work, &placing);
-            let _ = fs::remove_dir_all(&work);
-            Ok(result)
-        })?;
+        let results = self.wanted.iter().map(|_| Mutex::new(None));
+        let results: Vec<_> = results.collect();
+        let finish = |i: usize, result: Result<()>| {
+            let _ = fs::remove_dir_all(self.work(&staging, i));
+            *lock(&results[i]) = Some(result);
+        };
+
+        // The files of all items are spread over the cores, since one item can
+        // have fewer files than that.
+        let what = format!("syncing to {}", root.display());
+        let files = self.wanted.iter().map(|wanted| wanted.files.len()).sum();
+        let jobs = (0..self.wanted.len()).map(Job::Item).collect();
+        in_steps(&what, files, jobs, |job, done| match job {
+            Job::Item(i) => match self.begin(i, &staging) {
+                Ok(begun) => {
+                    let begun = Arc::new(begun);
+                    let files = 0..begun.wanted.files.len();
+                    files.map(|n| Job::File(begun.clone(), n)).collect()
+                }
+                Err(e) => {
+                    finish(i, Err(e));
+                    done(self.wanted[i].files.len());
+                    vec![]
+                }
+            },
+            Job::File(begun, n) => {
+                let failed = lock(&begun.parts).error.is_some();
+                let made =
+                    (!failed).then(|| self.make(&begun, n, converted.path()));
+                let mut parts = lock(&begun.parts);
+                match made {
+                    Some(Ok(made)) => parts.made[n] = Some(made),
+                    Some(Err(e)) => {
+                        parts.error = parts.error.take().or(Some(e))
+                    }
+                    None => {}
+                }
+                parts.left -= 1;
+                if parts.left == 0 {
+                    let result = match parts.error.take() {
+                        Some(e) => Err(e),
+                        None => {
+                            let made = parts.made.drain(..).flatten();
+                            self.put(&begun, made.collect(), &placing)
+                        }
+                    };
+                    finish(begun.i, result);
+                }
+                done(1);
+                vec![]
+            }
+        });
+        drop(converted);
         files::clear_staging(root)?;
         let total = results.len();
-        let errors: Vec<_> =
-            results.into_iter().filter_map(Result::err).collect();
+        let errors: Vec<_> = results
+            .iter()
+            .filter_map(|result| lock(result).take()?.err())
+            .collect();
         Ok((total - errors.len(), errors))
     }
 
-    /// Makes all of an item in `work`, and then moves it to its place.
-    fn copy(
-        &self,
-        approved: &Wanted,
-        id: u64,
-        work: &Path,
-        placing: &Mutex<()>,
-    ) -> Result<()> {
+    fn id(&self, i: usize) -> u64 {
+        self.next + i as u64
+    }
+
+    /// The part of staging for an item.
+    fn work(&self, staging: &Path, i: usize) -> PathBuf {
+        staging.join(self.id(i).to_string())
+    }
+
+    /// Reads an item again, with the content that has to be written.
+    fn begin(&self, i: usize, staging: &Path) -> Result<Begun> {
+        let approved = &self.wanted[i];
         let (library, from) = (self.library, &approved.from);
-        let built = built(work);
+        let work = self.work(staging, i);
+        let built = built(&work);
         fs::create_dir_all(&built).map_err(|e| Error::io(&built, e))?;
-        let wanted = Wanted::read(library, &self.source, &self.cache, from)?;
+        let wanted = Wanted::read(
+            library,
+            self.target,
+            &self.source,
+            &self.cache,
+            from,
+        )?;
         if !wanted.same(approved) {
             return Err(Error::Changed(from.clone()));
         }
-        let files = || wanted.item.files.iter().zip(&wanted.files);
-        {
-            let _reading = Guard::share(&self.source.root.join(from))?;
-            for (file, original) in files() {
-                copy_file(original, &built.join(&file.name))?;
+        let parts = Parts {
+            made: wanted.files.iter().map(|_| None).collect(),
+            left: wanted.files.len(),
+            error: None,
+        };
+        Ok(Begun {
+            i,
+            work,
+            wanted,
+            parts: Mutex::new(parts),
+        })
+    }
+
+    /// Copies or converts one file, and makes the result hold what it should.
+    fn make(&self, begun: &Begun, n: usize, converted: &Path) -> Result<Made> {
+        let (library, wanted) = (self.library, &begun.wanted);
+        let (item, from) = (&wanted.item, &wanted.from);
+        let (file, original) = (&item.files[n], &wanted.files[n]);
+        let to = built(&begun.work).join(&file.name);
+        let reading = Guard::share(&self.source.root.join(from))?;
+        original.check_unchanged()?;
+        let converts = self.target.filter(|_| original.converts);
+        let write = |from: &Path| {
+            let fields = written_fields(library.kind, item, file);
+            library.kind.write_synced(from, &to, &fields, &file.extra)
+        };
+        let hash = match converts {
+            Some(target) => {
+                // Under another name, so that no program gets an odd one.
+                let ext = to.extension().unwrap_or_default();
+                let temp = converted.join(format!("{}-{n}", self.id(begun.i)));
+                let temp = temp.with_extension(ext);
+                let convert = || {
+                    target.convert(&original.path, &original.hash, &temp)?;
+                    rename_new(&temp, &to)?;
+                    library.kind.hash(&to)
+                };
+                let made = convert().map_err(|e| {
+                    let _ = fs::remove_file(&temp);
+                    match e {
+                        Error::Changed(_) => e,
+                        e => e.within(&original.name(from)),
+                    }
+                })?;
+                write(&original.path)?;
+                made.hash
             }
-        }
+            None => {
+                copy(&original.path, &to)?;
+                original.hash.clone()
+            }
+        };
+        original.check_unchanged()?;
         // The source isn't needed any more, so `fix` can go on there.
-        let made = files()
-            .map(|(file, original)| {
-                finish_file(library, &wanted.item, file, original, &built)
-            })
-            .collect::<Result<_>>()?;
+        drop(reading);
+
+        let differs = || self.differs(item, file, &hash, &to);
+        let mut written = converts.is_some();
+        if !written && differs()?.is_some() {
+            write(&to)?;
+            written = true;
+        }
+        if written {
+            crash_point();
+            if let Some(name) = differs()? {
+                return Err(Error::invalid(
+                    &original.path,
+                    format!(
+                        "not synced, because {name} didn't read back as written"
+                    ),
+                ));
+            }
+            fs::File::open(&to)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| Error::io(&to, e))?;
+        }
+        let stat = Stat::of(&to)?;
+        Ok(Made {
+            source: original.hash.clone(),
+            hash,
+            made: self.made(original).to_owned(),
+            encoder: converts.and(self.encoder.clone()),
+            size: stat.size,
+            modified: stat.modified,
+        })
+    }
+
+    /// Moves a finished item to its place.
+    fn put(
+        &self,
+        begun: &Begun,
+        made: Vec<Made>,
+        placing: &Mutex<()>,
+    ) -> Result<()> {
+        let (library, wanted) = (self.library, &begun.wanted);
+        let built = built(&begun.work);
         files::sync_dir(&built);
 
         // One at a time, since items can share the folders above them.
-        let _placing = placing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _placing = lock(placing);
         let root = &library.root;
-        let mut item = wanted.item;
+        let mut item = wanted.item.clone();
         item.path = folders::settle(root, Path::new(""), &item.path)?;
         check_place(root, &item.path)?;
         let target = root.join(&item.path);
         let manifest = Manifest {
-            source: utf8(from)?.to_owned(),
+            source: utf8(&wanted.from)?.to_owned(),
             item,
-            names: wanted.names,
+            names: wanted.names.clone(),
             files: made,
         };
-        let staged = work.join("manifest.toml");
+        let staged = begun.work.join("manifest.toml");
         let text = manifest.to_text(library.kind.schema());
         files::write_synced(&staged, text.as_bytes())?;
         crash_point();
         // It goes first, so that a folder in its place always has one. While
         // the copies are still in staging, it doesn't count.
-        let record = manifest::path(root, id);
+        let record = manifest::path(root, self.id(begun.i));
         publish(&staged, &record)?;
         let put = || {
             let made = folders::create_parents(root, &manifest.item.path)?;
@@ -372,6 +543,98 @@ impl<'a> Sync<'a> {
         files::sync_dir(target.parent().unwrap_or(root));
         Ok(())
     }
+
+    /// Compares an item with what was made before.
+    fn compare(&self, wanted: &Wanted, old: &Manifest) -> Result<State> {
+        let root = &self.library.root;
+        let mut item = wanted.item.clone();
+        item.path = folders::settle(root, Path::new(""), &item.path)?;
+        let same = |(file, made): (&Original, &Made)| {
+            file.hash == made.source && self.made(file) == made.made
+        };
+        if item != old.item
+            || wanted.names != old.names
+            || !wanted.files.iter().zip(&old.files).all(same)
+        {
+            return Ok(State::Outdated("changed in the source or settings"));
+        }
+        for (file, made) in old.item.files.iter().zip(&old.files) {
+            let path = root.join(&old.item.path).join(&file.name);
+            if !exists(&path)? {
+                return Ok(State::Outdated("a copy is missing"));
+            }
+            // Only reading it can tell whether a touched file was edited.
+            if !made.matches(&Stat::of(&path)?)
+                && self.differs(&old.item, file, &made.hash, &path)?.is_some()
+            {
+                return Ok(State::Outdated("a copy was edited"));
+            }
+        }
+        Ok(State::Same)
+    }
+
+    /// The first thing in a file here that isn't as in the item.
+    fn differs(
+        &self,
+        item: &Item,
+        file: &File,
+        hash: &ContentHash,
+        path: &Path,
+    ) -> Result<Option<String>> {
+        let kind = self.library.kind;
+        let data = kind.read_synced(path)?;
+        difference(kind, item, file, hash, path, data)
+    }
+
+    /// What the manifest says about how a file is made.
+    fn made(&self, file: &Original) -> &str {
+        match &self.library.convert {
+            Some(format) if file.converts => format,
+            _ => COPY,
+        }
+    }
+}
+
+/// A step towards making the items.
+enum Job {
+    Item(usize),
+    /// One of an item's files.
+    File(Arc<Begun>, usize),
+}
+
+/// An item that is put together in staging.
+struct Begun {
+    /// Its place in `Sync::wanted`.
+    i: usize,
+    work: PathBuf,
+    wanted: Wanted,
+    parts: Mutex<Parts>,
+}
+
+struct Parts {
+    /// The finished files, in the same order as the item's.
+    made: Vec<Option<Made>>,
+    left: usize,
+    /// The first problem. The other files are skipped then.
+    error: Option<Error>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Original {
+    /// Its path in the library it is from, for errors.
+    fn name(&self, item: &Path) -> PathBuf {
+        item.join(self.path.file_name().unwrap_or_default())
+    }
+
+    fn check_unchanged(&self) -> Result<()> {
+        match Stat::of(&self.path)? == self.stat {
+            true => Ok(()),
+            false => Err(Error::Changed(self.path.clone())),
+        }
+    }
 }
 
 impl Wanted {
@@ -379,6 +642,7 @@ impl Wanted {
     /// it in the source.
     fn read(
         library: &Library,
+        target: Option<&dyn Target>,
         source: &Library,
         cache: &Cache,
         from: &Path,
@@ -388,6 +652,25 @@ impl Wanted {
         let plan = plan_now(source, cache, from)?;
         let mut item = plan.desired;
         tidy(&mut item, library.kind.schema());
+        let mut files = Vec::new();
+        for (found, file) in plan.files.into_iter().zip(&mut item.files) {
+            let ext = target.and_then(|target| target.extension(&found.path));
+            let original = Original {
+                path: found.path,
+                stat: found.stat,
+                hash: found.hash,
+                converts: ext.is_some(),
+            };
+            if let (Some(target), Some(ext)) = (target, ext) {
+                target
+                    .check_source(&original.path)
+                    .map_err(|e| e.within(&original.name(from)))?;
+                // It gets its new name with this extension.
+                let name = Path::new(&file.name).with_extension(ext);
+                file.name = name.to_string_lossy().into_owned();
+            }
+            files.push(original);
+        }
         library.names.apply(&mut item, &plan.names).map_err(|e| {
             Error::invalid(
                 from,
@@ -399,16 +682,11 @@ impl Wanted {
         })?;
         let mut names = plan.names;
         names.files.retain(|_, fields| !fields.is_empty());
-        let files = plan.files.into_iter().map(|found| Original {
-            path: found.path,
-            stat: found.stat,
-            hash: found.hash,
-        });
         Ok(Wanted {
             from: from.to_owned(),
             item,
             names,
-            files: files.collect(),
+            files,
         })
     }
 
@@ -434,81 +712,6 @@ impl Wanted {
     fn content(&self) -> Vec<String> {
         sorted(self.files.iter().map(|file| &file.hash))
     }
-
-    /// Compares the item with what was copied before.
-    fn compare(&self, library: &Library, old: &Manifest) -> Result<State> {
-        let root = &library.root;
-        let mut item = self.item.clone();
-        item.path = folders::settle(root, Path::new(""), &item.path)?;
-        let hashes = self.files.iter().map(|file| &file.hash);
-        if item != old.item
-            || self.names != old.names
-            || !hashes.eq(old.files.iter().map(|file| &file.source))
-            || old.files.iter().any(|file| file.made != COPY)
-        {
-            return Ok(State::Outdated("changed in the source or settings"));
-        }
-        for (file, made) in old.item.files.iter().zip(&old.files) {
-            let path = root.join(&old.item.path).join(&file.name);
-            if !exists(&path)? {
-                return Ok(State::Outdated("a copy is missing"));
-            }
-            // Only reading it can tell whether a touched file was edited.
-            if !made.matches(&Stat::of(&path)?)
-                && difference(library.kind, &old.item, file, &made.hash, &path)?
-                    .is_some()
-            {
-                return Ok(State::Outdated("a copy was edited"));
-            }
-        }
-        Ok(State::Same)
-    }
-}
-
-/// Copies a file that must not have changed since it was read.
-fn copy_file(original: &Original, to: &Path) -> Result<()> {
-    let check = || match Stat::of(&original.path)? == original.stat {
-        true => Ok(()),
-        false => Err(Error::Changed(original.path.clone())),
-    };
-    check()?;
-    copy(&original.path, to)?;
-    check()
-}
-
-/// Makes a copy in `built` hold the values it should.
-fn finish_file(
-    library: &Library,
-    item: &Item,
-    file: &File,
-    original: &Original,
-    built: &Path,
-) -> Result<Made> {
-    let (kind, hash) = (library.kind, &original.hash);
-    let to = built.join(&file.name);
-    if difference(kind, item, file, hash, &to)?.is_some() {
-        kind.write(&to, &written_fields(kind, item, file), &file.extra)?;
-        crash_point();
-        if let Some(name) = difference(kind, item, file, hash, &to)? {
-            return Err(Error::invalid(
-                &original.path,
-                format!(
-                    "not copied, because {name} didn't read back as written"
-                ),
-            ));
-        }
-        fs::File::open(&to)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| Error::io(&to, e))?;
-    }
-    let stat = Stat::of(&to)?;
-    Ok(Made {
-        source: hash.clone(),
-        hash: hash.clone(),
-        made: COPY.to_owned(),
-        size: stat.size,
-        modified: stat.modified,
-    })
 }
 
 /// Drops values that are the same as having none, unless they hide one of the

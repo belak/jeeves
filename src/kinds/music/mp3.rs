@@ -1,5 +1,6 @@
-use std::fs::{self, File};
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Take};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Take, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use lofty::id3::v2::{
     UnsynchronizedTextFrame,
 };
 use lofty::mpeg::MpegFile;
-use lofty::picture::Picture;
+use lofty::picture::{MimeType, Picture};
 use lofty::tag::ItemValue;
 use lofty::tag::TagExt;
 
@@ -131,35 +132,45 @@ pub fn attached(id3: &Id3v2Tag) -> Vec<Picture> {
         .collect()
 }
 
-/// Replaces every tag, and every picture but the ones to keep.
+/// Replaces every tag, and every picture but the ones of `old` to keep.
 pub fn write(
     path: &Path,
     tags: Tags,
+    old: Vec<Picture>,
     cover: Option<&Value>,
     keep: &[(String, Value)],
 ) -> Result<()> {
+    let pictures = cover::arrange(old, |p| p, |p| p, cover, keep)?;
+    save(path, tags, &pictures)
+}
+
+/// Makes a file hold only the audio, these tags, and these pictures.
+fn save(path: &Path, tags: Tags, pictures: &[Picture]) -> Result<()> {
     let audio = hash(path)?;
-    let mp3 = open(path)?;
     let mut id3 = Id3v2Tag::new();
     for (name, values) in tags {
         id3.insert(frame(name, values));
     }
-    let old = mp3.id3v2().map(attached).unwrap_or_default();
-    let pictures = cover::arrange(old, |p| p, |p| p, cover, keep)?;
-    for picture in &pictures {
+    for picture in pictures {
         let utf8 = TextEncoding::UTF8;
         let frame = AttachedPictureFrame::new(utf8, picture.clone());
         id3.insert(Frame::Picture(frame));
     }
     // The new file is the tag and the audio, with nothing else.
-    let mut content = Vec::new();
-    id3.dump_to(&mut content, WriteOptions::default())
+    let mut tag = Vec::new();
+    id3.dump_to(&mut tag, WriteOptions::default())
         .map_err(|e| Error::invalid(path, e))?;
-    let copy = || {
-        read_audio(path)?.read_to_end(&mut content)?;
-        fs::write(path, content)
+    let write = || {
+        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+        let size = file.metadata()?.len();
+        let (start, end) = frames(&mut file, size)?;
+        let to = tag.len() as u64;
+        shift(&mut file, start..end, to)?;
+        file.set_len(to + end - start)?;
+        file.rewind()?;
+        file.write_all(&tag)
     };
-    copy().map_err(|e| Error::io(path, e))?;
+    write().map_err(|e| Error::io(path, e))?;
 
     if hash(path)? != audio {
         return Err(Error::invalid(path, "writing tags changed the audio"));
@@ -168,6 +179,54 @@ pub fn write(
         return Err(Error::invalid(path, "writing tags changed a picture"));
     }
     Ok(())
+}
+
+/// How much of a file is moved at once.
+const BLOCK: usize = 1 << 18;
+
+/// Moves a part of a file to another place in it.
+fn shift(
+    file: &mut (impl Read + Write + Seek),
+    part: Range<u64>,
+    to: u64,
+) -> io::Result<()> {
+    if part.start == to {
+        return Ok(());
+    }
+    let mut block = vec![0; BLOCK];
+    let (size, mut done) = (part.end - part.start, 0);
+    while done < size {
+        let next = (size - done).min(BLOCK as u64);
+        // In the order that never overwrites what still has to be moved.
+        let at = match to > part.start {
+            true => size - done - next,
+            false => done,
+        };
+        let block = &mut block[..next as usize];
+        file.seek(SeekFrom::Start(part.start + at))?;
+        file.read_exact(block)?;
+        file.seek(SeekFrom::Start(to + at))?;
+        file.write_all(block)?;
+        done += next;
+    }
+    Ok(())
+}
+
+/// A picture that reads back from an MP3 as it was written.
+pub fn attachable(picture: Picture) -> Picture {
+    let mime = picture.mime_type().cloned();
+    let mime = mime.unwrap_or(match picture.data().starts_with(b"\x89PNG") {
+        true => MimeType::Png,
+        false => MimeType::Jpeg,
+    });
+    let kind = picture.pic_type();
+    let text = picture.description().unwrap_or_default().to_owned();
+    let new = Picture::unchecked(picture.into_data());
+    let new = new.pic_type(kind).mime_type(mime);
+    match text.is_empty() {
+        true => new.build(),
+        false => new.description(text).build(),
+    }
 }
 
 fn open(path: &Path) -> Result<MpegFile> {
@@ -377,6 +436,20 @@ pub fn at<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_parts_that_overlap() {
+        let content: Vec<_> =
+            (0..BLOCK * 5 / 2).map(|i| (i % 251) as u8).collect();
+        for (from, to) in [(10, 20), (20, 10), (10, 10), (0, BLOCK * 3)] {
+            let mut file = Cursor::new(content.clone());
+            let part = from as u64..content.len() as u64;
+            shift(&mut file, part, to as u64).unwrap();
+            let moved = &content[from..];
+            let got = &file.into_inner()[to..][..moved.len()];
+            assert!(got == moved, "{from} to {to}");
+        }
+    }
 
     #[test]
     fn frames_lie_between_the_tags() {

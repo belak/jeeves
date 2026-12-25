@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
@@ -110,7 +110,7 @@ pub fn convert(from: &Path, to: &Path) -> Result<()> {
         encoder.arg(format!("--tag={}={mask}", flac::MASK));
     }
     flac::encode(&mut encoder, |out| {
-        out.write_all(&pcm.header()).map_err(stopped)?;
+        out.write_all(&pcm.header())?;
         let size = pcm.depth.div_ceil(8) as usize;
         let mut bytes = Vec::new();
         pcm.samples(|samples| {
@@ -121,22 +121,13 @@ pub fn convert(from: &Path, to: &Path) -> Result<()> {
                 let sample = (sample ^ sign).to_le_bytes();
                 bytes.extend_from_slice(&sample[4 - size..]);
             }
-            out.write_all(&bytes).map_err(stopped)
+            out.write_all(&bytes)
         })
     })?;
     let pictures = flac::fitting(pictures(from)?);
     match pictures.is_empty() {
         true => Ok(()),
         false => flac::embed(to, pictures),
-    }
-}
-
-fn stopped(e: io::Error) -> Error {
-    match e.kind() {
-        ErrorKind::BrokenPipe => {
-            other("`flac` stopped before the end of the audio")
-        }
-        _ => other(e),
     }
 }
 

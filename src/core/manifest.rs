@@ -38,6 +38,8 @@ pub struct Made {
     pub hash: ContentHash,
     /// `COPY`, or what it was converted to.
     pub made: String,
+    /// The program that converted it, with its version. Only for information.
+    pub encoder: Option<String>,
     /// What it was when finished, to notice an edit without reading it.
     pub size: u64,
     pub modified: (i64, i64),
@@ -96,8 +98,8 @@ impl Manifest {
         let (mut files, mut made) = (Vec::new(), Vec::new());
         for (key, section) in top.files()? {
             section.only(&[
-                "name", "source", "hash", "made", "size", "modified", "extra",
-                "fields", "names",
+                "name", "source", "hash", "made", "encoder", "size",
+                "modified", "extra", "fields", "names",
             ])?;
             let name = section.string("name")?;
             if !is_file_name(&name) {
@@ -116,6 +118,10 @@ impl Manifest {
                 source: hash("source")?,
                 hash: hash("hash")?,
                 made: section.string("made")?,
+                encoder: match section.table.contains_key("encoder") {
+                    true => Some(section.string("encoder")?),
+                    false => None,
+                },
                 size: number("size")
                     .and_then(|size| size.try_into().ok())
                     .ok_or_else(|| section.error("size isn't valid"))?,
@@ -170,6 +176,9 @@ impl Manifest {
             table["source"] = value(made.source.to_string());
             table["hash"] = value(made.hash.to_string());
             table["made"] = value(&made.made);
+            if let Some(encoder) = &made.encoder {
+                table["encoder"] = value(encoder);
+            }
             table["size"] = value(made.size as i64);
             let (seconds, nanos) = made.modified;
             table["modified"] = value(Array::from_iter([seconds, nanos]));
@@ -321,6 +330,7 @@ mod tests {
             source: hash(&[n]),
             hash: hash(&[n, n]),
             made: COPY.into(),
+            encoder: (n == 2).then(|| "LAME \"4.0\"".into()),
             size: 12,
             modified: (-3, 456),
         };

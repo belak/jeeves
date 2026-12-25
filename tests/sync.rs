@@ -99,8 +99,9 @@ fn init_copies_kind_and_names() {
     let offered = text.clone();
     let text = text.replace("# convert", "convert");
     library.write("../ipod/.jeeves/library.toml", text);
-    let err = refused(&library, &["-C", "../ipod", "sync"]);
-    assert!(err.contains("`convert` isn't built yet"), "{err}");
+    let args = ["-C", "../ipod", "sync", "--dry-run"];
+    let out = library.jeeves(&args).unwrap();
+    assert!(out.contains(" to mp3-v0"), "{out}");
 
     // Another one can be synced from it, and has the same offer once.
     let ipod = library.root.join("../ipod").canonicalize().unwrap();

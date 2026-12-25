@@ -250,12 +250,29 @@ fn measure_flac(path: &Path) -> Result<Option<EbuR128>> {
 
 /// Frames that can't be decoded are skipped, as players and `rsgain` do, since
 /// MP3s often start with one.
+fn measure_mp3(audio: Take<File>) -> Result<Option<EbuR128>> {
+    let mut meter = None;
+    let mut decoded = false;
+    decode_mp3(audio, |audio| {
+        decoded |= audio.is_some();
+        audio.map_or(Ok(()), |audio| add(&mut meter, audio))
+    })?;
+    match decoded {
+        true => Ok(meter),
+        false => Err(other("no audio can be decoded")),
+    }
+}
+
+/// Decodes the frames of an MP3. `each` gets `None` for one that can't be.
 ///
 /// Joined MP3s start with a header that only describes the first of them, but
 /// all of them count. What is trimmed is the same as in FFmpeg: the encoder's
 /// delay at the start and, unless the file is clearly longer than its header
 /// says, the padding where the header says that the audio ends.
-fn measure_mp3(mut audio: Take<File>) -> Result<Option<EbuR128>> {
+pub fn decode_mp3(
+    mut audio: Take<File>,
+    mut each: impl FnMut(Option<&GenericAudioBufferRef>) -> Result<()>,
+) -> Result<()> {
     let size = audio.limit();
     let mut head = Vec::new();
     audio
@@ -285,32 +302,24 @@ fn measure_mp3(mut audio: Take<File>) -> Result<Option<EbuR128>> {
     let gapless = AudioDecoderOptions::default();
     let mut decoder = MpaDecoder::try_new(params, &gapless).map_err(other)?;
 
-    let mut meter = None;
-    let mut decoded = false;
     while let Some(mut packet) = reader.next_packet().map_err(none)? {
         if end.is_none_or(|end| packet.pts.get() >= end) {
             packet.trim_end = Duration::ZERO;
         }
         match decoder.decode(&packet) {
-            Ok(audio) => {
-                decoded = true;
-                add(&mut meter, &audio)?;
-            }
-            Err(Problem::DecodeError(_) | Problem::IoError(_)) => {}
+            Ok(audio) => each(Some(&audio))?,
+            Err(Problem::DecodeError(_) | Problem::IoError(_)) => each(None)?,
             Err(e) => return Err(other(e)),
         }
     }
-    match decoded {
-        true => Ok(meter),
-        false => Err(other("no audio can be decoded")),
-    }
+    Ok(())
 }
 
 /// Enough bytes for the sizes in the header of an MP3's first frame.
-const HEAD: u64 = 64;
+pub const HEAD: u64 = 64;
 
 /// How many bytes long an MP3 is, according to the header in its first frame.
-fn stated_size(head: &[u8]) -> Option<u64> {
+pub fn stated_size(head: &[u8]) -> Option<u64> {
     let name = |at: &[u8]| at == b"Xing" || at == b"Info";
     let header = &head[head.windows(4).position(name)?..];
     let number = |at: usize| {

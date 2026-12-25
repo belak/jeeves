@@ -1,8 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::process::{ChildStdin, Command, Output, Stdio};
-use std::thread;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
@@ -21,6 +20,7 @@ use symphonia::default::formats::FlacReader;
 
 use super::gain::{options, other, stream, unusable};
 use super::mp3::{self, Extra};
+use super::program::{self, Input};
 use super::tags::{self, Tags};
 use super::{cover, digest, unreadable};
 use crate::core::{ContentHash, Error, Hashed, Result, Value};
@@ -142,20 +142,11 @@ pub fn verify(path: &Path) -> Result<()> {
 
 /// Runs `flac`, and fails if it didn't get to the end.
 fn run(flac: &mut Command) -> Result<Output> {
-    finished(flac.output().map_err(cannot_run)?)
-}
-
-fn cannot_run(e: io::Error) -> Error {
-    match e.kind() {
-        io::ErrorKind::NotFound => other("can't find `flac` on PATH"),
-        _ => other(format!("can't run `flac`: {e}")),
-    }
-}
-
-fn finished(out: Output) -> Result<Output> {
+    let out = flac.output();
+    let out = out.map_err(|e| program::cannot_run("flac", e))?;
     match out.status.code() {
         Some(_) => Ok(out),
-        None => Err(other(format!("`flac` was stopped by a {}", out.status))),
+        None => Err(program::killed("flac", out.status)),
     }
 }
 
@@ -172,7 +163,14 @@ pub fn recompress(from: &Path, to: &Path) -> Result<()> {
     file.seek(SeekFrom::Start(head.start)).map_err(io)?;
     let (.., depth) = head.shape();
     let mut flac = encoder(to, depth);
-    succeeded(run(flac.args(["--", "-"]).stdin(file))?)
+    let out = run(flac.args(["--", "-"]).stdin(file))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => {
+            let problem = String::from_utf8_lossy(&out.stderr);
+            Err(program::failed("flac", &problem))
+        }
+    }
 }
 
 /// `flac` at the best standard level, for samples of `depth` bits. The input
@@ -192,28 +190,9 @@ pub fn encoder(to: &Path, depth: u32) -> Command {
 /// Runs `flac` on what `write` gives it.
 pub fn encode(
     flac: &mut Command,
-    write: impl FnOnce(&mut ChildStdin) -> Result<()> + Send,
+    write: impl FnOnce(&mut Input) -> Result<()> + Send,
 ) -> Result<()> {
-    let flac = flac.args(["--", "-"]).stdin(Stdio::piped());
-    let flac = flac.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = flac.spawn().map_err(cannot_run)?;
-    let mut stdin = child.stdin.take().expect("it is piped");
-    // The output is read meanwhile, so that neither waits for the other.
-    let (written, out) = thread::scope(|scope| {
-        let written = scope.spawn(move || write(&mut stdin));
-        let out = child.wait_with_output();
-        (written.join().expect("writing doesn't panic"), out)
-    });
-    // If `flac` stopped early, why is more useful than that writing failed.
-    succeeded(finished(out.map_err(cannot_run)?)?)?;
-    written
-}
-
-fn succeeded(out: Output) -> Result<()> {
-    if !out.status.success() {
-        let problem = String::from_utf8_lossy(&out.stderr);
-        return Err(other(format!("`flac` failed: {}", problem.trim())));
-    }
+    program::feed("flac", flac.args(["--", "-"]), write)?;
     Ok(())
 }
 

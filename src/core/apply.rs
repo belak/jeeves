@@ -13,8 +13,8 @@ use super::pending::{Pending, Rename};
 use super::plan::{Found, Plan, load, plan_with};
 use super::spool::Spooled;
 use super::{
-    ContentHash, Data, Error, Fields, File, FileHash, Item, Kind, Library,
-    NewFile, Result,
+    ContentHash, Data, Error, Fields, File, FileData, FileHash, Item, Kind,
+    Library, NewFile, Result,
 };
 
 /// Makes the changes in an approved plan, if they are still the ones needed.
@@ -163,7 +163,9 @@ fn write(
 
     kind.write(&staged, &written_fields(kind, item, file), &file.extra)?;
     crash_point();
-    if let Some(name) = difference(kind, item, file, &found.hash, &staged)? {
+    let data = kind.read(&staged)?;
+    let differs = difference(kind, item, file, &found.hash, &staged, data)?;
+    if let Some(name) = differs {
         return Err(Error::invalid(
             path,
             format!("not changed, because {name} didn't read back as written"),
@@ -194,16 +196,17 @@ pub(super) fn written_fields(
         .collect()
 }
 
-/// Reads a file, and returns the first thing in it that isn't as in the item.
+/// The first thing in a file that isn't as in the item. `data` is what reading
+/// the file returned.
 pub(super) fn difference(
     kind: &dyn Kind,
     item: &Item,
     file: &File,
     hash: &ContentHash,
     path: &Path,
+    mut data: FileData,
 ) -> Result<Option<String>> {
     let fields = written_fields(kind, item, file);
-    let mut data = kind.read(path)?;
     data.fields.retain(|_, value| !value.is_empty());
     // Whatever is on only one side.
     let (kept, left) = (&file.extra, &data.extra);

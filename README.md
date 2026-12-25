@@ -58,13 +58,15 @@ library takes a while. The results are cached. Setting `gain = "track"` under
 
 A synced library is a copy of another library, for a device such as an iPod.
 `init --from` copies the kind and the name templates of the other one. Set `convert`
-in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest).
+in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest). This
+needs `lame`. Albums with surround sound, which MP3s can't hold, or with sample rates
+that `lame` doesn't take, below 8 or above 192 kHz, are skipped with an error.
 
-`sync` copies the albums that the synced library doesn't have, with the tags and covers
+`sync` adds the albums that the synced library doesn't have, with the tags and covers
 that `fix` would give them. It never changes the library it reads, and never replaces
 files that it didn't make. `--from DIR` reads the library from another place once.
-Converting, updating albums that were synced before, and `status` aren't built yet
-for synced libraries.
+Updating albums that were synced before, and `status`, aren't built yet for synced
+libraries.
 
 ## Development
 

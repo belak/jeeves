@@ -225,7 +225,12 @@ fn copies_mp3s_and_pictures_that_fix_keeps() {
     assert_eq!(covers.len(), 1);
     assert_ne!(covers, front(&image));
     library.jeeves(&["fix", "--yes"]).unwrap();
-    assert_eq!(library.tags("B/A/01. T.mp3"), got);
+    // Only the copy has the total in the same tag as the number.
+    let mut fixed = library.tags("B/A/01. T.mp3");
+    fixed.retain(|tag| tag != "TRACKTOTAL=1");
+    let number = fixed.iter_mut().find(|tag| *tag == "TRACKNUMBER=1");
+    number.unwrap().push_str("/1");
+    assert_eq!(fixed, got);
     assert_eq!(library.covers("B/A/01. T.mp3"), covers);
 }
 
@@ -740,14 +745,6 @@ fn other_libraries_are_left_out() {
         err,
         "warning: not synced, since it is another library: inner\n"
     );
-}
-
-#[test]
-fn converting_isnt_built_yet() {
-    let library = archive();
-    configure(&library, "# convert", "convert");
-    let err = refused(&library, &SYNC);
-    assert!(err.contains("`convert` isn't built yet"), "{err}");
 }
 
 #[test]

@@ -503,7 +503,7 @@ file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {
 
 `convert` can be left out, and its values depend on the kind. For music they are
 `mp3-v0` to `mp3-v9`, which are the qualities of LAME's `-V` option, from the best to
-the smallest. `[normalize]` is an error here, since field values come from the
+the smallest. See [MP3s for synced libraries](#music). `[normalize]` is an error here, since field values come from the
 other library, normalized already.
 
 Everything in the library is synced. It has its own templates, so a device can
@@ -527,27 +527,34 @@ when the library is mounted somewhere else.
 - A converted file is tracked by its source's hash and the conversion settings, so
   its own hash may change when it is rebuilt.
 - Files that `convert` doesn't apply to, such as lossy music, and all files when it
-  isn't set, are copied as they are.
-- The encoder version is recorded, but a new version doesn't trigger a rebuild.
+  isn't set, are copied. An item can have both kinds. A copy's tags don't depend on
+  `convert`, so setting it doesn't change files that are copied anyway.
+- The encoder version is recorded, but a new version doesn't trigger a rebuild. The
+  encoder is only needed if something has to be converted. If it can't be run then,
+  `sync` stops before the review.
 - Files the manifest doesn't list are left alone.
 - An item is synced as `fix` would leave it, even if `fix` hasn't run yet. One that
   `fix` would refuse is an error.
 - Only the files in the lockfile are synced, and not logs, cue sheets, or cover
-  files. A copy holds the same fields and pictures as `fix` would write.
+  files. A copy holds the same fields and pictures as `fix` would write, although a
+  kind can store them in another form.
 - Another library below either of the two is left out, with a warning if it is in the
   source.
 - A synced library for a Kobo could convert EPUB to KEPUB by running `kepubify`.
   *(later)* *(proposed)*
 
-The review has one line per item with its number of files, then the totals and the
-size of the source's files. One question covers everything. Warnings about the
+The review has one line per item with how many files are converted, to what, and how
+many are copied. Then come the totals and the size of the source's files, which says
+"before converting" if any are. One question covers everything. Warnings about the
 source's own items, such as files that aren't in a lockfile, are left to `status`
 there.
 
 These are errors for the item, or for all of the items involved, and the others are
 synced anyway:
 
-- Two items need the same folder, or two files the same name. Names that differ only
+- A file can't be converted, such as surround sound to MP3.
+- Two items need the same folder, or two files the same name, as `01.flac` and `01.mp3`
+  do when both become MP3s. Names that differ only
   in letter case or Unicode form count as the same everywhere, so that the result
   doesn't depend on the filesystem and can be copied to any other.
 - Something that isn't in a manifest has the name of the item's folder. It is never
@@ -570,20 +577,23 @@ left out with a warning. Items that were synced from it before are never taken a
 gone from the source, since nobody can tell.
 
 Nothing is written to the source, and neither is Jeeves's cache if that is in there.
-An item is locked while it is read and while its files are copied to staging, in a way
-that lets others read it too. The lock is gone before the copies get their tags. A
-command that changes the item, such as `fix`, waits up to five seconds for that lock,
-and then fails for this item, which can happen with a slow device.
+An item is locked while it is read, and while each of its files is copied to staging or
+converted, in a way that lets others read it too. A command that changes the item, such
+as `fix`, waits up to five seconds for that lock, and then fails for this item. That can
+happen with a slow device, or while an album is converted. If the item does change in
+between, it is an error for the item.
 
-Several items are copied at once. Each is put together in `.jeeves/staging`, its files
+The files of all items are spread over the cores, in order, so that an item gets
+finished before many others are begun. If one file fails, the rest of its item is
+skipped, and the other items go on. Each item is put together in `.jeeves/staging`, its files
 are read back and checked, its manifest is saved, and then its folder is moved into
 place in one step. After a crash, a manifest whose files are still in staging is
-dropped by the next `sync`, along with the rest of staging, and the item is copied
+dropped by the next `sync`, along with the rest of staging, and the item is made
 again. Empty folders above it stay, since they could be someone else's. If the move
 fails without a crash, only the folders made for it are removed. Finished items are left as they are. Only one `sync` can run in a synced
 library at a time, including a dry run and the time spent at the question.
 
-Not built yet: `convert`, updating or moving items that were synced before, and
+Not built yet: updating or moving items that were synced before, and
 syncing from a synced library. `sync` refuses these and changes nothing. An item that
 is gone from the source is kept, with a warning.
 
@@ -608,7 +618,7 @@ album = "KoB"
 name = "03. Blue in Green.flac"
 source = "flac-md5:6030..."   # content it was made from
 hash = "flac-md5:6030..."     # its own content
-made = "copy"                 # or what it was converted to
+made = "copy"                 # or the value of `convert` it was made for
 size = 23817204
 modified = [1798229824, 123456789]   # seconds and nanoseconds
 
@@ -617,11 +627,14 @@ title = "Blue in Green"
 number = 3
 ```
 
+A converted file also has `encoder = "LAME 4.0"`, which is only information. Its `hash`
+is that of the MP3, and its `source` that of the FLAC.
+
 A file's `extra` lists pictures that it holds outside the schema, and
 `[file."KEY".names]` holds its own overrides for names.
 
-- **The source or the settings changed** if the values, names, or `source` hashes
-  worked out now aren't those in the manifest.
+- **The source or the settings changed** if the values, names, `source` hashes, or
+  `made` worked out now aren't those in the manifest.
 - **A copy was edited** if its fields or its own hash differ. It is only read when its
   size or time isn't the one recorded.
 - **An item moved** if its `source` is gone, and an item with the same content is
@@ -767,6 +780,25 @@ replaces.
     header only describes the first. Parts with other channels or another sample
     rate than the first aren't counted. `rsgain` does count another sample rate,
     and with tags between the parts, its values can differ slightly.
+- **MP3s for synced libraries:** with `convert` set, `sync` makes one MP3 from each
+  FLAC, as turnip's `mirror` does, and copies the audio of MP3s.
+  - `lame` gets the samples as Jeeves decodes them, with 32 bits, and its options are
+    `-V N --noreplaygain`, with joint stereo, or mono for one channel. Those in the
+    `LAMEOPT` environment variable are left out. The FLAC's MD5 is checked on the way.
+  - `lame` doesn't fail when its input is cut. So the result is decoded, without
+    skipping any frame. It must have the size in its header, the source's channels,
+    a sample rate that fits, and the source's length without the encoder's delay
+    and padding, to within a millisecond or 2 samples. MP3s are never compared
+    with a fresh conversion.
+  - MP3s have at most 48 kHz, and `lame` picks a lower rate for `mp3-v7` to `mp3-v9`.
+  - More than 2 channels, and sample rates below 8 or above 192 kHz, are an error for
+    the album. `lame` makes nonsense from higher rates without failing.
+  - Fields are the archive's final values. That includes ReplayGain, so gains and
+    peaks are those of the FLAC, not measured again, and nothing is done about a
+    peak that is a little higher in the MP3. The cover is the same bytes.
+  - Track and disc numbers hold the total, as in `3/12`, instead of having a tag for
+    it. Players look for it there. This goes for every MP3 in a synced library, also
+    without `convert`, while MP3s in the archive keep separate tags.
 - **Cover:** `cover.jpg` or `cover.png` in the item folder is the original, and is
   never changed. Every file embeds one picture, a baseline JPEG of up to 1024
   pixels. An original that already is one is embedded as it is, unless it is over
@@ -945,12 +977,16 @@ pub trait Kind {
     fn schema(&self) -> &'static Schema;
     fn default_config(&self) -> &'static str;       // for `init`
     fn sync_formats(&self) -> &'static [&'static str];
+    fn target(&self, name: &str) -> Option<&'static dyn Target>;
     fn is_media(&self, name: &str) -> bool;
     fn read(&self, path: &Path) -> Result<FileData>;
     fn hash(&self, path: &Path) -> Result<ContentHash>;
     fn can_write(&self) -> bool;
     fn write(&self, path: &Path, fields: &Fields, keep: &[(String, Value)])
         -> Result<()>;
+    fn read_synced(&self, path: &Path) -> Result<FileData>;
+    fn write_synced(&self, from: &Path, path: &Path, fields: &Fields,
+        keep: &[(String, Value)]) -> Result<()>;
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
     fn derive(&self, item: Item) -> Item;
     fn complete(&self, folder: &Folder, settings: &Settings, item: &mut Item)
@@ -968,6 +1004,14 @@ pub trait Kind {
 }
 
 pub struct Conversion { what: &'static str, extension: &'static str }
+
+pub trait Target {
+    fn extension(&self, name: &Path) -> Option<&'static str>;
+    fn check_source(&self, path: &Path) -> Result<()>;
+    fn encoder(&self) -> Result<String>;
+    fn convert(&self, from: &Path, hash: &ContentHash, to: &Path)
+        -> Result<()>;
+}
 
 pub trait Source {
     fn check_input(&self, media: &[PathBuf], others: &[PathBuf]) -> Result<()>;
@@ -1022,7 +1066,23 @@ written later, but it is an error if it has others, which nobody approved. Kinds
 that convert nothing leave all three out.
 
 `sync_formats` lists the values of `convert` in a synced library, starting with the
-one that `init --from` offers. Kinds that can only be copied leave it out.
+one that `init --from` offers. `target` returns what makes the files for one of them.
+Core only compares the values as text. Kinds that can only be copied leave both out.
+
+- `extension` says which files are converted, by the extension that they get. The
+  others are copied.
+- `check_source` refuses a file that can't be converted, from its header.
+- `encoder` returns the name and version of the program that is needed. It is asked
+  once, before the review, and only if there is something to convert.
+- `convert` makes a file, and reads it to make sure that it is whole.
+
+`write_synced` and `read_synced` are `write` and `read` for the files of any synced
+library, converted or copied, since a player can need fields in another form than the
+archive has. By default they are the same. `write_synced` also gets the file that the
+pictures are in, because core only knows the hash of a cover that the archive's files
+hold already. That is the source of a converted file, or the copy itself. A copy is
+only written if `read_synced` finds a difference, so what isn't in that form has to
+be one.
 
 `offers` downloads files that the metadata source has for an entry, such as a
 cover. Core only calls it for `import` and `update`, and only if `wants_offers` says
@@ -1117,9 +1177,12 @@ can be replaced.
 | EPUB | `zip`, `quick-xml` |
 | Command line | `clap` |
 | FLAC encoding | `flac`, then decode the result and compare |
-| MP3 encoding | `lame` |
+| MP3 encoding | `lame`, then decode the result and check its length |
 | EPUB to KEPUB *(later)* *(proposed)* | `kepubify` |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
+
+An encoder that takes no input for 2 minutes is killed, and so is one that doesn't end
+within 5 seconds after it stopped reading.
 
 The crates are candidates. Check each one is maintained before adopting it.
 
@@ -1194,7 +1257,9 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   killed, or makes the wrong thing leaves nothing in the library.
 - **WAV and AIFF:** the FLAC must have the MD5 of the generated samples, at every
   bit depth.
-- **MP3:** check length, tags, and that it decodes. Don't compare hashes.
+- **MP3:** check length, tags, and that it decodes. Don't compare hashes with a fresh
+  conversion. A `lame` that is missing, fails, hangs, is killed, or makes the wrong
+  thing leaves nothing in the library.
 - **ReplayGain:** compare with `rsgain` on generated audio. FLACs must be exactly
   the same. MP3s may differ by 0.01 dB, and one step of 16 bits in the peak.
 - **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is

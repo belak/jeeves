@@ -21,6 +21,12 @@ pub trait Kind: Sync {
         &[]
     }
 
+    /// How to make the files of a synced library for a value that
+    /// `sync_formats` lists.
+    fn target(&self, _name: &str) -> Option<&'static dyn Target> {
+        None
+    }
+
     /// Whether a file looks like this kind's media, from its name.
     fn is_media(&self, name: &str) -> bool;
 
@@ -44,6 +50,25 @@ pub trait Kind: Sync {
         fields: &Fields,
         keep: &[(String, Value)],
     ) -> Result<()>;
+
+    /// Like `read`, for a file in a synced library. Anything that isn't in the
+    /// form that `write_synced` gives it must show up as a difference.
+    fn read_synced(&self, path: &Path) -> Result<FileData> {
+        self.read(path)
+    }
+
+    /// Like `write`, for a file in a synced library, where fields can have
+    /// another form. Pictures that `fields` and `keep` only describe are in
+    /// `from`, which is what the file was converted from, or the file itself.
+    fn write_synced(
+        &self,
+        _from: &Path,
+        path: &Path,
+        fields: &Fields,
+        keep: &[(String, Value)],
+    ) -> Result<()> {
+        self.write(path, fields, keep)
+    }
 
     /// Applies the tidy-up rules to the metadata source's values.
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
@@ -119,6 +144,26 @@ pub trait Kind: Sync {
 
     /// Where metadata comes from, if this kind can be imported yet.
     fn source(&self) -> Option<&'static dyn Source>;
+}
+
+/// Converts files for a synced library whose `convert` is set.
+pub trait Target: Sync {
+    /// The extension of what a file with this name is converted to. `None` if
+    /// it is copied.
+    fn extension(&self, name: &Path) -> Option<&'static str>;
+
+    /// Checks that a file can be converted, without reading all of it.
+    fn check_source(&self, path: &Path) -> Result<()>;
+
+    /// The name and version of the program that converts files. Fails if it
+    /// can't be run.
+    fn encoder(&self) -> Result<String>;
+
+    /// Converts `from`, whose content has this hash, to `to`, a new file. Must
+    /// read the result to find out whether it is whole, rather than trust the
+    /// program. `write_synced` comes next, so it doesn't need any fields.
+    fn convert(&self, from: &Path, hash: &ContentHash, to: &Path)
+    -> Result<()>;
 }
 
 /// How an import changes a file.

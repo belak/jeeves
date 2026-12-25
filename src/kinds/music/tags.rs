@@ -56,6 +56,50 @@ pub fn join(fields: &Fields) -> Tags {
     tags
 }
 
+/// The tags with a number, and those with how many there are.
+const TOTALS: [(&str, &str); 2] =
+    [("TRACKNUMBER", "TRACKTOTAL"), ("DISCNUMBER", "DISCTOTAL")];
+
+/// Puts totals in the same tag as their number, as in "3/12", which is where
+/// players look for them in MP3s.
+pub fn fold_totals(tags: &mut Tags) {
+    for (number, total) in TOTALS {
+        if let Some([n]) = tags.get(number).map(Vec::as_slice)
+            && let Some([of]) = tags.get(total).map(Vec::as_slice)
+        {
+            let folded = format!("{n}/{of}");
+            tags.remove(total);
+            tags.insert(number.into(), vec![folded]);
+        }
+    }
+}
+
+/// Undoes `fold_totals`. A total that isn't with its number is renamed, so that
+/// it isn't taken for the field.
+pub fn unfold_totals(tags: &mut Tags) {
+    let spellings = |tag| {
+        let mut all = TAGS.iter().map(|(_, spellings)| *spellings);
+        all.find(|spellings| spellings[0] == tag).unwrap_or(&[])
+    };
+    for (number, total) in TOTALS {
+        if !spellings(number).iter().any(|tag| tags.contains_key(*tag)) {
+            continue;
+        }
+        for tag in spellings(total) {
+            if let Some(values) = tags.remove(*tag) {
+                tags.insert(format!("separate {tag}"), values);
+            }
+        }
+        if let Some([folded]) = tags.get(number).map(Vec::as_slice)
+            && let Some((n, of)) = folded.split_once('/')
+        {
+            let (n, of) = (n.to_owned(), of.to_owned());
+            tags.insert(number.into(), vec![n]);
+            tags.insert(total.into(), vec![of]);
+        }
+    }
+}
+
 /// Sorts tags into the schema's fields and those that belong to none.
 pub fn split(
     mut tags: Tags,
@@ -142,6 +186,44 @@ mod tests {
             .collect();
         let got: Vec<_> = TAGS.iter().map(|(name, _)| *name).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn totals_fold_and_unfold() {
+        let tags = |pairs: &[(&str, &str)]| -> Tags {
+            let pairs = pairs.iter();
+            pairs
+                .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
+                .collect()
+        };
+        for (apart, folded) in [
+            (
+                vec![
+                    ("TRACKNUMBER", "0"),
+                    ("TRACKTOTAL", "12"),
+                    ("DISCNUMBER", "1"),
+                    ("DISCTOTAL", "2"),
+                ],
+                vec![("TRACKNUMBER", "0/12"), ("DISCNUMBER", "1/2")],
+            ),
+            (vec![("TRACKNUMBER", "3")], vec![("TRACKNUMBER", "3")]),
+            // A total has nothing to be with.
+            (vec![("DISCTOTAL", "2")], vec![("DISCTOTAL", "2")]),
+        ] {
+            let mut got = tags(&apart);
+            fold_totals(&mut got);
+            assert_eq!(got, tags(&folded));
+            unfold_totals(&mut got);
+            assert_eq!(got, tags(&apart));
+        }
+        for (number, total) in
+            [("TRACKNUMBER", "TRACKTOTAL"), ("DISC", "DISCC")]
+        {
+            let mut got = tags(&[(number, "3"), (total, "12")]);
+            unfold_totals(&mut got);
+            let renamed = format!("separate {total}");
+            assert_eq!(got, tags(&[(number, "3"), (&renamed, "12")]));
+        }
     }
 
     #[test]
