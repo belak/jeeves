@@ -122,6 +122,19 @@ pub fn pictures(path: &Path) -> Result<Vec<Picture>> {
     Ok(stored(&open(path, true)?))
 }
 
+/// Pictures with what a FLAC says about their size.
+pub type Pictures = Vec<(Picture, PictureInformation)>;
+
+/// Like `pictures`, for `write`.
+pub fn sized_pictures(path: &Path) -> Result<Pictures> {
+    let mut flac = open(path, true)?;
+    let mut pictures = flac.remove_pictures();
+    if let Some(mut comments) = flac.remove_vorbis_comments() {
+        pictures.append(&mut comments.remove_pictures());
+    }
+    Ok(pictures)
+}
+
 fn signature(flac: &FlacFile) -> Option<ContentHash> {
     let md5 = flac.properties().signature();
     (md5 != 0).then(|| ContentHash::digest(MD5, &md5.to_be_bytes()))
@@ -389,10 +402,11 @@ pub fn embed(path: &Path, pictures: Vec<Picture>) -> Result<()> {
 }
 
 /// Replaces every tag that isn't needed to play the file, and every picture but
-/// the ones to keep.
+/// the ones of `old` to keep.
 pub fn write(
     path: &Path,
     tags: Tags,
+    old: Pictures,
     cover: Option<&Value>,
     keep: &[(String, Value)],
 ) -> Result<()> {
@@ -404,8 +418,8 @@ pub fn write(
         Some(comments) => comments,
         None => VorbisComments::new(),
     };
-    let old: Vec<_> = comments.take_items().collect();
-    for (name, value) in old.into_iter().filter(|(name, _)| is_needed(name)) {
+    let items: Vec<_> = comments.take_items().collect();
+    for (name, value) in items.into_iter().filter(|(name, _)| is_needed(name)) {
         comments.push(name, value);
     }
     for (name, values) in tags {
@@ -413,14 +427,14 @@ pub fn write(
             comments.push(name.clone(), value);
         }
     }
-    let mut pictures = flac.remove_pictures();
-    pictures.append(&mut comments.remove_pictures());
+    flac.remove_pictures();
+    comments.remove_pictures();
     let new = |picture: Picture| {
         // Players don't rely on the size, so not knowing it is fine.
         let info = PictureInformation::from_picture(&picture);
         (picture, info.unwrap_or_default())
     };
-    let pictures = cover::arrange(pictures, |(p, _)| p, new, cover, keep)?;
+    let pictures = cover::arrange(old, |(p, _)| p, new, cover, keep)?;
     for (picture, info) in &pictures {
         flac.insert_picture(picture.clone(), Some(*info))
             .map_err(|e| Error::invalid(path, e))?;

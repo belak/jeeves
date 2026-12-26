@@ -32,8 +32,9 @@ pub use import::{Draft, Import, Input, chosen_cover};
 pub use item::{ContentHash, Data, Fields, File, FileKey, Item, Value};
 pub use kind::{
     Additions, Candidate, Conversion, Entry, FieldDef, FileData, FileHash,
-    Folder, Hashed, InputFile, Kind, NewFile, Offer, OnDisk, Part, Role,
-    Schema, Scope, Setting, Settings, Source, Target, Type, Unused, is_date,
+    Folder, Hashed, InputFile, Kind, NewFile, Offer, OnDisk, Origin, Part,
+    Role, Schema, Scope, Setting, Settings, Source, SyncSetting, SyncSettings,
+    SyncType, Target, Type, Unused, is_date,
 };
 pub use plan::{Plan, plan, plan_shown};
 pub use preview::{Preview, Previews, Thumbnail};

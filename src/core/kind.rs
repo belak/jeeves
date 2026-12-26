@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -51,6 +52,23 @@ pub trait Kind: Sync {
         keep: &[(String, Value)],
     ) -> Result<()>;
 
+    /// What `[sync]` can hold in the library.toml of a synced library.
+    fn sync_settings(&self) -> &'static [SyncSetting] {
+        &[]
+    }
+
+    /// Changes an item to what `[sync]` asks for in a synced library, and
+    /// returns the files to put beside its own. Only runs if anything is set.
+    /// The same source and settings must always give the same result.
+    fn adapt(
+        &self,
+        _from: &Origin,
+        _settings: &SyncSettings,
+        _item: &mut Item,
+    ) -> Result<Vec<NewFile>> {
+        Ok(Vec::new())
+    }
+
     /// Like `read`, for a file in a synced library. Anything that isn't in the
     /// form that `write_synced` gives it must show up as a difference.
     fn read_synced(&self, path: &Path) -> Result<FileData> {
@@ -59,7 +77,8 @@ pub trait Kind: Sync {
 
     /// Like `write`, for a file in a synced library, where fields can have
     /// another form. Pictures that `fields` and `keep` only describe are in
-    /// `from`, which is what the file was converted from, or the file itself.
+    /// `from`, which is what the file was made from, or the file itself if it
+    /// is a fresh copy of that.
     fn write_synced(
         &self,
         _from: &Path,
@@ -195,6 +214,23 @@ pub struct Folder<'a> {
     pub cache: &'a Cache,
 }
 
+/// An item in the library that a synced one is made from.
+pub struct Origin<'a> {
+    pub dir: &'a Path,
+    /// The item's files, in the same order.
+    pub files: &'a [PathBuf],
+    /// The names of everything else in the folder.
+    pub others: &'a [String],
+    /// What `complete` would add to the folder.
+    pub new: &'a [NewFile],
+    /// The `[normalize]` settings in effect there.
+    pub settings: &'a Settings,
+    /// Whether new content is about to be written. Without this, its hash is
+    /// enough, which can be cached.
+    pub writing: bool,
+    pub cache: &'a Cache,
+}
+
 /// One of an item's files as it was when read.
 pub struct OnDisk<'a> {
     pub path: &'a Path,
@@ -246,6 +282,7 @@ pub struct Unused {
     pub data: Data,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewFile {
     pub name: String,
     pub data: Data,
@@ -381,6 +418,43 @@ pub struct Setting {
     pub name: &'static str,
     /// The first one is the default.
     pub choices: &'static [&'static str],
+}
+
+/// The `[sync]` settings that are set. One that is false is left out.
+pub type SyncSettings = BTreeMap<&'static str, Value>;
+
+pub struct SyncSetting {
+    pub name: &'static str,
+    pub ty: SyncType,
+    /// What `init --from` offers, with a comment that says what it does.
+    pub example: &'static str,
+    pub help: &'static str,
+}
+
+pub enum SyncType {
+    Flag,
+    /// A whole number in this range.
+    Number(RangeInclusive<i64>),
+}
+
+impl SyncSetting {
+    pub fn parse(&self, value: &toml_edit::Item) -> Result<Value, String> {
+        let name = self.name;
+        match &self.ty {
+            SyncType::Flag => value
+                .as_bool()
+                .map(Value::Bool)
+                .ok_or_else(|| format!("{name} must be true or false")),
+            SyncType::Number(range) => value
+                .as_integer()
+                .filter(|n| range.contains(n))
+                .map(Value::Int)
+                .ok_or_else(|| {
+                    let (min, max) = (range.start(), range.end());
+                    format!("{name} must be a whole number from {min} to {max}")
+                }),
+        }
+    }
 }
 
 pub struct FieldDef {

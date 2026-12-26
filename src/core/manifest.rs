@@ -1,6 +1,6 @@
 //! What a synced library knows about each of its items.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -11,6 +11,7 @@ use super::config::{
     put_fields, toml_value,
 };
 use super::files::{Stat, exists};
+use super::names::fold;
 use super::{
     ContentHash, Data, Error, Fields, File, Item, Result, Role, Schema, Type,
     Value,
@@ -28,6 +29,24 @@ pub struct Manifest {
     pub names: NameOverrides,
     /// How each of the item's files was made, in the same order.
     pub files: Vec<Made>,
+    /// The other files in its folder that are from Jeeves, in order of name.
+    pub added: Vec<Added>,
+}
+
+/// A file beside the item's own, such as a cover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub name: String,
+    pub hash: ContentHash,
+    /// What it was when finished, as for the item's files.
+    pub size: u64,
+    pub modified: (i64, i64),
+}
+
+impl Added {
+    pub fn matches(&self, stat: &Stat) -> bool {
+        (self.size, self.modified) == (stat.size, stat.modified)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +101,9 @@ impl Manifest {
     pub fn load(path: &Path, schema: &Schema) -> Result<Self> {
         let doc = parse(path)?;
         let top = Section::top(path, &doc)?;
-        top.only(&["version", "source", "path", "item", "names", "file"])?;
+        top.only(&[
+            "version", "source", "path", "item", "names", "file", "added",
+        ])?;
         let folder = PathBuf::from(top.string("path")?);
         let mut parts = folder.components();
         if folder.as_os_str().is_empty()
@@ -105,28 +126,17 @@ impl Manifest {
             if !is_file_name(&name) {
                 return Err(section.error("name must be a plain file name"));
             }
-            let hash = |key| {
-                ContentHash::parse(&section.string(key)?)
-                    .ok_or_else(|| section.error(format!("{key} isn't valid")))
-            };
-            let number = |key| section.table.get(key)?.as_integer();
-            let modified = section.table.get("modified").and_then(|v| {
-                let v = v.as_array()?;
-                Some((v.get(0)?.as_integer()?, v.get(1)?.as_integer()?))
-            });
+            let (size, modified) = finished(&section)?;
             made.push(Made {
-                source: hash("source")?,
-                hash: hash("hash")?,
+                source: hash_in(&section, "source")?,
+                hash: hash_in(&section, "hash")?,
                 made: section.string("made")?,
                 encoder: match section.table.contains_key("encoder") {
                     true => Some(section.string("encoder")?),
                     false => None,
                 },
-                size: number("size")
-                    .and_then(|size| size.try_into().ok())
-                    .ok_or_else(|| section.error("size isn't valid"))?,
-                modified: modified
-                    .ok_or_else(|| section.error("modified isn't valid"))?,
+                size,
+                modified,
             });
             let extra = match section.table.get("extra") {
                 Some(v) => v
@@ -149,6 +159,25 @@ impl Manifest {
         if files.is_empty() {
             return Err(top.error("no files are listed"));
         }
+        let mut taken: BTreeSet<_> =
+            files.iter().map(|file| fold(&file.name)).collect();
+        let mut added = Vec::new();
+        for (name, section) in top.tables("added")? {
+            section.only(&["hash", "size", "modified"])?;
+            if !is_file_name(&name) {
+                return Err(section.error("must be a plain file name"));
+            }
+            if !taken.insert(fold(&name)) {
+                return Err(section.error("is the name of another file"));
+            }
+            let (size, modified) = finished(&section)?;
+            added.push(Added {
+                name,
+                hash: hash_in(&section, "hash")?,
+                size,
+                modified,
+            });
+        }
         Ok(Manifest {
             source: top.string("source")?,
             item: Item {
@@ -158,6 +187,7 @@ impl Manifest {
             },
             names,
             files: made,
+            added,
         })
     }
 
@@ -179,9 +209,7 @@ impl Manifest {
             if let Some(encoder) = &made.encoder {
                 table["encoder"] = value(encoder);
             }
-            table["size"] = value(made.size as i64);
-            let (seconds, nanos) = made.modified;
-            table["modified"] = value(Array::from_iter([seconds, nanos]));
+            put_finished(&mut table, made.size, made.modified);
             if !file.extra.is_empty() {
                 let extra = file.extra.iter().map(|(name, v)| {
                     let mut entry = InlineTable::new();
@@ -198,8 +226,45 @@ impl Manifest {
             files.insert(&file.key.0, toml_edit::Item::Table(table));
         }
         doc["file"] = toml_edit::Item::Table(files);
+        if !self.added.is_empty() {
+            let mut others = Table::new();
+            others.set_implicit(true);
+            for added in &self.added {
+                let mut table = Table::new();
+                table["hash"] = value(added.hash.to_string());
+                put_finished(&mut table, added.size, added.modified);
+                others.insert(&added.name, toml_edit::Item::Table(table));
+            }
+            doc["added"] = toml_edit::Item::Table(others);
+        }
         doc.to_string()
     }
+}
+
+fn hash_in(section: &Section, key: &str) -> Result<ContentHash> {
+    ContentHash::parse(&section.string(key)?)
+        .ok_or_else(|| section.error(format!("{key} isn't valid")))
+}
+
+/// The size and time that a file had when finished.
+fn finished(section: &Section) -> Result<(u64, (i64, i64))> {
+    let size = section.table.get("size").and_then(|v| v.as_integer());
+    let size = size
+        .and_then(|size| size.try_into().ok())
+        .ok_or_else(|| section.error("size isn't valid"))?;
+    let modified = section.table.get("modified").and_then(|v| {
+        let v = v.as_array()?;
+        Some((v.get(0)?.as_integer()?, v.get(1)?.as_integer()?))
+    });
+    let modified =
+        modified.ok_or_else(|| section.error("modified isn't valid"))?;
+    Ok((size, modified))
+}
+
+fn put_finished(table: &mut Table, size: u64, modified: (i64, i64)) {
+    table["size"] = value(size as i64);
+    let (seconds, nanos) = modified;
+    table["modified"] = value(Array::from_iter([seconds, nanos]));
 }
 
 /// Adds a table of fields, unless there are none.
@@ -369,6 +434,12 @@ mod tests {
                 .into(),
             },
             files: vec![made(1), made(2)],
+            added: vec![Added {
+                name: "a \"b\".jpg".into(),
+                hash: hash(&[3]),
+                size: 34,
+                modified: (5, 6),
+            }],
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("1.toml");
@@ -380,12 +451,42 @@ mod tests {
             ("version = 1", "version = 2"),
             ("path = \"to", "path = \"../to"),
             ("size = 12", "size = -1"),
+            ("size = 34", "size = -1"),
+            ("'a \"b\".jpg'", "\"../b.jpg\""),
             ("made = ", "other = "),
         ] {
             let text = written.replace(from, to);
             assert_ne!(text, written);
             fs::write(&path, text).unwrap();
             assert!(Manifest::load(&path, &SCHEMA).is_err(), "{to}");
+        }
+
+        // Names that a filesystem can take for the same one.
+        let (own, other) = ("name = '1-01 \"x\".flac'", "'a \"b\".jpg'");
+        assert!(written.contains(own) && written.contains(other));
+        let (_, added) = written.split_once(other).unwrap();
+        let added = added.strip_prefix(']').unwrap();
+        for (file, names, fine) in [
+            ("\u{e9}.flac", &["e.flac", "\u{e9}.jpg"][..], true),
+            ("\u{e9}.flac", &["\u{e9}.flac"], false),
+            ("\u{e9}.flac", &["\u{c9}.FLAC"], false),
+            ("\u{e9}.flac", &["e\u{301}.flac"], false),
+            ("x.flac", &["\u{e9}.jpg", "\u{c9}.jpg"], false),
+            ("x.flac", &["\u{e9}.jpg", "e\u{301}.jpg"], false),
+        ] {
+            let mut text = written.replace(own, &format!("name = \"{file}\""));
+            for name in names {
+                text += &format!("\n[added.\"{name}\"]{added}");
+            }
+            fs::write(&path, text).unwrap();
+            match Manifest::load(&path, &SCHEMA) {
+                Ok(_) => assert!(fine, "{file:?} {names:?}"),
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(!fine, "{names:?}: {e}");
+                    assert!(e.contains("is the name of another file"), "{e}");
+                }
+            }
         }
     }
 }

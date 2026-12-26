@@ -18,7 +18,7 @@ use crate::core::Thumbnail;
 pub const RULES: &str = "cover-2";
 
 /// The longest side of an embedded copy.
-const MAX_SIDE: u32 = 1024;
+pub const MAX_SIDE: u32 = 1024;
 const QUALITY: u8 = 90;
 
 /// The most bytes an embedded picture can take. A FLAC has 24 bits for the size
@@ -71,6 +71,11 @@ impl Info {
     pub fn shorter_side(&self) -> u32 {
         self.width.min(self.height)
     }
+
+    /// Whether no side is over `most`.
+    fn fits(&self, most: u32) -> bool {
+        self.width.max(self.height) <= most
+    }
 }
 
 /// Describes an image for the review.
@@ -93,19 +98,33 @@ pub fn describe(data: &[u8]) -> String {
 pub fn embedded(data: Vec<u8>) -> Result<Vec<u8>, String> {
     let info = Info::of(&data)?;
     // Decoded even if it is used as it is, to find damage.
-    if info.format == ImageFormat::Jpeg && cut_short(&data) {
-        return Err("the image is cut short".into());
-    }
-    let image = decode(&data, &info)?;
-    let fits = info.width <= MAX_SIDE && info.height <= MAX_SIDE;
+    let image = decode_whole(&data, &info)?;
     let baseline = info.format == ImageFormat::Jpeg && !info.progressive;
-    if baseline && fits && data.len() <= MAX_SIZE {
+    if baseline && info.fits(MAX_SIDE) && data.len() <= MAX_SIZE {
         return Ok(data);
     }
+    encode(image, &info, MAX_SIDE)
+}
 
+/// An image with no side over `most`. One that already fits is returned as it
+/// is, whatever its format, and a larger one becomes a baseline JPEG.
+pub fn scaled(data: Vec<u8>, most: u32) -> Result<Vec<u8>, String> {
+    let info = Info::of(&data)?;
+    if info.fits(most) {
+        return Ok(data);
+    }
+    encode(decode_whole(&data, &info)?, &info, most)
+}
+
+/// Makes a baseline JPEG with no side over `most`.
+fn encode(
+    image: DynamicImage,
+    info: &Info,
+    most: u32,
+) -> Result<Vec<u8>, String> {
     let mut image = on_black(image);
-    if !fits {
-        let (width, height) = fit(info.width, info.height, MAX_SIDE);
+    if !info.fits(most) {
+        let (width, height) = fit(info.width, info.height, most);
         let filter = FilterType::CatmullRom;
         image = imageops::resize(&image, width, height, filter);
     }
@@ -136,6 +155,14 @@ pub fn thumbnail(data: &[u8]) -> Option<Thumbnail> {
     })
 }
 
+/// Like `decode`, but fails if the end is missing.
+fn decode_whole(data: &[u8], info: &Info) -> Result<DynamicImage, String> {
+    if info.format == ImageFormat::Jpeg && cut_short(data) {
+        return Err("the image is cut short".into());
+    }
+    decode(data, info)
+}
+
 fn decode(data: &[u8], info: &Info) -> Result<DynamicImage, String> {
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODED);
@@ -150,8 +177,8 @@ fn decode(data: &[u8], info: &Info) -> Result<DynamicImage, String> {
     })
 }
 
-/// Scales a size so that its longer side is `most`. The other side is rounded to the nearest
-/// pixel.
+/// Scales a size so that its longer side is `most`. The other side is rounded to
+/// the nearest pixel.
 fn fit(width: u32, height: u32, most: u32) -> (u32, u32) {
     let long = u64::from(width.max(height));
     let short = u64::from(width.min(height));
@@ -277,6 +304,27 @@ mod tests {
         assert!(describe(PROGRESSIVE).starts_with("24x24 progressive JPEG"));
         let copy = embedded(PROGRESSIVE.to_vec()).unwrap();
         assert_eq!(size(&copy), (24, 24));
+    }
+
+    #[test]
+    fn only_larger_images_are_scaled() {
+        for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+            for (w, h) in [(500, 500), (20, 500), (1, 1)] {
+                let data = encode(gradient(w, h), format);
+                assert!(scaled(data.clone(), 500).unwrap() == data);
+            }
+            for (w, h, want) in [(501, 300, (500, 299)), (90, 900, (50, 500))] {
+                let data = encode(gradient(w, h), format);
+                assert_eq!(size(&scaled(data, 500).unwrap()), want);
+            }
+            let mut data = encode(gradient(600, 600), format);
+            data.truncate(data.len() / 2);
+            assert!(scaled(data, 500).is_err());
+        }
+        let data = encode(gradient(1000, 700), ImageFormat::Jpeg);
+        let copy = scaled(data, 500).unwrap();
+        // See `copies_have_not_changed`.
+        assert_eq!(Data::hash(&copy).hex(), "2fdbe870fc488dfabbee9cc4e2091a55");
     }
 
     #[test]

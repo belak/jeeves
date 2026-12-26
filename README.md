@@ -62,6 +62,10 @@ in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest). 
 needs `lame`. Albums with surround sound, which MP3s can't hold, or with sample rates
 that `lame` doesn't take, below 8 or above 192 kHz, are skipped with an error.
 
+Under `[sync]`, `cover_size = 500` scales larger embedded covers down to that many
+pixels, and `cover_file = true` also writes each album's `cover.jpg` or `cover.png`.
+Both work with and without `convert`.
+
 `sync` adds the albums that the synced library doesn't have, with the tags and covers
 that `fix` would give them. It never changes the library it reads, and never replaces
 files that it didn't make. `--from DIR` reads the library from another place once.

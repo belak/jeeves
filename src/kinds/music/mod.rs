@@ -24,8 +24,9 @@ use md5::{Digest, Md5};
 
 use crate::core::{
     Additions, ContentHash, Conversion, Data, Error, FieldDef, Fields,
-    FileData, FileHash, Folder, Hashed, Item, Kind, Result, Role, Schema,
-    Scope, Setting, Settings, Source, Target, Thumbnail, Type, Value,
+    FileData, FileHash, Folder, Hashed, Item, Kind, NewFile, Origin, Result,
+    Role, Schema, Scope, Setting, Settings, Source, SyncSetting, SyncSettings,
+    Target, Thumbnail, Type, Value,
 };
 use album::Album;
 use cover::{ART, ART_CHOICES, COVER};
@@ -180,7 +181,10 @@ impl Kind for Music {
         let tags = tags::join(fields);
         let cover = fields.get(COVER);
         match Format::of(path)? {
-            Format::Flac => flac::write(path, tags, cover, keep),
+            Format::Flac => {
+                let old = flac::sized_pictures(path)?;
+                flac::write(path, tags, old, cover, keep)
+            }
             Format::Mp3 => {
                 mp3::write(path, tags, mp3::pictures(path)?, cover, keep)
             }
@@ -188,6 +192,19 @@ impl Kind for Music {
                 Err(Error::invalid(path, "only an import can convert it"))
             }
         }
+    }
+
+    fn sync_settings(&self) -> &'static [SyncSetting] {
+        cover::SYNC
+    }
+
+    fn adapt(
+        &self,
+        from: &Origin,
+        settings: &SyncSettings,
+        item: &mut Item,
+    ) -> Result<Vec<NewFile>> {
+        cover::adapt(from, settings, item)
     }
 
     fn read_synced(&self, path: &Path) -> Result<FileData> {
@@ -204,13 +221,15 @@ impl Kind for Music {
         fields: &Fields,
         keep: &[(String, Value)],
     ) -> Result<()> {
-        let Format::Mp3 = Format::of(path)? else {
-            return self.write(path, fields, keep);
-        };
         let mut tags = tags::join(fields);
+        let cover = fields.get(COVER);
+        let Format::Mp3 = Format::of(path)? else {
+            let old = flac::sized_pictures(from)?;
+            return flac::write(path, tags, old, cover, keep);
+        };
         tags::fold_totals(&mut tags);
         let old = pictures(from)?.into_iter().map(mp3::attachable);
-        mp3::write(path, tags, old.collect(), fields.get(COVER), keep)
+        mp3::write(path, tags, old.collect(), cover, keep)
     }
 
     fn normalize(&self, item: Item, settings: &Settings) -> Result<Item> {
@@ -467,6 +486,51 @@ mod tests {
     fn normalize(item: Item, featured: &str) -> Item {
         let settings = Settings::from([(FEATURED, featured.to_owned())]);
         Music.normalize(item, &settings).unwrap()
+    }
+
+    /// Runs a program that writes the file at `to`.
+    fn encode(program: &str, args: &[&str], from: &Path, to: &Path) {
+        let mut command = std::process::Command::new(program);
+        let out = command.args(args).arg(from).arg(to).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// A copy without the pictures gets them from the file that has them, even
+    /// if the cover and the others are only described.
+    #[test]
+    fn copies_get_pictures_from_their_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (raw, wav) = (dir.path().join("raw"), dir.path().join("a.wav"));
+        std::fs::write(&raw, [0; 8000]).unwrap();
+        let lame = ["--silent", "-r", "-s", "44.1", "-m", "m"];
+        let mp3 = dir.path().join("a.mp3");
+        encode("lame", &lame, &raw, &mp3);
+        encode("lame", &["--silent", "--decode"], &mp3, &wav);
+        let flac = dir.path().join("a.flac");
+        encode("flac", &["--silent", "-o"], &flac, &wav);
+
+        let image = Data::new(b"image".to_vec(), String::new());
+        let title = ("title", text("A"));
+        let with =
+            |data: Data| fields([title.clone(), (COVER, Value::Data(data))]);
+        for path in [flac, mp3] {
+            let copy = path
+                .with_file_name("copy")
+                .with_extension(path.extension().unwrap());
+            std::fs::copy(&path, &copy).unwrap();
+            Music.write(&path, &with(image.clone()), &[]).unwrap();
+            let described = Data {
+                bytes: None,
+                ..image.clone()
+            };
+            let wanted = with(described);
+            assert!(Music.write(&copy, &wanted, &[]).is_err());
+            Music.write_synced(&path, &copy, &wanted, &[]).unwrap();
+            assert_eq!(Music.read_synced(&copy).unwrap().fields, wanted);
+            // It can also be its own source.
+            Music.write_synced(&copy, &copy, &wanted, &[]).unwrap();
+            assert_eq!(Music.read_synced(&copy).unwrap().fields, wanted);
+        }
     }
 
     #[test]

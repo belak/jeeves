@@ -7,17 +7,19 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::apply::{Guard, difference, written_fields};
-use super::config::{DIR, FindKind, NameOverrides, Walked, library_path};
+use super::apply::{Guard, create, difference, written_fields};
+use super::config::{
+    DIR, FindKind, NameOverrides, Walked, library_path, toml_value,
+};
 use super::files::{self, Stat, crash_point, exists, publish, rename_new};
 use super::folders;
 use super::import::copy;
-use super::manifest::{self, COPY, Made, Manifest};
+use super::manifest::{self, Added, COPY, Made, Manifest};
 use super::names::fold;
 use super::plan::plan_now;
 use super::{
-    Cache, ContentHash, Error, File, Item, Library, Result, Role, Schema,
-    Target, Value, in_parallel, in_steps,
+    Cache, ContentHash, Data, Error, File, Item, Library, NewFile, Origin,
+    Result, Role, Schema, Target, Value, in_parallel, in_steps,
 };
 
 /// What a synced library needs, and the hold on it that keeps others away.
@@ -55,6 +57,10 @@ struct Wanted {
     names: NameOverrides,
     /// The source's files, in the same order.
     files: Vec<Original>,
+    /// Files to put beside them, in order of name.
+    added: Vec<NewFile>,
+    /// How many bytes those have.
+    added_size: u64,
 }
 
 struct Original {
@@ -73,7 +79,9 @@ pub struct NewCopy<'a> {
     pub copied: usize,
     /// How many files are converted.
     pub converted: usize,
-    /// How many bytes the source's files have.
+    /// The names of files that are put beside them.
+    pub added: Vec<&'a str>,
+    /// How many bytes all of these have in the source.
     pub size: u64,
 }
 
@@ -203,8 +211,10 @@ impl<'a> Sync<'a> {
                         format!("holds another item, {inner}"),
                     ));
                 }
-                let mut wanted =
-                    Wanted::read(library, target, source, cache, &items[i])?;
+                let (item, writing) = (&items[i], false);
+                let mut wanted = Wanted::read(
+                    library, target, source, cache, item, writing,
+                )?;
                 wanted.forget_content();
                 let state = match known.get(&items[i]) {
                     Some(manifest) => sync.compare(&wanted, manifest)?,
@@ -298,6 +308,14 @@ impl<'a> Sync<'a> {
         }
     }
 
+    /// The `[sync]` settings that are set, as they are written.
+    pub fn settings(&self) -> Vec<String> {
+        let settings = self.library.sync.iter();
+        settings
+            .map(|(name, v)| format!("{name} = {}", toml_value(v)))
+            .collect()
+    }
+
     pub fn copies(&self) -> impl Iterator<Item = NewCopy<'_>> {
         self.wanted.iter().map(|wanted| {
             let converted = wanted.files.iter().filter(|file| file.converts);
@@ -306,7 +324,13 @@ impl<'a> Sync<'a> {
                 path: &wanted.item.path,
                 copied: wanted.files.len() - converted,
                 converted,
-                size: wanted.files.iter().map(|file| file.stat.size).sum(),
+                added: wanted.added.iter().map(|f| &f.name[..]).collect(),
+                size: wanted
+                    .files
+                    .iter()
+                    .map(|file| file.stat.size)
+                    .sum::<u64>()
+                    + wanted.added_size,
             }
         })
     }
@@ -401,15 +425,28 @@ impl<'a> Sync<'a> {
         let work = self.work(staging, i);
         let built = built(&work);
         fs::create_dir_all(&built).map_err(|e| Error::io(&built, e))?;
-        let wanted = Wanted::read(
+        let mut wanted = Wanted::read(
             library,
             self.target,
             &self.source,
             &self.cache,
             from,
+            true,
         )?;
         if !wanted.same(approved) {
             return Err(Error::Changed(from.clone()));
+        }
+        let mut added = Vec::new();
+        for new in &mut wanted.added {
+            create(&built, new, &work)?;
+            new.data.bytes = None;
+            let stat = Stat::of(&built.join(&new.name))?;
+            added.push(Added {
+                name: new.name.clone(),
+                hash: new.data.hash.clone(),
+                size: stat.size,
+                modified: stat.modified,
+            });
         }
         let parts = Parts {
             made: wanted.files.iter().map(|_| None).collect(),
@@ -420,6 +457,7 @@ impl<'a> Sync<'a> {
             i,
             work,
             wanted,
+            added,
             parts: Mutex::new(parts),
         })
     }
@@ -521,6 +559,7 @@ impl<'a> Sync<'a> {
             item,
             names: wanted.names.clone(),
             files: made,
+            added: begun.added.clone(),
         };
         let staged = begun.work.join("manifest.toml");
         let text = manifest.to_text(library.kind.schema());
@@ -555,6 +594,11 @@ impl<'a> Sync<'a> {
         if item != old.item
             || wanted.names != old.names
             || !wanted.files.iter().zip(&old.files).all(same)
+            || !wanted
+                .added
+                .iter()
+                .map(|new| (&new.name, &new.data.hash))
+                .eq(old.added.iter().map(|added| (&added.name, &added.hash)))
         {
             return Ok(State::Outdated("changed in the source or settings"));
         }
@@ -568,6 +612,18 @@ impl<'a> Sync<'a> {
                 && self.differs(&old.item, file, &made.hash, &path)?.is_some()
             {
                 return Ok(State::Outdated("a copy was edited"));
+            }
+        }
+        for added in &old.added {
+            let path = root.join(&old.item.path).join(&added.name);
+            if !exists(&path)? {
+                return Ok(State::Outdated("a copy is missing"));
+            }
+            if !added.matches(&Stat::of(&path)?) {
+                let bytes = fs::read(&path).map_err(|e| Error::io(&path, e))?;
+                if Data::hash(&bytes) != added.hash {
+                    return Ok(State::Outdated("a copy was edited"));
+                }
             }
         }
         Ok(State::Same)
@@ -608,6 +664,8 @@ struct Begun {
     i: usize,
     work: PathBuf,
     wanted: Wanted,
+    /// The finished files beside the item's own.
+    added: Vec<Added>,
     parts: Mutex<Parts>,
 }
 
@@ -639,18 +697,41 @@ impl Original {
 
 impl Wanted {
     /// Works out what an item should be here, from what `fix` would make of
-    /// it in the source.
+    /// it in the source. All the content that has to be written is only there if
+    /// `writing` is set.
     fn read(
         library: &Library,
         target: Option<&dyn Target>,
         source: &Library,
         cache: &Cache,
         from: &Path,
+        writing: bool,
     ) -> Result<Self> {
         utf8(from)?;
         let _reading = Guard::share(&source.root.join(from))?;
         let plan = plan_now(source, cache, from)?;
         let mut item = plan.desired;
+        let mut added = Vec::new();
+        if !library.sync.is_empty() {
+            let paths = plan.files.iter().map(|found| found.path.clone());
+            let origin = Origin {
+                dir: &source.root.join(from),
+                files: &paths.collect::<Vec<_>>(),
+                others: &plan.others,
+                new: &plan.new,
+                settings: &plan.settings,
+                writing,
+                cache,
+            };
+            added = library
+                .kind
+                .adapt(&origin, &library.sync, &mut item)
+                .map_err(|e| match e {
+                    Error::Changed(_) => e,
+                    e => e.within(from),
+                })?;
+            added.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         tidy(&mut item, library.kind.schema());
         let mut files = Vec::new();
         for (found, file) in plan.files.into_iter().zip(&mut item.files) {
@@ -680,6 +761,9 @@ impl Wanted {
                 ),
             )
         })?;
+        let sizes = added.iter().flat_map(|new| &new.data.bytes);
+        let sizes = sizes.map(|bytes| bytes.len());
+        let added_size = sizes.sum::<usize>() as u64;
         let mut names = plan.names;
         names.files.retain(|_, fields| !fields.is_empty());
         Ok(Wanted {
@@ -687,6 +771,8 @@ impl Wanted {
             item,
             names,
             files,
+            added,
+            added_size,
         })
     }
 
@@ -701,11 +787,15 @@ impl Wanted {
                 data.bytes = None;
             }
         }
+        for new in &mut self.added {
+            new.data.bytes = None;
+        }
     }
 
     fn same(&self, other: &Self) -> bool {
         self.item == other.item
             && self.names == other.names
+            && self.added == other.added
             && self.content() == other.content()
     }
 

@@ -89,19 +89,27 @@ fn init_copies_kind_and_names() {
             "version = 1\nkind = \"music\"\nsync_from = \"{from}\"\n\
              # Files are copied as they are unless this is set to one of:\n\
              # {}\n\
-             # convert = \"mp3-v0\"\n\n{NAMES}",
+             # convert = \"mp3-v0\"\n\n\
+             # [sync]\n\
+             # cover_size = 500   # makes larger embedded covers this many \
+             pixels\n\
+             # cover_file = true   # also writes the cover file\n\n{NAMES}",
             formats.join(", ")
         )
     );
     assert_eq!(common::snapshot(&library.root), before);
 
-    // The offered setting is one that works.
+    // The offered settings are ones that work.
     let offered = text.clone();
-    let text = text.replace("# convert", "convert");
-    library.write("../ipod/.jeeves/library.toml", text);
+    let mut text = text.replace("# convert", "convert");
+    for line in ["[sync]", "cover_size", "cover_file"] {
+        text = text.replace(&format!("# {line}"), line);
+    }
+    library.write("../ipod/.jeeves/library.toml", &text);
     let args = ["-C", "../ipod", "sync", "--dry-run"];
     let out = library.jeeves(&args).unwrap();
     assert!(out.contains(" to mp3-v0"), "{out}");
+    assert!(out.contains("cover_file = true, cover_size = 500"), "{out}");
 
     // Another one can be synced from it, and has the same offer once.
     let ipod = library.root.join("../ipod").canonicalize().unwrap();
@@ -109,6 +117,13 @@ fn init_copies_kind_and_names() {
     for (dir, settings) in [
         ("../dap", offered.clone()),
         ("../dap2", offered.replace("# convert", "convert")),
+        ("../dap3", text),
+        (
+            "../dap4",
+            offered
+                .replace("# [sync]", "[sync]")
+                .replace("# cover_size", "cover_size"),
+        ),
     ] {
         library.write("../ipod/.jeeves/library.toml", settings);
         fs::create_dir(library.root.join(dir)).unwrap();
@@ -171,6 +186,43 @@ fn init_keeps_comments_after_names() {
                 "{after:?}: {text}"
             );
         }
+    }
+}
+
+#[test]
+fn init_from_a_synced_library_offers_settings_once() {
+    let library = archive();
+    let path = "../ipod/.jeeves/library.toml";
+    let args = ["-C", "../ipod", "init", "--from", "../library"];
+    library.jeeves(&args).unwrap();
+    let first = library.read(path);
+    let (head, names) = first.split_once("[names]\n").unwrap();
+    let from = head.lines().find(|l| l.starts_with("sync_from")).unwrap();
+    let (top, offer) = head.split_once(&format!("{from}\n")).unwrap();
+    let top = format!("{top}{from}\n");
+    let edited = "# [sync]\n#cover_size=300\n# cover_file = false # no\n";
+    let base = library.root.join("..").canonicalize().unwrap();
+    let want = first.replace(
+        from,
+        &format!("sync_from = \"{}\"", base.join("ipod").display()),
+    );
+    let (key, rest) = names.split_once("file = ").unwrap();
+    for text in [
+        first.clone(),
+        format!("{top}{edited}\n[names]\n{names}"),
+        format!("{top}\n[names]\n{edited}{names}"),
+        format!("{top}\n[names]\n{key}{edited}file = {rest}"),
+        format!("{top}\n[names]\n{names}{edited}"),
+        format!("{top}\n[names]\n{names}\n{offer}"),
+    ] {
+        library.write(path, &text);
+        let dap = base.join("dap");
+        fs::create_dir(&dap).unwrap();
+        library
+            .jeeves(&["-C", "../dap", "init", "--from", "../ipod"])
+            .unwrap();
+        assert_eq!(library.read("../dap/.jeeves/library.toml"), want, "{text}");
+        fs::remove_dir_all(dap).unwrap();
     }
 }
 

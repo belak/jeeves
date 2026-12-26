@@ -13,7 +13,7 @@ use super::files::{exists, inside, same, write_small};
 use super::names::Names;
 use super::{
     ContentHash, Error, Fields, File, FileKey, Item, Kind, Result, Role,
-    Schema, Scope, Type, Value,
+    Schema, Scope, SyncSettings, Type, Value,
 };
 
 pub const DIR: &str = ".jeeves";
@@ -37,6 +37,8 @@ pub struct Library {
     pub sync_from: Option<PathBuf>,
     /// What its files are converted to. `None` if they are copied as they are.
     pub convert: Option<String>,
+    /// The `[sync]` settings of a synced library.
+    pub sync: SyncSettings,
 }
 
 /// What is below a folder of a library, relative to the root.
@@ -78,6 +80,7 @@ impl Library {
             "kind",
             "sync_from",
             "convert",
+            "sync",
             "normalize",
             "names",
         ])?;
@@ -86,7 +89,7 @@ impl Library {
         let kind = find_kind(&name)
             .ok_or_else(|| top.error(format!("unknown kind: {name}")))?;
         let schema = kind.schema();
-        let (sync_from, convert) = sync_settings(&top, root, kind)?;
+        let (sync_from, convert, sync) = sync_settings(&top, root, kind)?;
 
         let names = top
             .table("names")?
@@ -121,6 +124,7 @@ impl Library {
             names,
             sync_from,
             convert,
+            sync,
         })
     }
 
@@ -286,29 +290,74 @@ pub fn init_synced(
     head["kind"] = value(kind);
     head["sync_from"] = value(from);
     let mut text = head.to_string();
-    let formats = source.kind.sync_formats();
-    let offer = match formats.first() {
-        Some(first) => format!(
+    let offer = offer(source.kind);
+    text += &offer;
+    // Copied as it is written, to keep its comments.
+    let comments = without_offer(&comments_after(&doc, "names"), &offer);
+    let mut names = doc.into_mut();
+    names.retain(|key, _| key == "names");
+    names.set_trailing(match comments.trim_end() {
+        "" => String::new(),
+        comments => format!("{comments}\n"),
+    });
+    if let Some(table) = names["names"].as_table_mut() {
+        for (mut key, _) in table.iter_mut() {
+            let decor = key.leaf_decor_mut();
+            if let Some(above) = decor.prefix().and_then(|p| p.as_str()) {
+                let above = without_offer(above, &offer);
+                decor.set_prefix(above);
+            }
+        }
+    }
+    let names = names.to_string();
+    let is_above = |line: &&str| {
+        let line = line.trim();
+        line.is_empty() || line.starts_with('#')
+    };
+    let above = names.split_inclusive('\n').take_while(is_above);
+    let (above, names) = names.split_at(above.map(str::len).sum());
+    let names = without_offer(above, &offer) + names;
+    text += &format!("\n{}", names.trim_start());
+    create(&dir, &text)
+}
+
+/// Leaves the lines of an offer out of comments, whatever value they give.
+fn without_offer(comments: &str, offer: &str) -> String {
+    let bare = |line: &str| -> Option<String> {
+        let text = line.trim().strip_prefix('#')?;
+        let text = text.trim_start_matches('#').trim();
+        let setting = text.split_once('=').map(|(name, _)| name.trim_end());
+        Some(setting.unwrap_or(text).to_owned())
+    };
+    let offered: Vec<_> = offer.lines().filter_map(bare).collect();
+    let is_offered =
+        |line: &&str| bare(line).is_some_and(|line| offered.contains(&line));
+    let lines = comments.split_inclusive('\n');
+    lines.filter(|line| !is_offered(line)).collect()
+}
+
+/// What the library.toml of a new synced library says about the settings that
+/// it can have, as comments.
+fn offer(kind: &dyn Kind) -> String {
+    let mut text = String::new();
+    let formats = kind.sync_formats();
+    if let Some(first) = formats.first() {
+        text += &format!(
             "# Files are copied as they are unless this is set to one of:\n\
              # {}\n\
              # convert = \"{first}\"\n",
             formats.join(", ")
-        ),
-        None => String::new(),
-    };
-    text += &offer;
-    // Copied as it is written, to keep its comments.
-    let comments = comments_after(&doc, "names");
-    let mut names = doc.into_mut();
-    names.retain(|key, _| key == "names");
-    names.set_trailing(comments);
-    let mut names = names.to_string();
-    // A synced library can have the offer above its names.
-    if !offer.is_empty() {
-        names = names.replacen(&offer, "", 1);
+        );
     }
-    text += &format!("\n{}", names.trim_start());
-    create(&dir, &text)
+    let settings = kind.sync_settings();
+    if !settings.is_empty() {
+        text += "\n# [sync]\n";
+    }
+    for setting in settings {
+        let (name, example) = (setting.name, setting.example);
+        text += &format!("# {name} = {example}   # {}\n", setting.help);
+    }
+    text
 }
 
 /// The comments that follow the last value of a table. Those directly above
@@ -772,12 +821,14 @@ fn sync_settings(
     top: &Section,
     root: &Path,
     kind: &dyn Kind,
-) -> Result<(Option<PathBuf>, Option<String>)> {
+) -> Result<(Option<PathBuf>, Option<String>, SyncSettings)> {
     if !top.table.contains_key("sync_from") {
-        return match top.table.contains_key("convert") {
-            true => Err(top.error("convert needs sync_from")),
-            false => Ok((None, None)),
-        };
+        for (key, shown) in [("convert", "convert"), ("sync", "[sync]")] {
+            if top.table.contains_key(key) {
+                return Err(top.error(format!("{shown} needs sync_from")));
+            }
+        }
+        return Ok((None, None, SyncSettings::new()));
     }
     let from = PathBuf::from(top.string("sync_from")?);
     if !from.is_absolute() {
@@ -802,8 +853,24 @@ fn sync_settings(
         }
         convert = Some(format);
     }
+    let mut sync = SyncSettings::new();
+    if let Some(section) = top.table("sync")? {
+        for (name, value) in section.table.iter() {
+            let setting = kind
+                .sync_settings()
+                .iter()
+                .find(|setting| setting.name == name)
+                .ok_or_else(|| {
+                    section.error(format!("unknown setting: {name}"))
+                })?;
+            let value = setting.parse(value).map_err(|e| section.error(e))?;
+            if !value.is_empty() {
+                sync.insert(setting.name, value);
+            }
+        }
+    }
     check_apart(root, &from)?;
-    Ok((Some(from), convert))
+    Ok((Some(from), convert, sync))
 }
 
 /// A TOML table, with where it is for errors.
@@ -873,19 +940,28 @@ impl<'a> Section<'a> {
         }))
     }
 
-    /// The `[file."KEY"]` tables, in the order written.
-    pub(super) fn files(&self) -> Result<Vec<(FileKey, Section<'a>)>> {
-        let Some(files) = self.table("file")? else {
+    /// The tables in the one called `name`, in the order written.
+    pub(super) fn tables(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(String, Section<'a>)>> {
+        let Some(tables) = self.table(name)? else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        for (key, _) in files.table.iter() {
-            if let Some(mut section) = files.table(key)? {
-                section.name = format!("file.\"{key}\"");
-                out.push((FileKey(key.to_owned()), section));
+        for (key, _) in tables.table.iter() {
+            if let Some(mut section) = tables.table(key)? {
+                section.name = format!("{name}.\"{key}\"");
+                out.push((key.to_owned(), section));
             }
         }
         Ok(out)
+    }
+
+    /// The `[file."KEY"]` tables, in the order written.
+    pub(super) fn files(&self) -> Result<Vec<(FileKey, Section<'a>)>> {
+        let files = self.tables("file")?.into_iter();
+        Ok(files.map(|(key, table)| (FileKey(key), table)).collect())
     }
 
     fn lock_fields(&self, schema: &Schema, skip: &[&str]) -> Result<Fields> {

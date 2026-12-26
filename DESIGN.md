@@ -129,7 +129,8 @@ file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {
 ascii = false   # true spells names without accents or other scripts
 ```
 
-A synced library also has `sync_from`, and can have `convert`. See [sync](#sync).
+A synced library also has `sync_from`, and can have `convert` and `[sync]`. See
+[sync](#sync).
 
 As in turnip, `ascii` changes names but not tags: `Ágætis` becomes `Agaetis`.
 
@@ -326,9 +327,10 @@ folder that is already inside a library.
 `--from` takes the root of a library, which can be a synced one too. The new
 library gets the same kind, and `sync_from` with the absolute path, without
 symlinks. `[names]` is copied along with its comments, rather than set to the
-defaults, so that a layout or `ascii` carries over. `convert` isn't set, but a
-commented line offers it, with the values it can have. Kinds that convert nothing
-don't get that line.
+defaults, so that a layout or `ascii` carries over. `convert` and `[sync]` aren't
+set, but commented lines offer what the kind has of them. These lines aren't copied
+from a synced library, even with another value or beside the names, so they are there
+only once.
 
 Comments after the last key of `[names]` are copied too, except those directly
 above the next table with a blank line before them.
@@ -493,6 +495,10 @@ kind = "music"
 sync_from = "/path/to/music"
 convert = "mp3-v0"
 
+[sync]
+cover_size = 500
+cover_file = true
+
 [names]
 path = [
   "{{ albumartist }}",
@@ -505,6 +511,10 @@ file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {
 `mp3-v0` to `mp3-v9`, which are the qualities of LAME's `-V` option, from the best to
 the smallest. See [MP3s for synced libraries](#music). `[normalize]` is an error here, since field values come from the
 other library, normalized already.
+
+`[sync]` can be left out too, and holds settings that the kind declares. They apply to
+every item, whether its files are converted or copied. For music they are about
+[covers](#music). It is an error in a library without `sync_from`.
 
 Everything in the library is synced. It has its own templates, so a device can
 use a different layout. `jeeves sync --from DIR` uses another path once, for
@@ -535,17 +545,19 @@ when the library is mounted somewhere else.
 - Files the manifest doesn't list are left alone.
 - An item is synced as `fix` would leave it, even if `fix` hasn't run yet. One that
   `fix` would refuse is an error.
-- Only the files in the lockfile are synced, and not logs, cue sheets, or cover
-  files. A copy holds the same fields and pictures as `fix` would write, although a
-  kind can store them in another form.
+- Only the files in the lockfile are synced, and not logs or cue sheets. The one
+  exception is what a `[sync]` setting asks for, such as `cover_file`.
+- A copy holds the same fields and pictures as `fix` would write, although a kind can
+  store them in another form, and `[sync]` can change them.
 - Another library below either of the two is left out, with a warning if it is in the
   source.
 - A synced library for a Kobo could convert EPUB to KEPUB by running `kepubify`.
   *(later)* *(proposed)*
 
-The review has one line per item with how many files are converted, to what, and how
-many are copied. Then come the totals and the size of the source's files, which says
-"before converting" if any are. One question covers everything. Warnings about the
+The review has one line per item with how many files are converted, to what, how
+many are copied, and the names of others that are added, such as a cover file. Then
+come the totals and the size of the source's files, which says "before converting" if
+any are, and the `[sync]` settings if there are any. One question covers everything. Warnings about the
 source's own items, such as files that aren't in a lockfile, are left to `status`
 there.
 
@@ -585,7 +597,8 @@ between, it is an error for the item.
 
 The files of all items are spread over the cores, in order, so that an item gets
 finished before many others are begun. If one file fails, the rest of its item is
-skipped, and the other items go on. Each item is put together in `.jeeves/staging`, its files
+skipped, and the other items go on. Files such as a cover come before the item's own.
+Each item is put together in `.jeeves/staging`, its files
 are read back and checked, its manifest is saved, and then its folder is moved into
 place in one step. After a crash, a manifest whose files are still in staging is
 dropped by the next `sync`, along with the rest of staging, and the item is made
@@ -625,6 +638,11 @@ modified = [1798229824, 123456789]   # seconds and nanoseconds
 [file."1-03".fields]   # these win over the item's, and an empty one hides it
 title = "Blue in Green"
 number = 3
+
+[added."cover.jpg"]   # a file beside the item's own, as a [sync] setting asks for
+hash = "md5:77ab..."
+size = 912345
+modified = [1798229824, 123456789]
 ```
 
 A converted file also has `encoder = "LAME 4.0"`, which is only information. Its `hash`
@@ -633,9 +651,17 @@ is that of the MP3, and its `source` that of the FLAC.
 A file's `extra` lists pictures that it holds outside the schema, and
 `[file."KEY".names]` holds its own overrides for names.
 
-- **The source or the settings changed** if the values, names, `source` hashes, or
-  `made` worked out now aren't those in the manifest.
-- **A copy was edited** if its fields or its own hash differ. It is only read when its
+A manifest is refused if a name in `[added]` is that of another file in it, also if
+only letter case or Unicode form differ.
+
+- **The source or the settings changed** if the values, names, `source` hashes,
+  `made`, or added files worked out now aren't those in the manifest. The `[sync]`
+  settings themselves aren't recorded, so changing one only matters to items that it
+  makes a difference to.
+- **A file has to be made again** only if its `source` or `made` differs. For
+  anything else, such as another `cover_size`, writing its tags is enough.
+- **A copy was edited** if its fields or its own hash differ, or the hash of an added
+  file. It is only read when its
   size or time isn't the one recorded.
 - **An item moved** if its `source` is gone, and an item with the same content is
   somewhere else.
@@ -795,7 +821,8 @@ replaces.
     the album. `lame` makes nonsense from higher rates without failing.
   - Fields are the archive's final values. That includes ReplayGain, so gains and
     peaks are those of the FLAC, not measured again, and nothing is done about a
-    peak that is a little higher in the MP3. The cover is the same bytes.
+    peak that is a little higher in the MP3. The cover is the same bytes, unless
+    `cover_size` is set.
   - Track and disc numbers hold the total, as in `3/12`, instead of having a tag for
     it. Players look for it there. This goes for every MP3 in a synced library, also
     without `convert`, while MP3s in the archive keep separate tags.
@@ -847,6 +874,18 @@ replaces.
   - Converting a WAV or AIFF is an error if it has to keep a picture over that
     limit, which is found before the review: its front cover with
     `art = "track"`, or any picture if there is no cover to replace it.
+- **Covers in synced libraries:** without any settings, files embed what `fix` would
+  embed, byte for byte, and there is no cover file.
+  - `cover_size`, from 64 to 1024, is the most pixels that an embedded cover can have
+    on its longer side. A larger one is scaled down and becomes a baseline JPEG. Any
+    other stays as it is. With `art = "track"`, this goes for each file's own cover.
+  - It is made from the cover that `fix` would embed, not from the cover file, so the
+    result is the same before and after `fix` has run. Which cover it gives is cached.
+  - One that can't be read, which `fix` leaves alone, is left alone here too.
+  - `cover_file = true` also writes the item's cover file, unchanged, as `cover.jpg` or
+    `cover.png`, whichever it is. If `fix` would add a cover file first, that is the
+    one. An item without one gets none, and neither does one with `art = "track"`,
+    since it doesn't use its cover file.
 - **File names:** use turnip's replacement rules for characters that Windows and
   SMB don't allow, and its length limits. These are in core, since every kind
   needs them. Like turnip's, they leave spaces outside ASCII alone, such as the
@@ -984,6 +1023,9 @@ pub trait Kind {
     fn can_write(&self) -> bool;
     fn write(&self, path: &Path, fields: &Fields, keep: &[(String, Value)])
         -> Result<()>;
+    fn sync_settings(&self) -> &'static [SyncSetting];
+    fn adapt(&self, from: &Origin, settings: &SyncSettings, item: &mut Item)
+        -> Result<Vec<NewFile>>;
     fn read_synced(&self, path: &Path) -> Result<FileData>;
     fn write_synced(&self, from: &Path, path: &Path, fields: &Fields,
         keep: &[(String, Value)]) -> Result<()>;
@@ -1076,11 +1118,18 @@ Core only compares the values as text. Kinds that can only be copied leave both 
   once, before the review, and only if there is something to convert.
 - `convert` makes a file, and reads it to make sure that it is whole.
 
+`sync_settings` lists what `[sync]` can hold, each a flag or a number in a range, with
+the line that `init --from` offers. `adapt` then changes the item as `complete` left it
+to what these settings ask for, and returns files to put beside its own. It isn't
+called if none are set. It runs once for the review, where the hash of new content is
+enough and can be cached, and again to write it. Kinds without settings leave both out.
+
 `write_synced` and `read_synced` are `write` and `read` for the files of any synced
 library, converted or copied, since a player can need fields in another form than the
 archive has. By default they are the same. `write_synced` also gets the file that the
 pictures are in, because core only knows the hash of a cover that the archive's files
-hold already. That is the source of a converted file, or the copy itself. A copy is
+hold already. That is the file in the archive, or the copy itself while it is new. So
+an older copy can get a cover that it doesn't hold yet. A copy is
 only written if `read_synced` finds a difference, so what isn't in that form has to
 be one.
 

@@ -823,7 +823,7 @@ impl Sync {
 
         let ok = sync.errors.is_empty();
         let to = library.convert.as_deref().unwrap_or_default();
-        let steps = |converted: usize, copied: usize| {
+        let steps = |converted: usize, copied: usize, added: &str| {
             let mut steps = Vec::new();
             if converted > 0 {
                 let files = count(converted, "file");
@@ -832,16 +832,20 @@ impl Sync {
             if copied > 0 {
                 steps.push(format!("copy {}", count(copied, "file")));
             }
+            if !added.is_empty() {
+                steps.push(format!("add {added}"));
+            }
             steps.join(", ")
         };
-        let (mut items, mut converted, mut copied) = (0, 0, 0);
+        let (mut items, mut converted, mut copied, mut added) = (0, 0, 0, 0);
         let mut bytes = 0;
         for new in sync.copies() {
-            let steps = steps(new.converted, new.copied);
+            let steps = steps(new.converted, new.copied, &new.added.join(", "));
             println!("{}: {steps}", show(new.path));
             items += 1;
             converted += new.converted;
             copied += new.copied;
+            added += new.added.len();
             bytes += new.size;
         }
         if items == 0 {
@@ -851,11 +855,15 @@ impl Sync {
         let (items, bytes) = (count(items, "item"), size(bytes));
         match converted {
             0 => {
-                let files = count(copied, "file");
+                let files = count(copied + added, "file");
                 println!("\n{items}, {files}, {bytes}");
             }
             _ => {
-                let steps = steps(converted, copied);
+                let added = match added {
+                    0 => String::new(),
+                    n => count(n, "other file"),
+                };
+                let steps = steps(converted, copied, &added);
                 println!("\n{items}: {steps}, {bytes} before converting");
             }
         }
@@ -865,6 +873,10 @@ impl Sync {
                 "files are copied as they are, because `convert` isn't set in \
                  library.toml"
             );
+        }
+        let settings = sync.settings();
+        if !settings.is_empty() {
+            println!("[sync] in library.toml: {}", settings.join(", "));
         }
         let question = match converted {
             0 => "Copy these files?",

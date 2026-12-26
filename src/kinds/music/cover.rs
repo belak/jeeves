@@ -9,9 +9,12 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use super::{Format, flac, front, pcm};
 use crate::core::{
     Additions, Cache, ContentHash, Data, Error, File, Folder, Item, NewFile,
-    Offer, OnDisk, Result, Settings, Unused, Value,
+    Offer, OnDisk, Origin, Result, Settings, SyncSetting, SyncSettings,
+    SyncType, Unused, Value,
 };
-use crate::kinds::picture::{Info, MAX_SIZE, RULES, describe, embedded};
+use crate::kinds::picture::{
+    Info, MAX_SIDE, MAX_SIZE, RULES, describe, embedded, scaled,
+};
 
 pub const COVER: &str = "cover";
 
@@ -19,6 +22,26 @@ pub const COVER: &str = "cover";
 /// track's own, for folders of unrelated tracks.
 pub const ART: &str = "art";
 pub const ART_CHOICES: &[&str] = &["album", "track"];
+
+const COVER_SIZE: &str = "cover_size";
+const COVER_FILE: &str = "cover_file";
+
+/// What a synced library can ask for.
+pub const SYNC: &[SyncSetting] = &[
+    SyncSetting {
+        name: COVER_SIZE,
+        // No embedded cover is larger.
+        ty: SyncType::Number(64..=MAX_SIDE as i64),
+        example: "500",
+        help: "makes larger embedded covers this many pixels",
+    },
+    SyncSetting {
+        name: COVER_FILE,
+        ty: SyncType::Flag,
+        example: "true",
+        help: "also writes the cover file",
+    },
+];
 
 /// What a file holds besides its fields, by name.
 type Extra = Vec<(String, Value)>;
@@ -65,7 +88,7 @@ pub fn complete(
         _ if folder.cover.is_some() => None,
         [] => None,
         [name] => {
-            let bytes = read(folder, name)?;
+            let bytes = read(folder.dir, name)?;
             Info::of(&bytes).map_err(|e| unreadable(name, e))?;
             Some((name, bytes))
         }
@@ -139,6 +162,88 @@ pub fn complete(
     Ok(out)
 }
 
+/// Changes the covers of an item to what a synced library asks for.
+pub fn adapt(
+    from: &Origin,
+    settings: &SyncSettings,
+    item: &mut Item,
+) -> Result<Vec<NewFile>> {
+    if let Some(Value::Int(most)) = settings.get(COVER_SIZE) {
+        // If only the item has a cover, and not its content, all files hold it.
+        let shared = from.files.first().map(|path| (&mut item.fields, path));
+        let own = item.files.iter_mut().map(|file| &mut file.fields);
+        let mut done: Vec<(Data, Option<Data>)> = Vec::new();
+        for (fields, path) in shared.into_iter().chain(own.zip(from.files)) {
+            let Some(Value::Data(cover)) = fields.get_mut(COVER) else {
+                continue;
+            };
+            let smaller = match done.iter().find(|(known, _)| known == cover) {
+                Some((_, smaller)) => smaller.clone(),
+                None => {
+                    let smaller = shrink(from, cover, path, *most as u32)?;
+                    done.push((cover.clone(), smaller.clone()));
+                    smaller
+                }
+            };
+            if let Some(smaller) = smaller {
+                *cover = smaller;
+            }
+        }
+    }
+
+    // Otherwise the item doesn't use its cover file.
+    if !settings.contains_key(COVER_FILE) || from.settings[ART] == "track" {
+        return Ok(Vec::new());
+    }
+    if let Some(new) = from.new.iter().find(|new| is_cover(&new.name)) {
+        return Ok(vec![new.clone()]);
+    }
+    let Some(name) = from.others.iter().find(|name| is_cover(name)) else {
+        return Ok(Vec::new());
+    };
+    let bytes = read(from.dir, name)?;
+    let info = Info::of(&bytes).map_err(|e| unreadable(name, e))?;
+    let label = describe(&bytes);
+    Ok(vec![NewFile {
+        // What it is, since players may go by that.
+        name: format!("cover.{}", info.extension()),
+        data: Data::new(bytes, label),
+    }])
+}
+
+/// The copy of a cover with no side over `most`. `None` if it stays as it is,
+/// because it fits, or because it can't be read, which `fix` accepts too. `path`
+/// is a file that holds it, unless its content is known.
+fn shrink(
+    from: &Origin,
+    cover: &Data,
+    path: &Path,
+    most: u32,
+) -> Result<Option<Data>> {
+    let key = format!("{RULES} {most} {}", cover.hash);
+    if let Some(known) = recall(from.cache, &key) {
+        if known == *cover {
+            return Ok(None);
+        }
+        if !from.writing {
+            return Ok(Some(known));
+        }
+    }
+    let bytes = match &cover.bytes {
+        Some(bytes) => bytes.to_vec(),
+        None => front(path, cover)?,
+    };
+    let smaller = match scaled(bytes, most) {
+        Ok(bytes) => {
+            let label = describe(&bytes);
+            Data::new(bytes, label)
+        }
+        Err(_) => cover.clone(),
+    };
+    note(from.cache, &key, &smaller);
+    Ok(Some(smaller).filter(|smaller| smaller != cover))
+}
+
 /// How to ask the Cover Art Archive again after an import that couldn't.
 fn retry(folder: &Folder, new: &[NewFile]) -> String {
     let Some(NewFile { name, .. }) = new.first() else {
@@ -202,8 +307,8 @@ fn check_room(
 }
 
 /// Reads a file in the item's folder.
-fn read(folder: &Folder, name: &str) -> Result<Vec<u8>> {
-    let path = folder.dir.join(name);
+fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {
+    let path = dir.join(name);
     fs::read(&path).map_err(|e| Error::io(&path, e))
 }
 
@@ -254,7 +359,7 @@ fn candidates<'a>(folder: &'a Folder) -> Vec<Candidate<'a>> {
                 from: name.clone(),
                 short: name.clone(),
                 file: Some(name),
-                read: Box::new(move || read(folder, name)),
+                read: Box::new(move || read(folder.dir, name)),
             });
         }
     }
@@ -335,7 +440,7 @@ fn choose(
                         is_cover(name) || Some(name.as_str()) == candidate.file
                     };
                     for name in folder.others.iter().filter(used) {
-                        let bytes = read(folder, name)?;
+                        let bytes = read(folder.dir, name)?;
                         // Damage in a smaller one wasn't noticed yet.
                         if Some(name.as_str()) != candidate.file
                             && let Err(e) = embedded(bytes.clone())
@@ -417,14 +522,9 @@ fn copy(
     held: impl Fn(&Data) -> bool,
 ) -> Result<Result<Data, String>> {
     let key = format!("{RULES} {original}");
-    let cached = cache.recall(&key).and_then(|text| {
-        let (hash, label) = text.split_once(' ')?;
-        Some(Data {
-            hash: ContentHash::parse(hash)?,
-            label: label.to_owned(),
-            copy_of: Some(original.clone()),
-            bytes: None,
-        })
+    let cached = recall(cache, &key).map(|copy| Data {
+        copy_of: Some(original.clone()),
+        ..copy
     });
     if let Some(copy) = cached.filter(held) {
         return Ok(Ok(copy));
@@ -438,8 +538,24 @@ fn copy(
         copy_of: Some(original.clone()),
         ..Data::new(copy, label)
     };
-    cache.note(&key, &format!("{} {}", copy.hash, copy.label));
+    note(cache, &key, &copy);
     Ok(Ok(copy))
+}
+
+/// Remembers which image was made, but not its content.
+fn note(cache: &Cache, key: &str, image: &Data) {
+    cache.note(key, &format!("{} {}", image.hash, image.label));
+}
+
+fn recall(cache: &Cache, key: &str) -> Option<Data> {
+    let text = cache.recall(key)?;
+    let (hash, label) = text.split_once(' ')?;
+    Some(Data {
+        hash: ContentHash::parse(hash)?,
+        label: label.to_owned(),
+        copy_of: None,
+        bytes: None,
+    })
 }
 
 /// Sorts a file's pictures into its cover, which is the first one marked as

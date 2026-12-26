@@ -46,6 +46,10 @@ pub struct Plan {
     pub(super) offers: Option<Vec<Spooled>>,
     /// The files on disk, in the order of the item's.
     pub(super) files: Vec<Found>,
+    /// The names of everything else in the folder.
+    pub(super) others: Vec<String>,
+    /// The `[normalize]` settings in effect.
+    pub(super) settings: Settings,
 }
 
 /// A managed file as it was when read.
@@ -184,9 +188,12 @@ pub(super) fn plan_with(
         new: additions.files,
         offers: Some(Vec::new()),
         unmanaged: unmanaged
-            .into_iter()
+            .iter()
             .filter(|name| library.kind.is_media(name))
+            .cloned()
             .collect(),
+        others: unmanaged,
+        settings: settings(library, &overrides),
         before,
         after,
         desired,
