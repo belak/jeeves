@@ -1299,6 +1299,31 @@ standard methods, IDPF's or Adobe's. `import` restores them:
 - Any other kind of entry means that the book is protected. The import fails and
   says so plainly, since Jeeves doesn't remove DRM.
 
+**Metadata.** Whatever is outside the schema is removed, except what the EPUB format
+requires.
+
+**What works today.** Jeeves reads an EPUB's metadata, hashes its content, and shows
+what `fix --dry-run` would change. The schema has the title, author, series, series
+index, date, publisher, language, and description. Nothing is written yet, and books
+can't be imported or updated.
+
+**To decide before building the rest:**
+
+- **Source.** Import starts with the metadata in the EPUB. Which online source comes
+  next, if any?
+- **Fields.** Are subtitles, ISBNs and other identifiers, translators and other
+  contributors, or more than one series needed? Are there names for sorting, and are
+  they written to the file?
+- **Tidy-up rules.** What does `fix` correct, and how do EPUB 2 and EPUB 3 differ in
+  what they require and what readers use?
+- **Names.** The default is `Author/Title/Title.epub`. Is the series part of the
+  path? How are two editions of one title kept apart?
+- **Covers.** Are they replaced, resized, and shown in the review, as for music?
+- **Matching.** What makes an imported book the same as one in the library?
+- **`sync`.** Plain copies come first. Is converting to KEPUB for a Kobo needed soon?
+- **Real Kobo books.** The list under KEPUB needs a check against a few without DRM.
+  Tests still use generated books only.
+
 ## Code
 
 One Rust binary, with no async runtime. Start as a single crate:
@@ -1703,10 +1728,11 @@ Each milestone is usable or testable by itself. Stop after each one for review.
 5. **`sync`**, converting to MP3 and copying from another synced library. Done
    when it can replace turnip's `mirror` and then fill a device from the result.
    This completes the MVP.
-6. **Later:** books, including turning KEPUBs into plain EPUBs and restoring
-   obfuscated fonts on import. Books should also remove metadata outside the schema
-   except what the EPUB format requires. Then `--json`, choosing what to sync,
-   comics, video, and a web app.
+6. **Books**, once the questions under [Books](#books) are settled: safe writes and
+   `fix`, then `import` of plain EPUBs, restoring obfuscated fonts, turning KEPUBs
+   into plain EPUBs, and `sync`. An online source comes last. Done when a book can go
+   from a download to a settled item, and on to a device.
+7. **Later:** `--json`, choosing what to sync, comics, video, and a web app.
 
 ## Working on this
 
@@ -1801,7 +1827,7 @@ flake packages for now.
 
 None of these affect the MVP.
 
-- **Book metadata.** Start with what's in the EPUB. Which source comes next?
+- **Books.** The questions are listed under [Books](#books).
 - **Comics.** Deferred. A series can be a folder of several files, and a
   collected edition a folder with one.
 - **Adding files.** How does an existing item gain a new comic volume or
