@@ -52,11 +52,15 @@ impl Source for MusicBrainz {
         Ok(())
     }
 
-    fn verify(&self, path: &Path) -> Result<()> {
-        match Format::of(path)? {
-            Format::Flac => flac::verify(path),
+    fn verify(&self, path: &Path) -> Result<Option<String>> {
+        let hashed = match Format::of(path)? {
+            Format::Flac => return flac::verify(path),
             Format::Mp3 => mp3::hash(path).map(|_| ()),
             Format::Pcm => pcm::hash(path).map(|_| ()),
+        };
+        match hashed {
+            Err(e @ Error::Io { .. }) => Err(e),
+            hashed => Ok(hashed.err().map(|e| e.to_string())),
         }
     }
 

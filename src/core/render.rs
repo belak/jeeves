@@ -24,6 +24,23 @@ pub fn render(
     unused: &[Unused],
     all: bool,
 ) -> String {
+    let (changed, hidden) = render_changes(schema, changes, all);
+    let mut out = format!("{}\n{changed}", printable(&item.to_string_lossy()));
+    out.push_str(&render_unused(unused, all));
+    let _ = write!(out, "\n{}", count(changes.len(), "change"));
+    if hidden > 0 {
+        let _ = write!(out, ", {hidden} not shown (use --all)");
+    }
+    out.push('\n');
+    out
+}
+
+/// Draws only the changes themselves. Also returns how many aren't shown.
+pub fn render_changes(
+    schema: &Schema,
+    changes: &[Change],
+    all: bool,
+) -> (String, usize) {
     let mut entries: Vec<Entry> = Vec::new();
     let mut hidden = 0;
     for change in changes {
@@ -57,7 +74,7 @@ pub fn render(
         _ => 1,
     });
 
-    let mut out = format!("{}\n", printable(&item.to_string_lossy()));
+    let mut out = String::new();
     for entry in entries {
         let keys: Vec<_> =
             entry.files.iter().map(|key| printable(&key.0)).collect();
@@ -72,13 +89,7 @@ pub fn render(
             }
         }
     }
-    out.push_str(&render_unused(unused, all));
-    let _ = write!(out, "\n{}", count(changes.len(), "change"));
-    if hidden > 0 {
-        let _ = write!(out, ", {hidden} not shown (use --all)");
-    }
-    out.push('\n');
-    out
+    (out, hidden)
 }
 
 /// How many things that aren't used are listed without `all`.

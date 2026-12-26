@@ -10,7 +10,7 @@ use super::config::{
     DIR, NAME_ROLES, NameOverrides, Section, VERSION, is_file_name, parse,
     put_fields, toml_value,
 };
-use super::files::{Stat, exists};
+use super::files::exists;
 use super::names::fold;
 use super::{
     ContentHash, Data, Error, Fields, File, Item, Result, Role, Schema, Type,
@@ -43,12 +43,6 @@ pub struct Added {
     pub modified: (i64, i64),
 }
 
-impl Added {
-    pub fn matches(&self, stat: &Stat) -> bool {
-        (self.size, self.modified) == (stat.size, stat.modified)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Made {
     /// The content it was made from.
@@ -64,13 +58,6 @@ pub struct Made {
     pub modified: (i64, i64),
 }
 
-impl Made {
-    /// Whether a file is as it was when finished, as far as this can tell.
-    pub fn matches(&self, stat: &Stat) -> bool {
-        (self.size, self.modified) == (stat.size, stat.modified)
-    }
-}
-
 /// Where the manifests of a synced library are.
 pub fn folder(root: &Path) -> PathBuf {
     root.join(DIR).join("manifest")
@@ -82,15 +69,19 @@ pub fn path(root: &Path, id: u64) -> PathBuf {
 
 /// The numbers of the manifests in a synced library, in order.
 pub fn list(root: &Path) -> Result<Vec<u64>> {
-    let dir = folder(root);
-    if !exists(&dir)? {
+    numbers(&folder(root), ".toml")
+}
+
+/// The numbers that name what is in a folder, in order.
+pub fn numbers(dir: &Path, suffix: &str) -> Result<Vec<u64>> {
+    if !exists(dir)? {
         return Ok(Vec::new());
     }
     let mut ids = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|e| Error::io(&dir, e))? {
-        let name = entry.map_err(|e| Error::io(&dir, e))?.file_name();
+    for entry in fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
+        let name = entry.map_err(|e| Error::io(dir, e))?.file_name();
         // Anything else isn't ours, such as the "._1.toml" that macOS adds.
-        let id = name.to_str().and_then(|name| name.strip_suffix(".toml"));
+        let id = name.to_str().and_then(|name| name.strip_suffix(suffix));
         ids.extend(id.and_then(|id| id.parse::<u64>().ok()));
     }
     ids.sort();

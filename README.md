@@ -20,7 +20,7 @@ jeeves update         # fetch metadata again
 jeeves rm FILE        # remove a track
 
 jeeves init --from ~/music   # make the current folder a synced library
-jeeves sync                  # fill it from ~/music
+jeeves sync                  # fill or update it from ~/music
 ```
 
 `status`, `fix`, and `update` cover the current folder and everything below it, or
@@ -67,10 +67,13 @@ pixels, and `cover_file = true` also writes each album's `cover.jpg` or `cover.p
 Both work with and without `convert`.
 
 `sync` adds the albums that the synced library doesn't have, with the tags and covers
-that `fix` would give them. It never changes the library it reads, and never replaces
-files that it didn't make. `--from DIR` reads the library from another place once.
-Updating albums that were synced before, and `status`, aren't built yet for synced
-libraries.
+that `fix` would give them, and updates the ones it has. Only new audio or another
+`convert` makes it copy or convert a file again. Changes to the copies are undone, and
+the review says so. It never changes the library it reads, and never replaces files that
+it didn't make. `--from DIR` reads the library from another place once, and `--all` shows
+all changes to albums that were synced before. Albums that lose something, such as an
+edit or a track, come first in the review. Albums that move to another folder or are
+gone from the library, and `status`, aren't handled yet in synced libraries.
 
 ## Development
 

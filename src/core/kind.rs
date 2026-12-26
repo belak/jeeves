@@ -294,8 +294,9 @@ pub trait Source {
     /// imported, are something this kind can import as one item.
     fn check_input(&self, media: &[PathBuf], others: &[PathBuf]) -> Result<()>;
 
-    /// Checks that a file's content is whole.
-    fn verify(&self, path: &Path) -> Result<()>;
+    /// Reads all of a file's content, and returns what is wrong with it. It is
+    /// an error if that can't be found out.
+    fn verify(&self, path: &Path) -> Result<Option<String>>;
 
     /// Reads the ID of an entry from what a user gives, such as a URL.
     fn parse_id(&self, text: &str) -> Option<String>;

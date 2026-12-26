@@ -272,13 +272,11 @@ fn cover_files_with_odd_names() {
     assert!(made["A/X/cover.png"] == image);
 }
 
-/// The next step updates items from what the manifest says.
 #[test]
 fn settings_that_change() {
     let library = Library::new(MUSIC);
     album(&library, "x", "X");
     library.write("x/cover.jpg", jpeg(800, 800, 1));
-    let changed = "x: changed in the source or settings";
     // All settings, and the lines of the manifest that say how files are made.
     let settings = ["", "cover_size = 300", "cover_file = true"];
     let made = |text: &str| -> Vec<String> {
@@ -289,20 +287,38 @@ fn settings_that_change() {
             .map(str::to_owned)
             .collect()
     };
-    let mut manifests = Vec::new();
+    // What is left out differs between a new copy and an updated one.
+    let content = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| {
+            !line.starts_with("size = ") && !line.starts_with("modified = ")
+        });
+        lines.map(str::to_owned).collect()
+    };
+    let covers = || {
+        let media = media(&library);
+        let of = |path: &String| match path.ends_with(".jpg") {
+            true => vec![md5(&media[path])],
+            false => library.covers(&format!("../ipod/{path}")),
+        };
+        media.keys().map(|p| (p.clone(), of(p))).collect::<Vec<_>>()
+    };
+    let (mut manifests, mut wanted) = (Vec::new(), Vec::new());
     for old in settings {
         init(&library, true, old);
         sync(&library);
         manifests.push(manifest(&library));
-        for new in settings {
+        wanted.push(covers());
+    }
+    for old in settings {
+        for (i, new) in settings.iter().enumerate() {
+            init(&library, true, old);
+            sync(&library);
             configure(&library, true, new);
-            match new == old {
-                true => assert_synced(&library),
-                false => {
-                    let err = refused(&library);
-                    assert!(err.contains(changed), "{old} {new}: {err}");
-                }
-            }
+            let out = sync(&library);
+            assert_eq!(*new == old, out == "no changes\n", "{out}");
+            assert!(!out.contains("convert "), "{out}");
+            assert_eq!(content(&manifest(&library)), content(&manifests[i]));
+            assert_eq!(covers(), wanted[i], "{old} {new}");
         }
     }
     // Only the covers differ, so nothing has to be encoded again.
@@ -330,7 +346,8 @@ fn settings_that_change() {
     assert_synced(&library);
     // Another cover file only matters if it is synced, or embedded.
     library.write("x/cover.jpg", jpeg(810, 800, 1));
-    assert!(refused(&library).contains(changed));
+    let out = sync(&library);
+    assert!(out.starts_with("A/X: change tags of 2 files\n"), "{out}");
 }
 
 #[test]
@@ -343,11 +360,17 @@ fn a_cover_file_that_was_changed_here() {
     sync(&library);
     let copy = "../ipod/A/X/cover.jpg";
     library.write(copy, "mine");
-    assert!(refused(&library).contains("x: a copy was edited"));
+    let out = sync(&library);
+    let want = "A/X: undo changes made here (1 edited): replace cover.jpg\n";
+    assert!(out.starts_with(want), "{out}");
+    assert_eq!(fs::read(library.root.join(copy)).unwrap(), image);
     fs::remove_file(library.root.join(copy)).unwrap();
-    assert!(refused(&library).contains("x: a copy is missing"));
+    let out = sync(&library);
+    let want = "A/X: undo changes made here (1 deleted): add cover.jpg\n";
+    assert!(out.starts_with(want), "{out}");
     // The same content with another time is fine.
     library.write(copy, image);
+    assert_eq!(library.jeeves(&SYNC).unwrap(), "no changes\n");
     assert_synced(&library);
 
     // Something in the way isn't replaced or added to.
@@ -402,7 +425,7 @@ fn scaled_covers_are_remembered() {
     }
     assert_eq!(wrong, 1);
     let err = library.jeeves(&SYNC).unwrap_err();
-    assert!(err.contains("changed in the source or settings"), "{err}");
+    assert!(err.contains("x: changed since it was read"), "{err}");
     fs::remove_dir_all(&library.cache).unwrap();
     assert_synced(&library);
 }

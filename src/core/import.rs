@@ -652,7 +652,12 @@ impl Import<'_> {
                 return Err(Error::Changed(from));
             }
             copy(&from, &to)?;
-            source.verify(&to).map_err(|e| Error::invalid(&from, e))?;
+            let problem = source.verify(&to);
+            if let Some(problem) =
+                problem.unwrap_or_else(|e| Some(e.to_string()))
+            {
+                return Err(Error::invalid(&from, problem));
+            }
             // The changes that were approved are from what was read then.
             let data = library.kind.read(&to)?;
             let hash = library.kind.hash(&to)?.hash;

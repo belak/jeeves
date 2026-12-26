@@ -29,11 +29,65 @@ pub struct Rename {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     /// Files are moving out of the way.
     Collect,
     /// Every file is out of the way, and they are moving to their new names.
     Place,
+}
+
+impl Step {
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::Collect => "collect",
+            Step::Place => "place",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        let steps = [Step::Collect, Step::Place];
+        steps.into_iter().find(|step| step.name() == name)
+    }
+}
+
+/// Moves files in `dir` out of the way, to a folder of their own. Also goes on
+/// after being interrupted. The place in `names` says which file is which, so
+/// one that is left out is `None`.
+pub(super) fn collect<'a>(
+    dir: &Path,
+    aside: &Path,
+    names: impl IntoIterator<Item = Option<&'a str>>,
+) -> Result<()> {
+    fs::create_dir_all(aside).map_err(|e| Error::io(aside, e))?;
+    for (i, name) in names.into_iter().enumerate() {
+        let to = aside.join(i.to_string());
+        if let Some(name) = name
+            && !exists(&to)?
+        {
+            rename_new(&dir.join(name), &to)?;
+        }
+    }
+    sync_dir(aside);
+    sync_dir(dir);
+    Ok(())
+}
+
+/// Moves the files that `collect` put in `aside` to their new names. One whose
+/// name is `None` stays there. The caller has to flush `dir`.
+pub(super) fn place<'a>(
+    dir: &Path,
+    aside: &Path,
+    names: impl IntoIterator<Item = Option<&'a str>>,
+) -> Result<()> {
+    for (i, name) in names.into_iter().enumerate() {
+        let from = aside.join(i.to_string());
+        if let Some(name) = name
+            && exists(&from)?
+        {
+            rename_new(&from, &dir.join(name))?;
+        }
+    }
+    Ok(())
 }
 
 impl Pending {
@@ -53,11 +107,7 @@ impl Pending {
         let path = item.join(DIR).join(FILE);
         let doc = parse(&path)?;
         let read = || {
-            let step = match doc.as_table().get("step")?.as_str()? {
-                "collect" => Step::Collect,
-                "place" => Step::Place,
-                _ => return None,
-            };
+            let step = Step::parse(doc.as_table().get("step")?.as_str()?)?;
             let mut files = Vec::new();
             if let Some(table) = doc.as_table().get("file") {
                 for (key, entry) in table.as_table()?.iter() {
@@ -94,10 +144,7 @@ impl Pending {
 
     fn save(&self, item: &Path) -> Result<()> {
         let mut doc = DocumentMut::new();
-        doc["step"] = value(match self.step {
-            Step::Collect => "collect",
-            Step::Place => "place",
-        });
+        doc["step"] = value(self.step.name());
         if let Some((from, to)) = &self.folder {
             let mut entry = Table::new();
             entry["from"] = value(from.to_string_lossy().into_owned());
@@ -127,24 +174,13 @@ impl Pending {
         let item = root.join(path);
         let aside = item.join(DIR).join("renaming");
         if self.step == Step::Collect {
-            fs::create_dir_all(&aside).map_err(|e| Error::io(&aside, e))?;
-            for (i, file) in self.files.iter().enumerate() {
-                let to = aside.join(i.to_string());
-                if !exists(&to)? {
-                    rename_new(&item.join(&file.from), &to)?;
-                }
-            }
-            sync_dir(&aside);
-            sync_dir(&item);
+            let names = self.files.iter().map(|file| Some(&file.from[..]));
+            collect(&item, &aside, names)?;
             self.step = Step::Place;
             self.save(&item)?;
         }
-        for (i, file) in self.files.iter().enumerate() {
-            let from = aside.join(i.to_string());
-            if exists(&from)? {
-                rename_new(&from, &item.join(&file.to))?;
-            }
-        }
+        let names = self.files.iter().map(|file| Some(&file.to[..]));
+        place(&item, &aside, names)?;
         sync_dir(&item);
         if !self.files.is_empty() {
             self.update_lock(&item)?;

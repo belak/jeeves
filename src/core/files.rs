@@ -4,6 +4,8 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
@@ -103,9 +105,18 @@ pub fn create_staging(item: &Path) -> Result<PathBuf> {
 
 pub fn clear_staging(item: &Path) -> Result<()> {
     let dir = staging(item);
-    match fs::remove_dir_all(&dir) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(Error::io(&dir, e)),
-        _ => Ok(()),
+    let mut tries = 20;
+    loop {
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            // A program that a killed run started can still add its file.
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty && tries > 0 => {
+                tries -= 1;
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(Error::io(&dir, e)),
+        }
     }
 }
 

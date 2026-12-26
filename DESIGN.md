@@ -543,6 +543,8 @@ when the library is mounted somewhere else.
   encoder is only needed if something has to be converted. If it can't be run then,
   `sync` stops before the review.
 - Files the manifest doesn't list are left alone.
+- Copies that were edited, replaced, or deleted are put back as they should be, and
+  the review says so, since someone may have done that on purpose.
 - An item is synced as `fix` would leave it, even if `fix` hasn't run yet. One that
   `fix` would refuse is an error.
 - Only the files in the lockfile are synced, and not logs or cue sheets. The one
@@ -554,12 +556,16 @@ when the library is mounted somewhere else.
 - A synced library for a Kobo could convert EPUB to KEPUB by running `kepubify`.
   *(later)* *(proposed)*
 
-The review has one line per item with how many files are converted, to what, how
-many are copied, and the names of others that are added, such as a cover file. Then
-come the totals and the size of the source's files, which says "before converting" if
-any are, and the `[sync]` settings if there are any. One question covers everything. Warnings about the
-source's own items, such as files that aren't in a lockfile, are left to `status`
-there.
+The review has one line per item with how many files get each kind of change, such as
+"convert 2 files to mp3-v0", and the names of others that are added, such as a cover
+file. What loses something comes first: changes made to the copies that are undone, and
+files that are removed. Items with any of these are listed before all others, with the
+names of those files below. After the items come the totals and the size of the files
+that are read from the source, which says "before converting" if any are converted, and
+the `[sync]` settings if there are any. `--all` also shows the changes to items that were
+synced before field by field, which a line at the end mentions if there are any. One
+question covers everything. Warnings about the source's own items, such as files that aren't in a
+lockfile, are left to `status` there.
 
 These are errors for the item, or for all of the items involved, and the others are
 synced anyway:
@@ -569,8 +575,9 @@ synced anyway:
   do when both become MP3s. Names that differ only
   in letter case or Unicode form count as the same everywhere, so that the result
   doesn't depend on the filesystem and can be copied to any other.
-- Something that isn't in a manifest has the name of the item's folder. It is never
-  replaced or added to.
+- Something that isn't in a manifest has the name of the item's folder, or the new name
+  of one of its files. It is never replaced or added to.
+- A copy was replaced by something that isn't a regular file.
 - A folder above it is a link, a file, or in another library.
 - `fix` is changing the item, or was interrupted.
 - It holds another item. The inner one is synced as usual.
@@ -598,17 +605,76 @@ between, it is an error for the item.
 The files of all items are spread over the cores, in order, so that an item gets
 finished before many others are begun. If one file fails, the rest of its item is
 skipped, and the other items go on. Files such as a cover come before the item's own.
-Each item is put together in `.jeeves/staging`, its files
-are read back and checked, its manifest is saved, and then its folder is moved into
-place in one step. After a crash, a manifest whose files are still in staging is
-dropped by the next `sync`, along with the rest of staging, and the item is made
-again. Empty folders above it stay, since they could be someone else's. If the move
-fails without a crash, only the folders made for it are removed. Finished items are left as they are. Only one `sync` can run in a synced
-library at a time, including a dry run and the time spent at the question.
+Each item is put together in `.jeeves/staging`, its files are read back and checked, its
+manifest is saved, and then its folder is moved into place in one step. After a crash, a
+manifest whose files are still in staging is dropped by the next `sync`, along with the
+rest of staging, and the item is made again. The same goes for an item that was synced
+before, as long as nothing in its folder has changed. See [updates](#updates). Empty
+folders above it stay, since they could be someone else's. If the move fails without a
+crash, only the folders made for it are removed. Finished items are left as they are.
+Only one `sync` can run in a synced library at a time, including a dry run and the time
+spent at the question.
 
-Not built yet: updating or moving items that were synced before, and
-syncing from a synced library. `sync` refuses these and changes nothing. An item that
-is gone from the source is kept, with a warning.
+Not built yet: items that move to another folder in either library, and syncing from a
+synced library. Such an item is an error, and the others are synced. One that is gone
+from the source is kept, with a warning.
+
+#### Updates
+
+An item that was synced before is compared with its manifest, file by file:
+
+| Situation | What happens |
+|---|---|
+| Its source's content or how it is made differs | copied or converted again |
+| Its fields or pictures differ | a copy of the file here gets new tags |
+| Only its name differs | renamed |
+| It is new, or was deleted here | copied or converted |
+| It is gone from the source's item | removed |
+| Its size or time isn't the recorded one | read, to see which of these it needs |
+
+- A file is found by its key, or else by the content it was made from. So files that
+  only got another key aren't made again.
+- A copy whose size or time changed has all of its content checked: a FLAC is decoded
+  and compared with the MD5 in it, and an MP3's audio is hashed. One that is damaged or
+  has other content is made again. Without `flac`, a touched FLAC is an error for the
+  item. A copy with the recorded size and time isn't read, so damage there isn't noticed.
+- If only the manifest is out of date, such as a time in it, `sync` saves it without
+  asking. The files are the same.
+- Both sides are checked again before writing. If the source or one of the copies changed
+  since the review, or something is in the way by now, it is an error for the item.
+
+An item goes from its old state to the new one as a whole. Everything that has to be
+written is finished and checked in staging, together with the new manifest and a list of
+what happens to the old files. Until then nothing in its folder changes. Then its part of
+staging moves to `.jeeves/pending/N` in one step, and only renames are left:
+
+1. Old files that lose their name move to a folder in there, as for
+   [renames](#safe-writes).
+2. Those that stay get their new names.
+3. The new files get theirs. One that replaces a file of the same name does so in one
+   step, so most updates never leave a gap.
+4. The new manifest is saved, and the folder is deleted, with the old files in it.
+
+After a crash, the next `sync` finishes this before anything else. It doesn't need the
+source for that, and nothing is converted again. While `.jeeves/pending/N` holds a
+manifest, the one that it replaces doesn't count, and a dry run reports the item as
+interrupted. These are errors that only the one item has to wait for:
+
+- An old file isn't what it was when the update began, so someone changed it since the
+  crash. The list has the size and time of each to tell. Times can differ by up to 2
+  seconds if they are rounded, as FAT does. Nothing is changed until the file is moved or
+  deleted. Old files that are already out of the way or replaced don't matter.
+- Something new is in the way of a file, until it is moved or deleted.
+- The folder in `.jeeves/pending` is damaged. The error says to move it and the item's
+  folder out of the library, and then the item is made again from the source. Without
+  moving the item's folder, new files that already got their places could be in the way.
+
+Items are updated at the same time, since each only touches its own folder. Only making
+folders that are missing is done for one at a time.
+
+An update needs free space for all files of the item that are written, also if only their
+tags change. The old ones are deleted once the new ones are in place. That can be several
+items at once, one for each core at most.
 
 #### Manifests
 
@@ -662,7 +728,7 @@ only letter case or Unicode form differ.
   anything else, such as another `cover_size`, writing its tags is enough.
 - **A copy was edited** if its fields or its own hash differ, or the hash of an added
   file. It is only read when its
-  size or time isn't the one recorded.
+  size or time isn't the one recorded. What was read is recorded then.
 - **An item moved** if its `source` is gone, and an item with the same content is
   somewhere else.
 - **Another library can sync from this one** with the values and `[names]` here, and the
@@ -1195,8 +1261,9 @@ under way, which is enough to tell where each file is. If Jeeves is interrupted,
 the next `fix` finishes them. Until then, `status` and `--dry-run` report the item
 as interrupted.
 
-A new item in a synced library is moved into place as a whole folder instead. See
-[sync](#sync).
+A new item in a synced library is moved into place as a whole folder instead, and one
+that was synced before is changed as a whole. See [sync](#sync) and
+[updates](#updates).
 
 Copying a large video just to change its tags is slow, so Jeeves doesn't write
 tags to video files. Their metadata lives in the file name and lockfile.
@@ -1300,7 +1367,9 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Offline:** the fake servers are only used by debug builds, so the tests don't
   build with `--release`.
 - **Crashes:** killing Jeeves mid-write never damages a file, and a killed `sync`
-  leaves each item complete or absent.
+  leaves each item complete, absent, or for the next one to finish.
+- **Updates:** a synced library that was updated is the same as a new one. Changes to
+  metadata, names, and covers never run an encoder.
 - **Source:** `sync` leaves the library it reads exactly as it was.
 - **FLAC:** decoded audio must match exactly. A `flac` that is missing, fails, is
   killed, or makes the wrong thing leaves nothing in the library.

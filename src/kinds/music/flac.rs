@@ -144,13 +144,12 @@ fn signature(flac: &FlacFile) -> Option<ContentHash> {
 pub const MD5: &str = "flac-md5";
 
 /// Decodes the audio and checks it against the MD5 in the header, if any.
-pub fn verify(path: &Path) -> Result<()> {
+/// Returns what is wrong with the audio, if anything is.
+pub fn verify(path: &Path) -> Result<Option<String>> {
     let mut flac = Command::new("flac");
     let out = run(flac.args(["--test", "--silent", "--"]).arg(path))?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(other("the audio is damaged")),
-    }
+    let damaged = !out.status.success();
+    Ok(damaged.then(|| "the audio is damaged".into()))
 }
 
 /// Runs `flac`, and fails if it didn't get to the end.

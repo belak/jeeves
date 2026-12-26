@@ -444,6 +444,7 @@ fn convert_makes_no_difference_to_copies() {
                 let content = fs::read(&copy).unwrap();
                 fs::write(&copy, content).unwrap();
             }
+            assert_eq!(library.jeeves(&SYNC).unwrap(), "no changes\n");
             assert_synced(&library);
         }
         made.push(media(&library));
@@ -478,9 +479,11 @@ fn convert_makes_no_difference_to_copies() {
         tags.retain(|tag| !tag.starts_with("TRACKNUMBER="));
         tags.extend(["TRACKNUMBER=2".into(), "TRACKTOTAL=2".into()]);
         common::taglib("set", &library.root.join(path), tags);
-        let (ok, _, err) = run(&library, &SYNC);
-        assert!(!ok);
-        assert!(err.contains("a copy was edited"), "{err}");
+        let out = library.jeeves(&SYNC).unwrap();
+        let want = "A/X: undo changes made here (1 edited): change tags of 1 \
+                    file\n";
+        assert!(out.starts_with(want), "{out}");
+        assert_synced(&library);
         assert_eq!(library.covers(path), front(&cover));
         reset();
     }
@@ -754,24 +757,24 @@ fn only_other_settings_make_a_file_outdated() {
     let copy = library.root.join("../ipod/A/Y/01. T1.mp3");
     let content = fs::read(&copy).unwrap();
     fs::write(&copy, &content).unwrap();
+    assert_eq!(library.jeeves(&SYNC).unwrap(), "no changes\n");
     assert_synced(&library);
 
-    let outdated = |why: &str, items: usize| {
-        let (ok, _, err) = run(&library, &SYNC);
-        assert!(!ok);
-        assert_eq!(err.matches(why).count(), items, "{err}");
-    };
-    common::taglib("set", &copy, vec!["TITLE=mine".into()]);
-    outdated("y: a copy was edited", 1);
-    fs::write(&copy, content).unwrap();
     let config = "../ipod/.jeeves/library.toml";
     let text = library.read(config);
-    library.write(config, text.replace("mp3-v0", "mp3-v2"));
-    outdated("changed in the source or settings", 2);
-    library.write(config, text.replace("convert", "# convert"));
-    outdated("changed in the source or settings", 2);
-    library.write(config, text);
-    assert_synced(&library);
+    for (to, step) in [
+        (
+            text.replace("mp3-v0", "mp3-v2"),
+            "convert 3 files to mp3-v2",
+        ),
+        (text.replace("convert", "# convert"), "copy 3 files"),
+        (text, "convert 3 files to mp3-v0"),
+    ] {
+        library.write(config, to);
+        let out = library.jeeves(&SYNC).unwrap();
+        assert!(out.contains(&format!("\n2 items: {step}, ")), "{out}");
+        assert_synced(&library);
+    }
 }
 
 #[test]

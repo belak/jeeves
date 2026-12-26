@@ -307,6 +307,11 @@ fn empty_folders_from_others_stay() {
     for at in 1.. {
         fs::remove_dir_all(&ipod).unwrap();
         library.write("../ipod/.jeeves/library.toml", &settings);
+        // The other item is there already. Two at once would pass the points
+        // to die at in another order each time.
+        fs::rename(&incoming, &away).unwrap();
+        library.jeeves(&SYNC).unwrap();
+        fs::rename(&away, &incoming).unwrap();
         fs::create_dir(&mine).unwrap();
         let mut command = library.command(&SYNC);
         command.env("JEEVES_CRASH_AT", at.to_string());
@@ -326,7 +331,7 @@ fn empty_folders_from_others_stay() {
         let kept = manifests(&library).iter().any(|m| m.contains("Björk"));
         assert_eq!(kept, copied, "{at}");
     }
-    assert!(unplaced > 0);
+    assert_eq!(unplaced, 2);
 
     // Nor does a failed rename remove them.
     fs::remove_dir_all(&ipod).unwrap();
@@ -748,49 +753,34 @@ fn other_libraries_are_left_out() {
 }
 
 #[test]
-fn updates_arent_built_yet() {
+fn moves_arent_built_yet() {
     let library = archive();
     library.jeeves(&SYNC).unwrap();
-    let copy = "../ipod/Björk/Début/01. Song 7.flac";
+    let before = media(&library, "../ipod");
+    // The others are synced anyway.
     let overrides = "incoming/x/.jeeves/overrides.toml";
-    // A new item isn't copied either.
+    library.write(overrides, "[names]\nalbum = \"X\"\n");
     album(&library, "fresh", 1, "New", "New");
-    let fails = |why: &str| {
-        let err = refused(&library, &SYNC);
-        assert_eq!(
-            err,
-            format!(
-                "error: nothing was synced, since updating what was synced \
-                 before isn't built yet, and 1 item would change\n  {why}\n"
-            )
-        );
-    };
-    let changed = "incoming/x: changed in the source or settings";
-    for text in ["[item]\ngenre = \"X\"\n", "[names]\nalbum = \"X\"\n"] {
-        library.write(overrides, text);
-        fails(changed);
-    }
+    let (ok, out, err) = run(&library, &SYNC);
+    assert!(!ok);
+    assert!(out.ends_with("synced 1 item\n"), "{out}");
+    assert_eq!(
+        err,
+        "error: incoming/x: would move from Björk/Début to Björk/X, and that \
+         isn't built yet\n"
+    );
+    let mut now = media(&library, "../ipod");
+    now.retain(|path, _| !path.starts_with("New"));
+    assert_eq!(now, before);
     fs::remove_file(library.root.join(overrides)).unwrap();
-    library.write("incoming/x/cover.jpg", jpeg(100, 100, 1));
-    fails(changed);
-    fs::remove_file(library.root.join("incoming/x/cover.jpg")).unwrap();
-
-    let path = library.root.join(copy);
-    let good = fs::read(&path).unwrap();
-    common::metaflac(&path, &["--set-tag=GENRE=mine"]);
-    fails("incoming/x: a copy was edited");
-    fs::remove_file(&path).unwrap();
-    fails("incoming/x: a copy is missing");
-    // The same content with another time is fine.
-    fs::write(&path, good).unwrap();
 
     let moved = library.root.join("elsewhere");
     fs::rename(library.root.join("incoming/x"), &moved).unwrap();
     let err = refused(&library, &SYNC);
-    let why = "\n  elsewhere: moved in the library it is from\n";
-    assert!(err.ends_with(why), "{err}");
+    let why = "error: elsewhere: moved in the library it is from, and \
+               following that isn't built yet";
+    line_in(&err, why);
     fs::rename(&moved, library.root.join("incoming/x")).unwrap();
-    library.jeeves(&SYNC).unwrap();
     assert_synced(&library);
 }
 

@@ -6,10 +6,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::core::{
-    self, Cache, Draft, Error, Input, Length, Library, Plan, Preview, Previews,
-    Removal, Result, Source, Spool, apply, chosen_cover, count,
-    init as init_library, init_synced, plan, plan_shown, printable, recover,
-    render, render_masked, render_previews, size,
+    self, Cache, Change, Claim, Draft, Error, Input, Length, Library, Plan,
+    Preview, Previews, Removal, Result, Source, Spool, Steps, apply,
+    chosen_cover, count, init as init_library, init_synced, plan, plan_shown,
+    printable, recover, render, render_changes, render_masked, render_previews,
+    size,
 };
 use crate::kinds;
 
@@ -781,17 +782,30 @@ pub struct Sync {
     /// Sync from the library in this folder, only this time
     #[arg(long, value_name = "DIR")]
     from: Option<PathBuf>,
+    /// Show the changes to each item that was synced before
+    #[arg(long)]
+    all: bool,
 }
-
-/// How many items an error lists.
-const LISTED: usize = 10;
 
 impl Sync {
     pub fn run(&self) -> Result<bool> {
         let library = Library::find(Path::new("."), kinds::find)?;
         let from = self.from.as_deref();
         let dry_run = self.approval.dry_run;
-        let sync = core::Sync::plan(&library, from, kinds::find, dry_run)?;
+        let claim = Claim::take(&library, dry_run)?;
+        for path in &claim.finished {
+            println!("finished interrupted changes: {}", show(path));
+        }
+        for path in &claim.interrupted {
+            eprintln!(
+                "warning: an earlier run was interrupted while changing it, \
+                 which the next `sync` finishes: {}",
+                show(path)
+            );
+        }
+        claim.errors.iter().for_each(report);
+        let ok = claim.errors.is_empty();
+        let sync = core::Sync::plan(claim, from, kinds::find, dry_run)?;
         for path in &sync.skipped {
             eprintln!(
                 "warning: not synced, since it is another library: {}",
@@ -806,69 +820,46 @@ impl Sync {
         }
         sync.unreadable.iter().for_each(|dir| warn_unreadable(dir));
         sync.errors.iter().for_each(report);
-        if !sync.outdated.is_empty() {
-            let items = count(sync.outdated.len(), "item");
-            let mut text = format!(
-                "nothing was synced, since updating what was synced before \
-                 isn't built yet, and {items} would change"
-            );
-            for (path, why) in sync.outdated.iter().take(LISTED) {
-                text += &format!("\n  {}: {why}", show(path));
+        let ok = ok && sync.errors.is_empty();
+        let mut total = Totals::default();
+        // What loses something comes first, so that a long review can't hide it.
+        let (losses, others): (Vec<_>, Vec<_>) =
+            sync.steps().partition(Steps::loses);
+        let mut more = false;
+        for steps in losses.iter().chain(&others) {
+            let item = Totals::of(steps);
+            println!("{}: {}", show(&steps.path), item.text(&library, true));
+            for (names, what) in [
+                (&steps.removed, "remove"),
+                (&steps.edited, "edited here"),
+                (&steps.deleted, "deleted here"),
+            ] {
+                for name in names {
+                    println!("  {what}: {}", printable(name));
+                }
             }
-            if let Some(more @ 1..) = sync.outdated.len().checked_sub(LISTED) {
-                text += &format!("\n  and {more} more");
+            if self.all || !more {
+                let mut changes = sync.changes(steps);
+                // Those are named above.
+                changes.retain(|change| {
+                    !matches!(change, Change::File { after: None, .. })
+                });
+                more = !changes.is_empty();
+                if self.all {
+                    let schema = library.kind.schema();
+                    print!("{}", render_changes(schema, &changes, true).0);
+                }
             }
-            return Err(Error::Other(text));
+            total.add(item);
         }
-
-        let ok = sync.errors.is_empty();
-        let to = library.convert.as_deref().unwrap_or_default();
-        let steps = |converted: usize, copied: usize, added: &str| {
-            let mut steps = Vec::new();
-            if converted > 0 {
-                let files = count(converted, "file");
-                steps.push(format!("convert {files} to {to}"));
-            }
-            if copied > 0 {
-                steps.push(format!("copy {}", count(copied, "file")));
-            }
-            if !added.is_empty() {
-                steps.push(format!("add {added}"));
-            }
-            steps.join(", ")
-        };
-        let (mut items, mut converted, mut copied, mut added) = (0, 0, 0, 0);
-        let mut bytes = 0;
-        for new in sync.copies() {
-            let steps = steps(new.converted, new.copied, &new.added.join(", "));
-            println!("{}: {steps}", show(new.path));
-            items += 1;
-            converted += new.converted;
-            copied += new.copied;
-            added += new.added.len();
-            bytes += new.size;
-        }
-        if items == 0 {
+        if total.items == 0 {
             println!("no changes");
             return Ok(ok);
         }
-        let (items, bytes) = (count(items, "item"), size(bytes));
-        match converted {
-            0 => {
-                let files = count(copied + added, "file");
-                println!("\n{items}, {files}, {bytes}");
-            }
-            _ => {
-                let added = match added {
-                    0 => String::new(),
-                    n => count(n, "other file"),
-                };
-                let steps = steps(converted, copied, &added);
-                println!("\n{items}: {steps}, {bytes} before converting");
-            }
-        }
+        println!("\n{}", total.summary(&library));
         let formats = library.kind.sync_formats();
-        if library.convert.is_none() && !formats.is_empty() {
+        if total.copied > 0 && library.convert.is_none() && !formats.is_empty()
+        {
             println!(
                 "files are copied as they are, because `convert` isn't set in \
                  library.toml"
@@ -878,9 +869,12 @@ impl Sync {
         if !settings.is_empty() {
             println!("[sync] in library.toml: {}", settings.join(", "));
         }
-        let question = match converted {
-            0 => "Copy these files?",
-            _ => "Sync these files?",
+        if more && !self.all {
+            println!("--all shows the changes to each item field by field");
+        }
+        let question = match total.only_copies() {
+            true => "Copy these files?",
+            false => "Sync these files?",
         };
         if !self.approval.given(question)? {
             return Ok(ok);
@@ -889,6 +883,119 @@ impl Sync {
         errors.iter().for_each(report);
         println!("synced {}", count(done, "item"));
         Ok(ok && errors.is_empty())
+    }
+}
+
+/// What `sync` does to one item or all of them, in numbers of files.
+#[derive(Default)]
+struct Totals {
+    items: usize,
+    updates: usize,
+    removed: usize,
+    converted: usize,
+    copied: usize,
+    retagged: usize,
+    renamed: usize,
+    /// Names, if this is about one item.
+    added: Vec<String>,
+    replaced: Vec<String>,
+    edited: usize,
+    deleted: usize,
+    bytes: u64,
+}
+
+impl Totals {
+    fn of(steps: &Steps) -> Self {
+        let names = |names: &[&str]| -> Vec<_> {
+            names.iter().map(|name| printable(name)).collect()
+        };
+        Totals {
+            items: 1,
+            updates: usize::from(steps.is_update),
+            removed: steps.removed.len(),
+            converted: steps.converted,
+            copied: steps.copied,
+            retagged: steps.retagged,
+            renamed: steps.renamed,
+            added: names(&steps.added),
+            replaced: names(&steps.replaced),
+            edited: steps.edited.len(),
+            deleted: steps.deleted.len(),
+            bytes: steps.size,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.items += other.items;
+        self.updates += other.updates;
+        self.removed += other.removed;
+        self.converted += other.converted;
+        self.copied += other.copied;
+        self.retagged += other.retagged;
+        self.renamed += other.renamed;
+        self.added.extend(other.added);
+        self.replaced.extend(other.replaced);
+        self.edited += other.edited;
+        self.deleted += other.deleted;
+        self.bytes += other.bytes;
+    }
+
+    fn only_copies(&self) -> bool {
+        self.updates == 0 && self.converted == 0
+    }
+
+    /// The steps, starting with what loses something. `named` is for one item.
+    fn text(&self, library: &Library, named: bool) -> String {
+        let to = library.convert.as_deref().unwrap_or_default();
+        let mut steps = Vec::new();
+        let mut step = |n: usize, before: &str, after: &str| {
+            if n > 0 {
+                steps.push(format!("{before} {}{after}", count(n, "file")));
+            }
+        };
+        step(self.removed, "remove", "");
+        step(self.converted, "convert", &format!(" to {to}"));
+        step(self.copied, "copy", "");
+        step(self.retagged, "change tags of", "");
+        step(self.renamed, "rename", "");
+        for (names, what) in [(&self.added, "add"), (&self.replaced, "replace")]
+        {
+            match names.len() {
+                0 => {}
+                _ if named => {
+                    steps.push(format!("{what} {}", names.join(", ")))
+                }
+                n => steps.push(format!("{what} {}", count(n, "other file"))),
+            }
+        }
+        let mut undone = Vec::new();
+        for (n, what) in [(self.edited, "edited"), (self.deleted, "deleted")] {
+            if n > 0 {
+                undone.push(format!("{n} {what}"));
+            }
+        }
+        let steps = steps.join(", ");
+        match undone.is_empty() {
+            true => steps,
+            false => format!(
+                "undo changes made here ({}): {steps}",
+                undone.join(", ")
+            ),
+        }
+    }
+
+    fn summary(&self, library: &Library) -> String {
+        let (items, bytes) = (count(self.items, "item"), size(self.bytes));
+        if self.only_copies() {
+            let files = count(self.copied + self.added.len(), "file");
+            return format!("{items}, {files}, {bytes}");
+        }
+        let steps = self.text(library, false);
+        match (self.bytes, self.converted) {
+            (0, _) => format!("{items}: {steps}"),
+            (_, 0) => format!("{items}: {steps}, {bytes}"),
+            _ => format!("{items}: {steps}, {bytes} before converting"),
+        }
     }
 }
 

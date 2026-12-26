@@ -26,6 +26,7 @@ mod work;
 pub use apply::{apply, recover};
 pub use cache::Cache;
 pub use config::{Library, init, init_synced};
+pub use diff::Change;
 pub use edit::Edit;
 pub use error::{Error, Result};
 pub use import::{Draft, Import, Input, chosen_cover};
@@ -40,10 +41,11 @@ pub use plan::{Plan, plan, plan_shown};
 pub use preview::{Preview, Previews, Thumbnail};
 pub use remove::Removal;
 pub use render::{
-    count, printable, render, render_masked, render_previews, size,
+    count, printable, render, render_changes, render_masked, render_previews,
+    size,
 };
 pub use spool::Spool;
-pub use sync::Sync;
+pub use sync::{Claim, Steps, Sync};
 pub use update::{Length, Masked, update};
 pub use work::in_parallel;
 use work::in_steps;
