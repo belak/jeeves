@@ -73,6 +73,12 @@ impl Error {
             if source.kind() == io::ErrorKind::PermissionDenied)
     }
 
+    /// Whether something isn't there.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Error::Io { source, .. }
+            if source.kind() == io::ErrorKind::NotFound)
+    }
+
     /// Adds where a problem is.
     pub fn within(self, path: &Path) -> Self {
         let error = Error::invalid(path, &self);

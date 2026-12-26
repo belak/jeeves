@@ -322,11 +322,11 @@ fn empty_folders_from_others_stay() {
         if saved && !mine.join("Début").exists() {
             unplaced += 1;
         }
-        // The item isn't copied again, so only cleaning up touches the folder.
+        // Cleaning up doesn't need the source, and without that it is all that
+        // happens.
         let copied = mine.join("Début").exists();
-        fs::rename(&incoming, &away).unwrap();
-        library.jeeves(&SYNC).unwrap();
-        fs::rename(&away, &incoming).unwrap();
+        let args = ["-C", "../ipod", "sync", "--from", "/nonexistent"];
+        library.jeeves(&args).unwrap_err();
         assert!(mine.is_dir(), "{at}");
         let kept = manifests(&library).iter().any(|m| m.contains("Björk"));
         assert_eq!(kept, copied, "{at}");
@@ -750,60 +750,6 @@ fn other_libraries_are_left_out() {
         err,
         "warning: not synced, since it is another library: inner\n"
     );
-}
-
-#[test]
-fn moves_arent_built_yet() {
-    let library = archive();
-    library.jeeves(&SYNC).unwrap();
-    let before = media(&library, "../ipod");
-    // The others are synced anyway.
-    let overrides = "incoming/x/.jeeves/overrides.toml";
-    library.write(overrides, "[names]\nalbum = \"X\"\n");
-    album(&library, "fresh", 1, "New", "New");
-    let (ok, out, err) = run(&library, &SYNC);
-    assert!(!ok);
-    assert!(out.ends_with("synced 1 item\n"), "{out}");
-    assert_eq!(
-        err,
-        "error: incoming/x: would move from Björk/Début to Björk/X, and that \
-         isn't built yet\n"
-    );
-    let mut now = media(&library, "../ipod");
-    now.retain(|path, _| !path.starts_with("New"));
-    assert_eq!(now, before);
-    fs::remove_file(library.root.join(overrides)).unwrap();
-
-    let moved = library.root.join("elsewhere");
-    fs::rename(library.root.join("incoming/x"), &moved).unwrap();
-    let err = refused(&library, &SYNC);
-    let why = "error: elsewhere: moved in the library it is from, and \
-               following that isn't built yet";
-    line_in(&err, why);
-    fs::rename(&moved, library.root.join("incoming/x")).unwrap();
-    assert_synced(&library);
-}
-
-#[test]
-fn removed_items_are_kept() {
-    let library = archive();
-    library.jeeves(&SYNC).unwrap();
-    fs::remove_dir_all(library.root.join("incoming")).unwrap();
-    let before = everything(&library);
-    let (ok, out, err) = run(&library, &SYNC);
-    assert_eq!((ok, &out[..]), (true, "no changes\n"));
-    assert_eq!(
-        err,
-        "warning: kept, but gone from the library it is from: Björk/Début\n"
-    );
-    assert_eq!(everything(&library), before);
-
-    // It also keeps its place.
-    album(&library, "again", 8, "BJÖRK", "Début");
-    let err = refused(&library, &SYNC);
-    let want = "again: would be at BJÖRK/Début, which is still taken by \
-                incoming/x";
-    assert!(err.contains(want), "{err}");
 }
 
 #[test]

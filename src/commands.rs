@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::core::{
     self, Cache, Change, Claim, Draft, Error, Input, Length, Library, Plan,
-    Preview, Previews, Removal, Result, Source, Spool, Steps, apply,
+    Preview, Previews, Reason, Removal, Result, Source, Spool, Steps, apply,
     chosen_cover, count, init as init_library, init_synced, plan, plan_shown,
     printable, recover, render, render_changes, render_masked, render_previews,
     size,
@@ -812,11 +812,21 @@ impl Sync {
                 show(path)
             );
         }
-        for path in &sync.gone {
-            eprintln!(
-                "warning: kept, but gone from the library it is from: {}",
-                show(path)
-            );
+        for (path, reason) in &sync.kept {
+            eprintln!("warning: {}: {}", keeping(reason), show(path));
+        }
+        match &sync.held {
+            Some(Reason::Unreadable(dir)) => eprintln!(
+                "warning: no items are removed, since this can't be read and \
+                 could hold one of those that seem to be gone: {}",
+                show(dir)
+            ),
+            Some(Reason::Unknown(item)) => eprintln!(
+                "warning: no items are removed, since this one has an error \
+                 and could be one of those that seem to be gone: {}",
+                show(item)
+            ),
+            _ => {}
         }
         sync.unreadable.iter().for_each(|dir| warn_unreadable(dir));
         sync.errors.iter().for_each(report);
@@ -825,12 +835,27 @@ impl Sync {
         // What loses something comes first, so that a long review can't hide it.
         let (losses, others): (Vec<_>, Vec<_>) =
             sync.steps().partition(Steps::loses);
+        for steps in losses.iter().filter(|steps| !steps.others.is_empty()) {
+            let names: Vec<_> =
+                steps.others.iter().map(|name| printable(name)).collect();
+            eprintln!(
+                "warning: the folder {} stays, since other files are in it: {}",
+                show(&steps.path),
+                names.join(", ")
+            );
+        }
         let mut more = false;
         for steps in losses.iter().chain(&others) {
             let item = Totals::of(steps);
             println!("{}: {}", show(&steps.path), item.text(&library, true));
+            // All of them, if nothing of the item stays.
+            let is_whole = steps.is_removed || steps.gives_up.is_some();
+            let removed = match is_whole {
+                true => &vec![],
+                false => &steps.removed,
+            };
             for (names, what) in [
-                (&steps.removed, "remove"),
+                (removed, "remove"),
                 (&steps.edited, "edited here"),
                 (&steps.deleted, "deleted here"),
             ] {
@@ -872,17 +897,61 @@ impl Sync {
         if more && !self.all {
             println!("--all shows the changes to each item field by field");
         }
-        let question = match total.only_copies() {
-            true => "Copy these files?",
-            false => "Sync these files?",
+        let mut losing = Vec::new();
+        for (n, what) in [(total.gone, "remove"), (total.given_up, "replace")] {
+            if n > 0 {
+                losing.push(format!("{what} {}", count(n, "item")));
+            }
+        }
+        let others = total.items - total.gone - total.given_up;
+        let question = match (&losing.join(", ")[..], others) {
+            ("", _) if total.only_copies() => "Copy these files?".into(),
+            ("", _) => "Sync these files?".into(),
+            (what, 0) => format!("{}?", capitalized(what)),
+            (what, _) => format!("{} and sync the others?", capitalized(what)),
         };
-        if !self.approval.given(question)? {
+        if self.approval.yes && !dry_run && sync.removes_most() {
+            return Err(Error::Other(
+                "--yes isn't enough to remove more than half of the items, or \
+                 replace all that they hold, so run it without that to be asked"
+                    .into(),
+            ));
+        }
+        if !self.approval.given(&question)? {
             return Ok(ok);
         }
-        let (done, errors) = sync.run()?;
-        errors.iter().for_each(report);
-        println!("synced {}", count(done, "item"));
-        Ok(ok && errors.is_empty())
+        let done = sync.run()?;
+        done.errors.iter().for_each(report);
+        if done.removed > 0 {
+            println!("removed {}", count(done.removed, "item"));
+        }
+        if done.synced > 0 || done.removed == 0 {
+            println!("synced {}", count(done.synced, "item"));
+        }
+        Ok(ok && done.errors.is_empty())
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let (first, rest) = text.split_at(1);
+    first.to_uppercase() + rest
+}
+
+/// What a warning says about an item that isn't removed.
+fn keeping(reason: &Reason) -> String {
+    match reason {
+        Reason::EmptyAbove(dir) => format!(
+            "kept, since {} is still in the library it is from, but empty, as \
+             when a disk isn't mounted. Delete that folder if the item is gone",
+            show(dir)
+        ),
+        Reason::Shared(item) => format!(
+            "kept, since {} has an error, and some of the same content",
+            show(item)
+        ),
+        _ => "kept, since its folder is still in the library it is from, but \
+              isn't an item any more"
+            .into(),
     }
 }
 
@@ -891,6 +960,16 @@ impl Sync {
 struct Totals {
     items: usize,
     updates: usize,
+    /// Items that are removed, and those that get another folder.
+    gone: usize,
+    /// Those that hold something else afterwards.
+    given_up: usize,
+    /// How many files the removed ones have, and those that these had.
+    lost: usize,
+    had: usize,
+    moved: usize,
+    /// The new one, if this is about one item.
+    to: Option<String>,
     removed: usize,
     converted: usize,
     copied: usize,
@@ -906,13 +985,30 @@ struct Totals {
 
 impl Totals {
     fn of(steps: &Steps) -> Self {
+        if steps.is_removed {
+            return Totals {
+                items: 1,
+                gone: 1,
+                lost: steps.removed.len(),
+                ..Totals::default()
+            };
+        }
         let names = |names: &[&str]| -> Vec<_> {
             names.iter().map(|name| printable(name)).collect()
         };
         Totals {
             items: 1,
             updates: usize::from(steps.is_update),
-            removed: steps.removed.len(),
+            given_up: usize::from(steps.gives_up.is_some()),
+            lost: 0,
+            had: steps.gives_up.unwrap_or_default(),
+            gone: 0,
+            moved: usize::from(steps.to.is_some()),
+            to: steps.to.map(show),
+            removed: match steps.gives_up {
+                Some(_) => 0,
+                None => steps.removed.len(),
+            },
             converted: steps.converted,
             copied: steps.copied,
             retagged: steps.retagged,
@@ -928,6 +1024,11 @@ impl Totals {
     fn add(&mut self, other: Self) {
         self.items += other.items;
         self.updates += other.updates;
+        self.gone += other.gone;
+        self.given_up += other.given_up;
+        self.lost += other.lost;
+        self.had += other.had;
+        self.moved += other.moved;
         self.removed += other.removed;
         self.converted += other.converted;
         self.copied += other.copied;
@@ -941,13 +1042,34 @@ impl Totals {
     }
 
     fn only_copies(&self) -> bool {
-        self.updates == 0 && self.converted == 0
+        self.updates == 0 && self.gone == 0 && self.converted == 0
     }
 
     /// The steps, starting with what loses something. `named` is for one item.
     fn text(&self, library: &Library, named: bool) -> String {
         let to = library.convert.as_deref().unwrap_or_default();
         let mut steps = Vec::new();
+        if self.gone > 0 {
+            let what = match named {
+                true => "this item".to_owned(),
+                false => count(self.gone, "item"),
+            };
+            let files = count(self.lost, "file");
+            steps.push(format!("remove {what} with {files}"));
+        }
+        if self.given_up > 0 {
+            let what = match named {
+                true => "this item".to_owned(),
+                false => count(self.given_up, "item"),
+            };
+            let files = count(self.had, "file");
+            steps.push(format!("replace all of {what} ({files})"));
+        }
+        match (self.moved, &self.to) {
+            (0, _) => {}
+            (_, Some(to)) => steps.push(format!("move to {to}")),
+            (n, _) => steps.push(format!("move {}", count(n, "item"))),
+        }
         let mut step = |n: usize, before: &str, after: &str| {
             if n > 0 {
                 steps.push(format!("{before} {}{after}", count(n, "file")));

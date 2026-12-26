@@ -560,7 +560,8 @@ The review has one line per item with how many files get each kind of change, su
 "convert 2 files to mp3-v0", and the names of others that are added, such as a cover
 file. What loses something comes first: changes made to the copies that are undone, and
 files that are removed. Items with any of these are listed before all others, with the
-names of those files below. After the items come the totals and the size of the files
+names of those files below. [Items that are removed](#items-that-move-or-are-gone) are at
+the very top. After the items come the totals and the size of the files
 that are read from the source, which says "before converting" if any are converted, and
 the `[sync]` settings if there are any. `--all` also shows the changes to items that were
 synced before field by field, which a line at the end mentions if there are any. One
@@ -571,7 +572,8 @@ These are errors for the item, or for all of the items involved, and the others 
 synced anyway:
 
 - A file can't be converted, such as surround sound to MP3.
-- Two items need the same folder, or two files the same name, as `01.flac` and `01.mp3`
+- Two items need the same folder, an item needs that of one that stays, or two files need
+  the same name, as `01.flac` and `01.mp3`
   do when both become MP3s. Names that differ only
   in letter case or Unicode form count as the same everywhere, so that the result
   doesn't depend on the filesystem and can be copied to any other.
@@ -588,12 +590,20 @@ These stop `sync` before it copies anything:
   items that can be read.
 - A folder is in both libraries, which happens if it is mounted in a second place.
 - A manifest can't be read, or two have the same source.
+- Nothing in the source has any content of the items here, and some of these would be
+  removed or replaced. It is probably the wrong library, whatever its folders are called,
+  so nothing is copied from it either. To sync from it anyway, use a new synced library.
+  If an item with an error is in the folder of one here, and nobody knows what it holds,
+  `sync` goes on, but nothing here is removed or replaced then.
 - A folder in the source can't be read because of anything but its permissions, such
   as a failing disk.
 
 A folder in the source that the user isn't allowed to read, such as `lost+found`, is
-left out with a warning. Items that were synced from it before are never taken as
-gone from the source, since nobody can tell.
+left out with a warning. Items that were synced from it before are kept, and it can keep
+others from being [removed](#items-that-move-or-are-gone).
+
+What is done first frees space and folders for the rest: items are removed, then folders
+move, and then files are written.
 
 Nothing is written to the source, and neither is Jeeves's cache if that is in there.
 An item is locked while it is read, and while each of its files is copied to staging or
@@ -615,9 +625,7 @@ crash, only the folders made for it are removed. Finished items are left as they
 Only one `sync` can run in a synced library at a time, including a dry run and the time
 spent at the question.
 
-Not built yet: items that move to another folder in either library, and syncing from a
-synced library. Such an item is an error, and the others are synced. One that is gone
-from the source is kept, with a warning.
+Not built yet: syncing from a synced library.
 
 #### Updates
 
@@ -668,6 +676,8 @@ interrupted. These are errors that only the one item has to wait for:
 - The folder in `.jeeves/pending` is damaged. The error says to move it and the item's
   folder out of the library, and then the item is made again from the source. Without
   moving the item's folder, new files that already got their places could be in the way.
+  A removal that got as far as deleting the item's manifest is finished anyway, since its
+  files are out of the way by then.
 
 Items are updated at the same time, since each only touches its own folder. Only making
 folders that are missing is done for one at a time.
@@ -676,9 +686,90 @@ An update needs free space for all files of the item that are written, also if o
 tags change. The old ones are deleted once the new ones are in place. That can be several
 items at once, one for each core at most.
 
+#### Items that move or are gone
+
+An item's folder here changes with its metadata, the templates, and `ascii`. Its folder in
+the source changes when `fix` or the user renames it. Neither makes a file again: the
+folder here moves with everything in it, also the user's own files, as in `fix`. If more
+than that has changed, the item is updated in its new folder afterwards. If that fails, it
+has moved anyway.
+
+Which item of the source is which one here is decided in this order:
+
+1. The one with exactly the same content, whatever its folder is. If several items on
+   either side have that, as duplicates do, those that are still in the same folder belong
+   together. If more than one is left on a side after that, nothing is guessed.
+2. The one in the same folder of the source, whose letter case and Unicode form don't
+   matter. If it has none of the same content, it replaces the item here, and the files
+   that the user put beside it stay. But if an item with an error took the folder of the
+   one with exactly the same content, neither changes until that error is fixed.
+
+The others here are gone, and the others in the source are new. So an item that got other
+content and moved at the same time is removed and made again. An item in the source with an
+error takes no part in this. The one here that was made from its folder is kept, unless it
+is found somewhere else.
+
+An item that is gone from the source is removed: the files in its manifest, whether they
+were edited or not, and the manifest. Folders are removed only if nothing is left in them:
+the item's own, and those above it, as in `fix`. Files that Jeeves didn't make stay, and so
+does the folder, with a warning. After that it is like any other folder from someone else.
+
+The review has a line for each item that is removed, before everything else, and names the
+files in it that were edited here. The question says how many there are. To not lose items
+by mistake:
+
+- An item is only gone if its folder in the source is, or if that holds another item. If
+  the folder is there without being an item, the item is kept, with a warning. The folder
+  doesn't count if all that is in it are folders, and items below those.
+- If the nearest folder above it that is still there is empty apart from hidden files, or
+  isn't a folder but a link, the item is kept, with a warning. That is how a disk looks
+  that isn't mounted. Deleting that folder in the source confirms that the item is gone.
+- An item in the source that has an error, for whatever reason, keeps all items here that
+  it has any content in common with, with a warning. Its content is all that its lockfile
+  names and all media in its folder. If either can't be read, or a file is missing, it could
+  be any item, so none are removed in that run. It doesn't matter which folder it is in, or
+  whether it was synced before.
+- A folder in the source that has a `.jeeves` folder without a lockfile is an item with an
+  error here, and nobody knows what it holds. That doesn't change anything for other
+  commands, or for an item that this folder is in or that is in it.
+- If a folder in the source can't be read, no items are removed in that run, with a warning
+  that names it, since a missing one could have moved there. The only exception is
+  `lost+found` at the top of the source.
+- An item that is replaced, so that none of its content stays, counts as removed in all of
+  this. The review says so before the others, and if it has to be kept, that is an error
+  for the item that would replace it. If only some of its content goes, an item with an
+  error that could hold that has the same effect, but a folder that can't be read doesn't.
+- `--yes` isn't enough to remove or replace more than half of the items. Without it, the
+  usual question is.
+- After the question, everything that this depends on is read again: the folders of the
+  source, and what every item in it holds. If any of that is different, nothing is done. That
+  is so whenever items are removed or moved in the source, or lose any content, even if
+  that is only one file. If only a copy has
+  changed, or something is in the way, it is an error for the item, and for those that need
+  its folder. New errors keep items from being removed like those before.
+- If the folder of an item here is a link, or below one, that is an error before the review,
+  and the item isn't removed.
+
+Items can need folders that others leave, as when two of them swap. So all folders that
+move first go to `.jeeves/pending/moves`, and then to their new places. `moves.toml` in
+there lists them, with their folders in the source, and which of the two steps is under
+way. After a crash, the next `sync` finishes this before it needs the source. If something
+new is in the way by then, the folder goes back to where it was. If that is taken too, it
+stays in `.jeeves/pending/moves`, and each `sync` tries again and says so. If the item's
+manifest was damaged or deleted in between, its folder still gets to its place, but is like
+one from someone else then. The error says to move or delete it, so that the item is made
+again. A damaged `moves.toml` stops `sync`, and says what to do. An item is
+removed like files in an [update](#updates), so its files move out of the way first, and
+one that was changed since a crash isn't deleted.
+
+A parent folder that differs only in letter case is renamed if all items in it agree on the
+new spelling, and nothing else is in it. Otherwise it keeps the one it has, on a filesystem
+that ignores case.
+
 #### Manifests
 
-There is one for each item, `.jeeves/manifest/N.toml`. `N` only makes the name unique.
+There is one for each item, `.jeeves/manifest/N.toml`. `N` only makes the name unique. A
+new item gets one that is neither here nor in `.jeeves/pending`.
 
 ```toml
 version = 1
@@ -729,8 +820,8 @@ only letter case or Unicode form differ.
 - **A copy was edited** if its fields or its own hash differ, or the hash of an added
   file. It is only read when its
   size or time isn't the one recorded. What was read is recorded then.
-- **An item moved** if its `source` is gone, and an item with the same content is
-  somewhere else.
+- **An item moved** in the source if the one with the same content is in another folder
+  than its `source`, and here if `path` isn't the one worked out now.
 - **Another library can sync from this one** with the values and `[names]` here, and the
   files themselves.
 
@@ -1262,8 +1353,9 @@ the next `fix` finishes them. Until then, `status` and `--dry-run` report the it
 as interrupted.
 
 A new item in a synced library is moved into place as a whole folder instead, and one
-that was synced before is changed as a whole. See [sync](#sync) and
-[updates](#updates).
+that was synced before is changed as a whole. Folders that move there have a list of their
+own. See [sync](#sync), [updates](#updates), and
+[items that move](#items-that-move-or-are-gone).
 
 Copying a large video just to change its tags is slow, so Jeeves doesn't write
 tags to video files. Their metadata lives in the file name and lockfile.
@@ -1369,7 +1461,10 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Crashes:** killing Jeeves mid-write never damages a file, and a killed `sync`
   leaves each item complete, absent, or for the next one to finish.
 - **Updates:** a synced library that was updated is the same as a new one. Changes to
-  metadata, names, and covers never run an encoder.
+  metadata, names, folders, and covers never run an encoder.
+- **Removals:** nothing is removed here unless the review named it and the source is
+  surely the right one. Files that Jeeves didn't make always stay. Random changes,
+  errors, and crashes end in the same library as a new sync.
 - **Source:** `sync` leaves the library it reads exactly as it was.
 - **FLAC:** decoded audio must match exactly. A `flac` that is missing, fails, is
   killed, or makes the wrong thing leaves nothing in the library.

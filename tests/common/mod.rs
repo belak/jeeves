@@ -10,6 +10,7 @@ compile_error!(
 );
 
 pub mod musicbrainz;
+pub mod synced;
 
 use std::collections::BTreeMap;
 use std::fs;

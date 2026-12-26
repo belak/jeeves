@@ -72,8 +72,13 @@ that `fix` would give them, and updates the ones it has. Only new audio or anoth
 the review says so. It never changes the library it reads, and never replaces files that
 it didn't make. `--from DIR` reads the library from another place once, and `--all` shows
 all changes to albums that were synced before. Albums that lose something, such as an
-edit or a track, come first in the review. Albums that move to another folder or are
-gone from the library, and `status`, aren't handled yet in synced libraries.
+edit or a track, come first in the review.
+
+An album that moves to another folder in either library also moves in the synced one, with
+your own files in its folder. One that is gone from the library is removed, after the
+review has named it, but your own files stay. If it could still be there, as an album with
+an error or in a folder that can't be read, it is kept with a warning. `--yes` doesn't
+remove more than half of the albums at once, or replace all of their tracks. `status` doesn't work yet in synced libraries.
 
 ## Development
 

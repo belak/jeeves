@@ -174,6 +174,8 @@ fn fake(library: &Library, script: &str) -> String {
          for to; do :; done\n{script}\n",
         real.display()
     );
+    // A shell from a killed run can still be reading the last one.
+    let _ = fs::remove_file(library.root.join("../bin/lame"));
     library.write("../bin/lame", text);
     let dir = library.root.join("../bin");
     fs::set_permissions(dir.join("lame"), Permissions::from_mode(0o755))

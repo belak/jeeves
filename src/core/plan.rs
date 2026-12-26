@@ -288,6 +288,39 @@ pub(super) fn read(
     Ok((item, on_disk, unmanaged))
 }
 
+/// The content of all media in an item's folder, whether the lockfile names it or
+/// not. `None` if a file that it names isn't there, or if a hash can't tell.
+pub(super) fn hashes(
+    library: &Library,
+    cache: &Cache,
+    lock: &Lock,
+) -> Result<Option<Vec<ContentHash>>> {
+    let dir = library.root.join(&lock.item.path);
+    let mut found = list(&dir)?;
+    let managed = lock.item.files.iter();
+    let managed = managed.map(|file| file.name.nfc().collect());
+    let managed: Vec<String> = managed.collect();
+    if !managed.iter().all(|name| found.contains_key(name)) {
+        return Ok(None);
+    }
+    found.retain(|name, _| {
+        library.kind.is_media(name) || managed.contains(name)
+    });
+    let mut hashes = Vec::new();
+    for (name, path) in found {
+        let stat = Stat::of(&path)?;
+        hashes.push(match library.kind.read(&path)?.hash {
+            FileHash::Quick(hash) => hash,
+            FileHash::Slow => match cache.get(&dir, &name, &stat) {
+                Some(hash) => hash,
+                None => library.kind.hash(&path)?.hash,
+            },
+            FileHash::Unstable => return Ok(None),
+        });
+    }
+    Ok(Some(hashes))
+}
+
 /// What is in an item's folder, by name. The names are in NFC, since some
 /// filesystems return them in NFD.
 fn list(dir: &Path) -> Result<BTreeMap<String, PathBuf>> {

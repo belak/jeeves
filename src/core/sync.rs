@@ -1,5 +1,9 @@
 //! Makes a synced library hold what the one it is a copy of does.
 
+mod arrange;
+mod doubt;
+mod moves;
+mod pair;
 mod replace;
 mod revision;
 
@@ -19,12 +23,16 @@ use super::files::{self, Stat, crash_point, exists, publish, rename_new};
 use super::folders;
 use super::import::copy;
 use super::manifest::{self, Added, COPY, Made, Manifest};
-use super::names::fold;
 use super::plan::plan_now;
 use super::{
     Cache, ContentHash, Error, File, Item, Library, NewFile, Origin, Result,
     Role, Schema, Target, Value, in_parallel, in_steps,
 };
+use arrange::{Here, Place};
+pub use doubt::Reason;
+use doubt::{Failed, Read, doubt};
+use moves::Move;
+use pair::{Known, Trace, pair, trace};
 use replace::{MANIFEST, NEW};
 use revision::{Revision, Use};
 
@@ -55,12 +63,30 @@ pub struct Sync<'a> {
     wanted: Vec<Wanted>,
     /// The number of the next manifest.
     next: u64,
-    /// Items that are here, but not in the source any more.
-    pub gone: Vec<PathBuf>,
+    /// The items that are here already.
+    known: Known,
+    /// Those that are removed, since they are gone from the source.
+    removals: Vec<Removal>,
+    /// The new folder in the source of items that moved there.
+    relinks: BTreeMap<u64, String>,
+    /// Items for which that is all that changes.
+    same: Vec<Wanted>,
+    /// What is in the source, and what each item there holds, or `None` if that
+    /// isn't known. Then whether it had no error.
+    walked: Walked,
+    contents: Vec<(Option<Vec<String>>, bool)>,
+    /// What was left of the folders in the source that items here are from, if
+    /// those are gone.
+    absent: Vec<(PathBuf, Trace)>,
+    /// Items in the source that can't be synced.
+    failed: Vec<Failed>,
+    /// Items here that are kept, and why.
+    pub kept: Vec<(PathBuf, Reason)>,
+    /// Why no items at all are removed, although some seem to be gone.
+    pub held: Option<Reason>,
     /// Other libraries inside the source.
     pub skipped: Vec<PathBuf>,
-    /// Folders in the source that can't be read. What was synced from them
-    /// before isn't in `gone`.
+    /// Folders in the source that can't be read.
     pub unreadable: Vec<PathBuf>,
     /// What is wrong with single items.
     pub errors: Vec<Error>,
@@ -82,6 +108,22 @@ struct Wanted {
     added_sizes: Vec<u64>,
     /// What is here already, unless the item is new.
     old: Option<Revision>,
+    /// The folder that it gets here, once that is known.
+    to: Option<PathBuf>,
+}
+
+/// An item that is removed.
+struct Removal {
+    old: Revision,
+    /// What isn't from Jeeves in its folder, and stays there.
+    others: Vec<String>,
+}
+
+/// What a run did.
+pub struct Outcome {
+    pub synced: usize,
+    pub removed: usize,
+    pub errors: Vec<Error>,
 }
 
 struct Original {
@@ -95,8 +137,16 @@ struct Original {
 /// What has to be done for an item, for the review.
 #[derive(Default)]
 pub struct Steps<'a> {
-    /// Its folder in the synced library.
+    /// Its folder in the synced library, and the one it moves to.
     pub path: PathBuf,
+    pub to: Option<&'a Path>,
+    /// Whether the whole item is removed.
+    pub is_removed: bool,
+    /// Whether nothing of what it holds stays, since the source has another item
+    /// in its folder. Then how many files that is.
+    pub gives_up: Option<usize>,
+    /// What stays in its folder then.
+    pub others: Vec<&'a str>,
     /// Whether it was synced before.
     pub is_update: bool,
     /// How many files each step is for. One can need several.
@@ -116,27 +166,19 @@ pub struct Steps<'a> {
     pub deleted: Vec<&'a str>,
     /// How many bytes the files to copy, convert, or add have in the source.
     pub size: u64,
-    /// Its place in `Sync::wanted`.
-    i: usize,
+    /// Its place in `Sync::wanted`, unless it is removed.
+    i: Option<usize>,
 }
 
 impl Steps<'_> {
     /// Whether files are removed, or changes made here are undone.
     pub fn loses(&self) -> bool {
-        [&self.removed, &self.edited, &self.deleted]
-            .iter()
-            .any(|names| !names.is_empty())
+        self.is_removed
+            || self.gives_up.is_some()
+            || [&self.removed, &self.edited, &self.deleted]
+                .iter()
+                .any(|names| !names.is_empty())
     }
-}
-
-/// What an item of the source is to the synced library.
-enum State {
-    New,
-    /// Nothing has to change, or only the manifest with this number.
-    Same(Option<(u64, Manifest)>),
-    Changed(Revision),
-    Interrupted,
-    Refused(String),
 }
 
 /// What identifies a folder, whatever path leads to it.
@@ -159,13 +201,21 @@ impl<'a> Claim<'a> {
         let mut interrupted = Vec::new();
         if dry_run {
             for id in replace::list(root)? {
-                let path = manifest::path(root, id);
-                let old = Manifest::load(&path, library.kind.schema())?;
-                interrupted.push(old.item.path);
+                match replace::item(library, id) {
+                    Ok(path) => interrupted.push(path),
+                    Err(e) => errors.push(e),
+                }
             }
+            let moves = moves::load(root)?.map(|journal| journal.moves);
+            let moves = moves.into_iter().flatten();
+            let moves = moves.filter(|item| item.from != item.to);
+            interrupted.extend(moves.map(|item| item.to));
         } else {
             recover(root)?;
             (finished, errors) = replace::recover(library)?;
+            let (moved, stuck) = moves::recover(library)?;
+            finished.extend(moved);
+            errors.extend(stuck);
         }
         Ok(Claim {
             library,
@@ -174,6 +224,61 @@ impl<'a> Claim<'a> {
             interrupted,
             errors,
             guard,
+        })
+    }
+}
+
+/// What a synced library holds already.
+struct Present {
+    known: Known,
+    /// The items whose changes an interrupted run began, and that can't be
+    /// finished, or aren't in a dry run.
+    interrupted: HashSet<u64>,
+    /// The number of the next manifest.
+    next: u64,
+}
+
+impl Present {
+    fn load(library: &Library) -> Result<Self> {
+        let root = &library.root;
+        let mut interrupted: HashSet<_> =
+            replace::list(root)?.into_iter().collect();
+        let ids = manifest::list(root)?;
+        let journal = moves::load(root)?;
+        let mut moving: HashMap<_, _> = journal
+            .into_iter()
+            .flat_map(|journal| journal.moves)
+            .map(|item| (item.id, item))
+            .collect();
+        interrupted.extend(moving.keys());
+        let (mut known, mut sources) = (Known::new(), HashSet::new());
+        for id in &ids {
+            // The item never got to its place.
+            if unfinished(root, *id)? {
+                continue;
+            }
+            let path = manifest::path(root, *id);
+            let manifest = Manifest::load(&path, library.kind.schema());
+            // Finishing what was interrupted says so if it is damaged.
+            if manifest.is_err() && interrupted.contains(id) {
+                continue;
+            }
+            let mut manifest = manifest?;
+            if let Some(item) = moving.remove(id) {
+                (manifest.source, manifest.item.path) = (item.source, item.to);
+            }
+            if !sources.insert(manifest.source.clone()) {
+                return Err(Error::invalid(
+                    &path,
+                    "another manifest has the same source",
+                ));
+            }
+            known.insert(*id, manifest);
+        }
+        Ok(Present {
+            known,
+            interrupted,
+            next: next(root, &ids)?,
         })
     }
 }
@@ -199,65 +304,17 @@ impl<'a> Sync<'a> {
             })?),
             None => None,
         };
-        let from = from.unwrap_or(claim.from);
-        if !exists(from)? {
-            return Err(Error::invalid(
-                from,
-                "the library to sync from isn't there, so mount it, or use \
-                 --from if it is somewhere else",
-            ));
-        }
-        let source = library.open_source(from, find_kind)?;
-        if source.sync_from.is_some() {
-            return Err(Error::invalid(
-                &source.root,
-                "is a synced library itself, and syncing from one isn't \
-                 built yet",
-            ));
-        }
+        let source =
+            open_source(library, from.unwrap_or(claim.from), find_kind)?;
         let (walked, skipped) = walk(library, &source)?;
-        let items = &walked.items;
-        if items.is_empty() {
-            let problem = match walked.unreadable.first() {
-                Some(dir) => format!(
-                    "has no items that can be read, and can't look in {}",
-                    dir.display()
-                ),
-                None => "has no items, so there is nothing to sync".into(),
-            };
-            return Err(Error::invalid(&source.root, problem));
-        }
+        check_any(&source, &walked)?;
         let mut cache = Cache::open();
         cache.keep_out_of(&source.root);
-
-        let interrupted: HashSet<_> =
-            replace::list(&library.root)?.into_iter().collect();
-        let ids = manifest::list(&library.root)?;
-        let mut known = BTreeMap::new();
-        for id in &ids {
-            // The item never got to its place.
-            if unfinished(&library.root, *id)? {
-                continue;
-            }
-            let path = manifest::path(&library.root, *id);
-            let manifest = Manifest::load(&path, library.kind.schema())?;
-            let from = PathBuf::from(&manifest.source);
-            if known.insert(from, (*id, manifest)).is_some() {
-                return Err(Error::invalid(
-                    &path,
-                    "another manifest has the same source",
-                ));
-            }
-        }
-
-        let here: HashSet<_> = items.iter().collect();
-        let gone: Vec<_> = known
-            .iter()
-            .filter(|(from, _)| !here.contains(from) && !walked.is_hidden(from))
-            .map(|(_, (_, manifest))| manifest)
-            .collect();
-        // An item keeps its content when it moves.
-        let moved: HashSet<_> = gone.iter().map(|m| content(m)).collect();
+        let Present {
+            known,
+            interrupted,
+            next,
+        } = Present::load(library)?;
 
         let mut sync = Sync {
             library,
@@ -266,145 +323,425 @@ impl<'a> Sync<'a> {
             source,
             cache,
             wanted: Vec::new(),
-            next: ids.last().map_or(1, |last| last + 1),
-            gone: gone.iter().map(|m| m.item.path.clone()).collect(),
+            next,
+            known,
+            removals: Vec::new(),
+            relinks: BTreeMap::new(),
+            same: Vec::new(),
+            contents: Vec::new(),
+            absent: Vec::new(),
+            failed: Vec::new(),
+            kept: Vec::new(),
+            held: None,
             skipped,
-            unreadable: Vec::new(),
+            unreadable: walked.unreadable.clone(),
+            walked,
             errors: Vec::new(),
             _guard: claim.guard,
         };
-        let (source, cache) = (&sync.source, &sync.cache);
-        let what = format!("reading {}", source.root.display());
-        let states = in_parallel(&what, items.len(), |i| {
-            let state = || {
-                if let Some(inner) = walked.nested.get(&items[i]) {
-                    let inner = inner.display();
-                    return Err(Error::invalid(
-                        &items[i],
-                        format!("holds another item, {inner}"),
-                    ));
-                }
-                let (item, writing) = (&items[i], false);
-                let mut wanted = Wanted::read(
-                    library, target, source, cache, item, writing,
-                )?;
-                wanted.forget_content();
-                let state = match known.get(&items[i]) {
-                    Some((id, _)) if interrupted.contains(id) => {
-                        State::Interrupted
-                    }
-                    Some((id, old)) => sync.compare(&wanted, *id, old)?,
-                    None if moved.contains(&wanted.content()) => {
-                        State::Refused(
-                            "moved in the library it is from, and following \
-                             that isn't built yet"
-                                .into(),
-                        )
-                    }
-                    None => State::New,
-                };
-                Ok((wanted, state))
-            };
-            Ok(state())
-        })?;
+        let read = sync.read_source()?;
+        let pairs = pair(&sync.source, &sync.walked, &read, &sync.known)?;
+        if pairs.is_other {
+            return Err(Error::invalid(
+                &sync.source.root,
+                "has none of the items that were synced before, or anything \
+                 that they hold, so it may be the wrong library. To sync from \
+                 it anyway, use a new synced library",
+            ));
+        }
+        let olds = sync.read_copies(&read, &pairs.known, &interrupted)?;
+        sync.note_source(&read, &pairs.known, &interrupted);
+        for (id, reason) in pairs.kept {
+            let path = sync.known[&id].item.path.clone();
+            sync.kept.push((path, reason));
+        }
+        let mut gone = pairs.gone;
+        gone.retain(|id| !interrupted.contains(id));
+        let gone = sync.keep_unsure(gone, |id| *id);
+        let removals = sync.read_removals(&gone)?;
+        sync.find_relinks(&pairs.known, &interrupted);
+        sync.find_absent(&gone)?;
 
-        let records = sync.place(states, &known);
-        if !dry_run && !records.is_empty() {
-            for (id, manifest) in records {
-                let text = manifest.to_text(library.kind.schema());
-                let path = manifest::path(&library.root, id);
-                files::write_small(&library.root, &path, &text)?;
+        let mut errors = Vec::new();
+        sync.collect(read, olds, &pairs.known, &mut errors);
+        for removal in removals {
+            match removal {
+                Ok(removal) => sync.removals.push(removal),
+                Err(e) => errors.push(e),
             }
-            files::clear_staging(&library.root)?;
         }
-        sync.unreadable = walked.unreadable;
-        // Asked once, and not for every file.
-        let built = |wanted: &Wanted| wanted.built().any(|file| file.converts);
-        if let Some(target) = target
-            && sync.wanted.iter().any(built)
-        {
-            sync.encoder = Some(target.encoder()?);
-        }
+        sync.removals
+            .sort_by(|a, b| a.old.folder().cmp(b.old.folder()));
+        sync.arrange(&mut errors);
+        sync.save_unasked(dry_run, &mut errors)?;
+        sync.errors = errors;
+        sync.find_encoder()?;
         Ok(sync)
     }
 
-    /// Sorts out which items can have the places they need. Returns the
-    /// manifests that have to change although their items don't.
-    fn place(
-        &mut self,
-        states: Vec<Result<(Wanted, State)>>,
-        known: &BTreeMap<PathBuf, (u64, Manifest)>,
-    ) -> Vec<(u64, Manifest)> {
-        let mut records = Vec::new();
-        let place = |path: &Path| fold(&path.to_string_lossy());
-        let mut claims: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        for (wanted, _) in states.iter().flatten() {
-            let claim = claims.entry(place(&wanted.item.path)).or_default();
-            claim.push(wanted.from.clone());
-        }
-        let taken: HashMap<_, _> = known
-            .values()
-            .map(|(_, manifest)| (place(&manifest.item.path), manifest))
-            .collect();
-        for state in states {
-            let (mut wanted, state) = match state {
-                Ok(state) => state,
-                Err(e) => {
-                    self.errors.push(e);
-                    continue;
-                }
+    /// Reads every item in the source.
+    fn read_source(&self) -> Result<Vec<Read>> {
+        let items = &self.walked.items;
+        let what = format!("reading {}", self.source.root.display());
+        in_parallel(&what, items.len(), |i| Ok(self.read_item(&items[i])))
+    }
+
+    fn read_item(&self, item: &Path) -> Read {
+        let (source, cache) = (&self.source, &self.cache);
+        Read::new(self.library, self.target, source, cache, &self.walked, item)
+    }
+
+    /// Compares the items that are here with what they should be. `ids` says
+    /// which one each in the source is.
+    fn read_copies(
+        &self,
+        read: &[Read],
+        ids: &[Option<u64>],
+        interrupted: &HashSet<u64>,
+    ) -> Result<Vec<Result<Option<Revision>>>> {
+        let root = &self.library.root;
+        let what = format!("reading {}", root.display());
+        in_parallel(&what, read.len(), |i| {
+            let (Ok(wanted), Some(id)) = (&read[i].wanted, ids[i]) else {
+                return Ok(Ok(None));
             };
-            let path = &wanted.item.path;
-            let refuse =
-                |problem: String| Error::invalid(&wanted.from, problem);
-            let mut others = claims[&place(path)]
-                .iter()
-                .filter(|from| **from != wanted.from);
-            if let Some(other) = others.next() {
-                let more = match others.count() {
-                    0 => String::new(),
-                    n => format!(" and {n} more"),
-                };
-                self.errors.push(refuse(format!(
-                    "would be at {}, and so would {}{more}",
-                    path.display(),
-                    other.display()
-                )));
+            if interrupted.contains(&id) {
+                return Ok(Ok(None));
+            }
+            let old = Revision::new(self, wanted, id, &self.known[&id]);
+            Ok(old.and_then(|old| {
+                if !old.is_done(wanted) {
+                    old.check_free(root, wanted)?;
+                }
+                Ok(Some(old))
+            }))
+        })
+    }
+
+    /// Remembers what each item in the source holds, and which have an error.
+    fn note_source(
+        &mut self,
+        read: &[Read],
+        ids: &[Option<u64>],
+        interrupted: &HashSet<u64>,
+    ) {
+        for ((item, read), id) in self.walked.items.iter().zip(read).zip(ids) {
+            self.contents
+                .push((read.content.clone(), read.wanted.is_ok()));
+            // What was interrupted, and can't be finished, is an error too.
+            let is_stuck = id.is_some_and(|id| interrupted.contains(&id));
+            if read.wanted.is_err() || is_stuck {
+                self.failed.push(Failed {
+                    item: item.clone(),
+                    content: read.content.clone(),
+                });
+            }
+        }
+    }
+
+    /// Reads the copies of items that are gone from the source.
+    fn read_removals(&self, gone: &[u64]) -> Result<Vec<Result<Removal>>> {
+        let root = &self.library.root;
+        let what = format!("reading {}", root.display());
+        in_parallel(&what, gone.len(), |i| {
+            let old = &self.known[&gone[i]];
+            let removal = || {
+                // Nothing behind a link is read, or removed later.
+                check_above(root, &old.item.path.join("x"))?;
+                let old = Revision::gone(self, gone[i], old)?;
+                let others = old.others()?;
+                Ok(Removal { old, others })
+            };
+            Ok(removal())
+        })
+    }
+
+    /// Finds the items whose folder in the source is another one by now.
+    fn find_relinks(
+        &mut self,
+        ids: &[Option<u64>],
+        interrupted: &HashSet<u64>,
+    ) {
+        for (item, id) in self.walked.items.iter().zip(ids) {
+            if let (Some(id), Some(item)) = (id, item.to_str())
+                && self.known[id].source != item
+                && !interrupted.contains(id)
+            {
+                self.relinks.insert(*id, item.to_owned());
+            }
+        }
+    }
+
+    /// Remembers what is left of the folders in the source that items were in.
+    fn find_absent(&mut self, gone: &[u64]) -> Result<()> {
+        for id in gone.iter().chain(self.relinks.keys()) {
+            let from = Path::new(&self.known[id].source);
+            let trace = trace(&self.source, &self.walked, from)?;
+            if matches!(trace, Trace::Nothing | Trace::EmptyAbove(_)) {
+                self.absent.push((from.to_owned(), trace));
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts together what was read of each item on both sides.
+    fn collect(
+        &mut self,
+        read: Vec<Read>,
+        olds: Vec<Result<Option<Revision>>>,
+        ids: &[Option<u64>],
+        errors: &mut Vec<Error>,
+    ) {
+        for ((read, old), id) in read.into_iter().zip(olds).zip(ids) {
+            match (read.wanted, old) {
+                (Err(e), _) => errors.push(e),
+                (Ok(wanted), Err(e)) => self.fail(&wanted, e, errors),
+                // It was interrupted.
+                (Ok(_), Ok(None)) if id.is_some() => {}
+                (Ok(mut wanted), Ok(old)) => {
+                    wanted.old = old;
+                    self.wanted.push(wanted);
+                }
+            }
+        }
+    }
+
+    /// Saves what only changes manifests, unless `dry_run` is set. New folders
+    /// in the source can wait if there is something to ask about.
+    fn save_unasked(
+        &mut self,
+        dry_run: bool,
+        errors: &mut Vec<Error>,
+    ) -> Result<()> {
+        let root = &self.library.root;
+        let records = self.set_aside()?;
+        if dry_run {
+            return Ok(());
+        }
+        if !records.is_empty() {
+            for (id, manifest) in records {
+                self.save(id, &manifest)?;
+            }
+            files::clear_staging(root)?;
+        }
+        let is_done = self.wanted.is_empty() && self.removals.is_empty();
+        if is_done && !self.relinks.is_empty() {
+            self.relocate(errors)?;
+            files::clear_staging(root)?;
+        }
+        Ok(())
+    }
+
+    /// Asks for the encoder once, and not for every file.
+    fn find_encoder(&mut self) -> Result<()> {
+        let built = |wanted: &Wanted| wanted.built().any(|file| file.converts);
+        if let Some(target) = self.target
+            && self.wanted.iter().any(built)
+        {
+            self.encoder = Some(target.encoder()?);
+        }
+        Ok(())
+    }
+
+    /// Leaves out the items here that could still be in the source, and says so.
+    fn keep_unsure<T>(
+        &mut self,
+        gone: Vec<T>,
+        id: impl Fn(&T) -> u64,
+    ) -> Vec<T> {
+        let mut sure = Vec::new();
+        for item in gone {
+            let old = &self.known[&id(&item)];
+            let unreadable = &self.walked.unreadable;
+            match doubt(&self.failed, unreadable, &content(old), true) {
+                Some(why @ Reason::Shared(_)) => {
+                    self.kept.push((old.item.path.clone(), why));
+                }
+                // It goes for all of them. Only the source can be why, so this
+                // is known before the review.
+                Some(why) => self.held = Some(why),
+                None => sure.push(item),
+            }
+        }
+        sure
+    }
+
+    /// Reports what is wrong with an item, which can keep others from being
+    /// removed.
+    fn fail(&mut self, wanted: &Wanted, e: Error, errors: &mut Vec<Error>) {
+        errors.push(e);
+        self.failed.push(Failed {
+            item: wanted.from.clone(),
+            content: Some(wanted.content()),
+        });
+    }
+
+    /// Works out which folder each item gets. Drops the items that can't have
+    /// theirs, and keeps what those could be.
+    fn arrange(&mut self, errors: &mut Vec<Error>) {
+        loop {
+            self.check_sources(errors);
+            // What is held back keeps its folder in the source too.
+            if self.hold_back(errors) {
                 continue;
             }
-            match state {
-                State::Interrupted => {}
-                State::Same(record) => records.extend(record),
-                State::Refused(why) => self.errors.push(refuse(why)),
-                State::Changed(old) => {
-                    match old.check_free(&self.library.root, &wanted) {
-                        Ok(()) => {
-                            wanted.old = Some(old);
-                            self.wanted.push(wanted);
-                        }
-                        Err(e) => self.errors.push(e),
+            let olds = self.wanted.iter().filter_map(|item| item.old.as_ref());
+            let olds = olds.chain(self.removals.iter().map(|item| &item.old));
+            let leaving: HashSet<_> = olds.map(|old| old.id).collect();
+            let stays = self.known.iter();
+            let stays = stays.filter(|(id, _)| !leaving.contains(id));
+            let stays = stays.map(|(_, item)| Here {
+                path: &item.item.path,
+                source: &item.source,
+                others: false,
+            });
+            let removed = self.removals.iter().map(|item| Here {
+                path: item.old.folder(),
+                source: &item.old.manifest().source,
+                others: !item.others.is_empty(),
+            });
+            let places = self.wanted.iter().map(|item| Place {
+                from: &item.from,
+                path: &item.item.path,
+                old: item.old.as_ref().map(Revision::folder),
+            });
+            let found = arrange::arrange(
+                &self.library.root,
+                &places.collect::<Vec<_>>(),
+                &stays.collect::<Vec<_>>(),
+                &removed.collect::<Vec<_>>(),
+            );
+            let (mut places, mut is_done) = (Vec::new(), true);
+            for (wanted, place) in
+                std::mem::take(&mut self.wanted).into_iter().zip(found)
+            {
+                let e = match place {
+                    // Something changed that this depends on.
+                    Ok(to) if wanted.to.as_ref().is_some_and(|w| *w != to) => {
+                        Error::Changed(wanted.from.clone())
                     }
-                }
-                State::New => {
-                    let above = path
-                        .ancestors()
-                        .find_map(|path| taken.get(&place(path)).copied());
-                    let free = match above {
-                        Some(manifest) => Err(refuse(format!(
-                            "would be at {}, which is still taken by {}",
-                            path.display(),
-                            manifest.source
-                        ))),
-                        None => check_place(&self.library.root, path),
-                    };
-                    match free {
-                        Ok(()) => self.wanted.push(wanted),
-                        Err(e) => self.errors.push(e),
+                    Ok(to) => {
+                        self.wanted.push(wanted);
+                        places.push(to);
+                        continue;
                     }
+                    Err(e) => e,
+                };
+                self.fail(&wanted, e, errors);
+                is_done = false;
+            }
+            // With an error, more can have to stay, and be in the way of others.
+            if is_done {
+                for (wanted, to) in self.wanted.iter_mut().zip(places) {
+                    wanted.to = Some(to);
                 }
+                break;
             }
         }
-        records
+    }
+
+    /// Keeps what could be of an item with an error, or in a folder that can't be
+    /// read: items that would be removed, and those that would give up content.
+    /// Returns whether there were any.
+    fn hold_back(&mut self, errors: &mut Vec<Error>) -> bool {
+        let before = (self.wanted.len(), self.removals.len());
+        loop {
+            let count = self.wanted.len();
+            for wanted in std::mem::take(&mut self.wanted) {
+                let unreadable = &self.walked.unreadable;
+                let whole = wanted.gives_up();
+                let lost = wanted.lost();
+                let reason = doubt(&self.failed, unreadable, &lost, whole);
+                let Some(reason) = reason else {
+                    self.wanted.push(wanted);
+                    continue;
+                };
+                let path = wanted.old.as_ref().map(Revision::folder);
+                let path = path.unwrap_or(&wanted.from).display();
+                let what = match whole {
+                    true => "replace what is in",
+                    false => "remove some of what is in",
+                };
+                let e = Error::invalid(
+                    &wanted.from,
+                    format!(
+                        "would {what} {path}, which could still be in the \
+                         source, since {}",
+                        reason.problem()
+                    ),
+                );
+                self.fail(&wanted, e, errors);
+            }
+            if self.wanted.len() == count {
+                break;
+            }
+        }
+        let removals = std::mem::take(&mut self.removals);
+        self.removals = self.keep_unsure(removals, |item| item.old.id);
+        before != (self.wanted.len(), self.removals.len())
+    }
+
+    /// Drops items whose folder in the source is still that of another one here,
+    /// since no two manifests can have the same.
+    fn check_sources(&mut self, errors: &mut Vec<Error>) {
+        let removed: HashSet<_> =
+            self.removals.iter().map(|item| item.old.id).collect();
+        let stays = self.known.iter().filter(|(id, _)| {
+            !removed.contains(id) && !self.relinks.contains_key(id)
+        });
+        let mut fixed: HashMap<_, _> =
+            stays.map(|(id, item)| (item.source.clone(), *id)).collect();
+        while let Some(id) = self
+            .relinks
+            .iter()
+            .find_map(|(id, new)| fixed.contains_key(new).then_some(*id))
+        {
+            self.relinks.remove(&id);
+            fixed.insert(self.known[&id].source.clone(), id);
+        }
+        for wanted in std::mem::take(&mut self.wanted) {
+            let own = wanted.old.as_ref().map(|old| old.id);
+            let from = wanted.from.to_str().unwrap_or_default();
+            let id = fixed.get(from).filter(|id| Some(**id) != own);
+            let Some(id) = id else {
+                self.wanted.push(wanted);
+                continue;
+            };
+            let other = self.known[id].item.path.display();
+            let e = Error::invalid(
+                &wanted.from,
+                format!(
+                    "can't be synced while {other} is here, which was in that \
+                     folder before"
+                ),
+            );
+            self.fail(&wanted, e, errors);
+        }
+    }
+
+    /// Leaves only the items that have something to do. Returns the manifests
+    /// that have to change although their items don't.
+    fn set_aside(&mut self) -> Result<Vec<(u64, Manifest)>> {
+        let mut records = Vec::new();
+        for wanted in std::mem::take(&mut self.wanted) {
+            match &wanted.old {
+                Some(old) if !wanted.moves() && old.is_done(&wanted) => {
+                    if self.relinks.contains_key(&old.id) {
+                        self.same.push(wanted);
+                    } else if let Some(new) = old.record(self, &wanted)? {
+                        records.push((old.id, new));
+                    }
+                }
+                _ => self.wanted.push(wanted),
+            }
+        }
+        Ok(records)
+    }
+
+    fn save(&self, id: u64, manifest: &Manifest) -> Result<()> {
+        let text = manifest.to_text(self.library.kind.schema());
+        let root = &self.library.root;
+        files::write_small(root, &manifest::path(root, id), &text)
     }
 
     /// The `[sync]` settings that are set, as they are written.
@@ -416,11 +753,21 @@ impl<'a> Sync<'a> {
     }
 
     pub fn steps(&self) -> impl Iterator<Item = Steps<'_>> {
-        self.wanted.iter().enumerate().map(|(i, wanted)| {
+        let removed = self.removals.iter().map(|item| {
+            let mut steps = Steps {
+                path: item.old.folder().to_owned(),
+                others: item.others.iter().map(|name| &name[..]).collect(),
+                ..Steps::default()
+            };
+            item.old.describe_removal(&mut steps);
+            steps
+        });
+        removed.chain(self.wanted.iter().enumerate().map(|(i, wanted)| {
             let mut steps = Steps {
                 path: self.folder(wanted).to_owned(),
+                to: wanted.to.as_deref().filter(|_| wanted.moves()),
                 is_update: wanted.old.is_some(),
-                i,
+                i: Some(i),
                 ..Steps::default()
             };
             for file in wanted.built() {
@@ -438,19 +785,28 @@ impl<'a> Sync<'a> {
                 old.describe(wanted, &mut steps);
             }
             steps
-        })
+        }))
+    }
+
+    /// Whether more than half of the items here are removed, or have none of
+    /// what they hold afterwards.
+    pub fn removes_most(&self) -> bool {
+        let replaced = self.wanted.iter().filter(|wanted| wanted.gives_up());
+        (self.removals.len() + replaced.count()) * 2 > self.known.len()
     }
 
     /// The changes to an item that was synced before, field by field. Edits
     /// that are undone aren't among them.
     pub fn changes(&self, steps: &Steps) -> Vec<Change> {
-        let wanted = &self.wanted[steps.i];
+        let Some(i) = steps.i else {
+            return Vec::new();
+        };
+        let wanted = &self.wanted[i];
         let old = wanted.old.as_ref();
         old.map(|old| old.changes(self, wanted)).unwrap_or_default()
     }
 
-    /// The item's folder in the synced library. One that was synced before
-    /// stays where it is.
+    /// The folder that the item has in the synced library, or gets if it is new.
     fn folder<'b>(&self, wanted: &'b Wanted) -> &'b Path {
         match &wanted.old {
             Some(old) => old.folder(),
@@ -458,22 +814,225 @@ impl<'a> Sync<'a> {
         }
     }
 
-    /// Makes or updates the items. Returns how many worked, and what went wrong
-    /// with the others.
-    pub fn run(&self) -> Result<(usize, Vec<Error>)> {
+    /// Removes items, moves the folders of others, and then makes and updates
+    /// what has to be written.
+    pub fn run(mut self) -> Result<Outcome> {
         let root = &self.library.root;
+        let mut errors = Vec::new();
+        self.check_again(&mut errors)?;
+        let kept = self.kept.len();
+        self.arrange(&mut errors);
+        for (path, reason) in self.kept.drain(kept..) {
+            let problem = format!("wasn't removed, since {}", reason.problem());
+            errors.push(Error::invalid(&path, problem));
+        }
         let staging = files::create_staging(root)?;
         let manifests = manifest::folder(root);
         fs::create_dir_all(&manifests).map_err(|e| Error::io(&manifests, e))?;
+        let removed = self.remove(&staging, &mut errors);
+        let moved = self.relocate(&mut errors)?;
+        let (made, failed) = self.make_all(&staging)?;
+        errors.extend(failed);
+        files::clear_staging(root)?;
+        Ok(Outcome {
+            synced: moved + made,
+            removed,
+            errors,
+        })
+    }
+
+    /// Checks what the removals and moves are based on again.
+    fn check_again(&mut self, errors: &mut Vec<Error>) -> Result<()> {
+        let (library, source) = (self.library, &self.source);
+        // Which item is which one here depends on what all of them hold, so
+        // without one of them nothing is certain.
+        let depends = !self.removals.is_empty()
+            || !self.relinks.is_empty()
+            || self.wanted.iter().any(|wanted| !wanted.lost().is_empty());
+        if depends {
+            let changed = || Err(Error::Changed(source.root.clone()));
+            if !exists(&library_path(&source.root))? {
+                return changed();
+            }
+            let (now, _) = walk(library, source)?;
+            if now != self.walked {
+                return changed();
+            }
+            for (from, was) in &self.absent {
+                if trace(source, &now, from)? != *was {
+                    return changed();
+                }
+            }
+        }
+        let places = self.wanted.iter().enumerate();
+        let places = places.filter(|(_, wanted)| depends || wanted.moves());
+        let places: HashMap<_, _> =
+            places.map(|(i, wanted)| (&wanted.from, i)).collect();
+        let reads = self.walked.items.iter().enumerate();
+        let reads: Vec<_> = reads
+            .map(|(n, item)| (n, places.get(item).copied()))
+            .filter(|(_, place)| depends || place.is_some())
+            .collect();
+        let what = format!("reading {}", source.root.display());
+        let results = in_parallel(&what, reads.len(), |k| {
+            let (n, place) = reads[k];
+            let item = &self.walked.items[n];
+            let now = self.read_item(item);
+            let (content, was_ok) = &self.contents[n];
+            if depends
+                && (now.wanted.is_ok(), &now.content) != (*was_ok, content)
+            {
+                return Err(Error::Changed(item.clone()));
+            }
+            let Some(approved) = place.map(|i| &self.wanted[i]) else {
+                return Ok(Ok(()));
+            };
+            let now = now.wanted.and_then(|now| match now.same(approved) {
+                true => Ok(()),
+                false => Err(Error::Changed(item.clone())),
+            });
+            Ok(now.and_then(|()| match &approved.old {
+                Some(old) => {
+                    old.check_unchanged()?;
+                    old.check_free(&library.root, approved)
+                }
+                None => Ok(()),
+            }))
+        })?;
+        let mut failed: Vec<_> = reads
+            .iter()
+            .zip(results)
+            .filter_map(|((_, place), result)| Some(((*place)?, result.err()?)))
+            .collect();
+        failed.sort_by_key(|(place, _)| *place);
+        for (i, e) in failed.into_iter().rev() {
+            let wanted = self.wanted.remove(i);
+            self.fail(&wanted, e, errors);
+        }
+        Ok(())
+    }
+
+    /// Removes the items that are gone from the source. Returns how many.
+    fn remove(&mut self, staging: &Path, errors: &mut Vec<Error>) -> usize {
+        let mut count = 0;
+        let mut failed = false;
+        for Removal { old, .. } in std::mem::take(&mut self.removals) {
+            let remove = || {
+                let work = staging.join(old.id.to_string());
+                let new = work.join(NEW);
+                fs::create_dir_all(&new).map_err(|e| Error::io(&new, e))?;
+                let schema = self.library.kind.schema();
+                let text = old.manifest().to_text(schema);
+                files::write_synced(&work.join(MANIFEST), text.as_bytes())?;
+                old.removal().prepare(&work)?;
+                old.check_unchanged()?;
+                check_above(&self.library.root, &old.folder().join("x"))?;
+                replace::start(self.library, &work, old.id, &Mutex::new(()))
+            };
+            match remove() {
+                Ok(()) => {
+                    self.known.remove(&old.id);
+                    count += 1;
+                }
+                Err(e) => {
+                    errors.push(e);
+                    failed = true;
+                }
+            }
+        }
+        // It is still in its place, which others may need.
+        if failed {
+            self.arrange(errors);
+        }
+        count
+    }
+
+    /// Moves folders, and saves which one in the source each item has by now.
+    /// Returns how many items had nothing else to do.
+    fn relocate(&mut self, errors: &mut Vec<Error>) -> Result<usize> {
+        let to = self.wanted.iter().filter(|wanted| wanted.moves());
+        let mut to: HashMap<_, _> = to
+            .filter_map(|wanted| Some((wanted.old.as_ref()?.id, &wanted.to)))
+            .collect();
+        let mut moves = Vec::new();
+        for (id, manifest) in &self.known {
+            let from = &manifest.item.path;
+            let (to, source) = (to.remove(id), self.relinks.get(id));
+            if to.is_some() || source.is_some() {
+                moves.push(Move {
+                    id: *id,
+                    from: from.clone(),
+                    to: to.cloned().flatten().unwrap_or_else(|| from.clone()),
+                    goes_back: false,
+                    source: source.unwrap_or(&manifest.source).clone(),
+                });
+            }
+        }
+        if moves.is_empty() {
+            return Ok(0);
+        }
+        let moved = moves::run(self.library, moves)?;
+        let mut failed = HashSet::new();
+        for (id, e) in moved.errors {
+            failed.insert(id);
+            errors.push(e);
+        }
+
+        let mut done = 0;
+        let count = self.wanted.len();
+        let all = std::mem::take(&mut self.wanted).into_iter();
+        let all = all.chain(std::mem::take(&mut self.same));
+        for (i, mut wanted) in all.enumerate() {
+            let place = wanted.old.as_mut().and_then(|old| {
+                let path = moved.paths.get(&old.id)?;
+                let from = wanted.from.to_str()?;
+                old.relocate(&self.library.root, path, from);
+                Some(old.id)
+            });
+            let Some(id) = place else {
+                // It is new, or stays where it is.
+                if i < count {
+                    self.wanted.push(wanted);
+                }
+                continue;
+            };
+            if failed.contains(&id) {
+                continue;
+            }
+            let old = wanted.old.as_ref().unwrap();
+            if !old.is_done(&wanted) {
+                self.wanted.push(wanted);
+                continue;
+            }
+            if let Some(new) = old.record(self, &wanted)? {
+                self.save(id, &new)?;
+            }
+            done += usize::from(i < count);
+        }
+        for (id, path) in moved.paths {
+            if let Some(manifest) = self.known.get_mut(&id) {
+                manifest.item.path = path;
+                if let Some(source) = self.relinks.remove(&id) {
+                    manifest.source = source;
+                }
+            }
+        }
+        Ok(done)
+    }
+
+    /// Makes or updates the items. Returns how many worked, and what went wrong
+    /// with the others.
+    fn make_all(&self, staging: &Path) -> Result<(usize, Vec<Error>)> {
+        let root = &self.library.root;
         // A new one each time, since a program that an interrupted run started
         // may still be writing.
-        let converted = tempfile::tempdir_in(&staging)
-            .map_err(|e| Error::io(&staging, e))?;
+        let converted =
+            tempfile::tempdir_in(staging).map_err(|e| Error::io(staging, e))?;
         let placing = Mutex::new(());
         let results = self.wanted.iter().map(|_| Mutex::new(None));
         let results: Vec<_> = results.collect();
         let finish = |i: usize, result: Result<()>| {
-            let _ = fs::remove_dir_all(self.work(&staging, i));
+            let _ = fs::remove_dir_all(self.work(staging, i));
             *lock(&results[i]) = Some(result);
         };
 
@@ -490,7 +1049,7 @@ impl<'a> Sync<'a> {
             };
         let jobs = (0..self.wanted.len()).map(Job::Item).collect();
         in_steps(&what, files, jobs, |job, done| match job {
-            Job::Item(i) => match self.begin(i, &staging) {
+            Job::Item(i) => match self.begin(i, staging) {
                 Ok(begun) => {
                     let begun = Arc::new(begun);
                     let files = self.wanted[i].jobs();
@@ -537,8 +1096,6 @@ impl<'a> Sync<'a> {
                 vec![]
             }
         });
-        drop(converted);
-        files::clear_staging(root)?;
         let total = results.len();
         let errors: Vec<_> = results
             .iter()
@@ -782,7 +1339,6 @@ impl<'a> Sync<'a> {
         let root = &library.root;
         let path = folders::settle(root, Path::new(""), &wanted.item.path)?;
         check_place(root, &path)?;
-        let target = root.join(&path);
         let manifest =
             self.manifest(wanted, &path, made, begun.added.clone())?;
         let staged = begun.work.join(MANIFEST);
@@ -793,44 +1349,11 @@ impl<'a> Sync<'a> {
         // the copies are still in staging, it doesn't count.
         let record = manifest::path(root, self.id(begun.i));
         publish(&staged, &record)?;
-        let put = || {
-            let made = folders::create_parents(root, &manifest.item.path)?;
-            crash_point();
-            rename_new(built, &target)
-                .inspect_err(|_| folders::remove_made(&made))
-        };
-        if let Err(e) = put() {
+        if let Err(e) = put_folder(root, built, &path) {
             forget(root, &record)?;
             return Err(e);
         }
-        files::sync_dir(target.parent().unwrap_or(root));
         Ok(())
-    }
-
-    /// Compares an item with what was made before.
-    fn compare(
-        &self,
-        wanted: &Wanted,
-        id: u64,
-        old: &Manifest,
-    ) -> Result<State> {
-        let root = &self.library.root;
-        let path = folders::settle(root, Path::new(""), &wanted.item.path)?;
-        if path != old.item.path {
-            return Ok(State::Refused(format!(
-                "would move from {} to {}, and that isn't built yet",
-                old.item.path.display(),
-                path.display()
-            )));
-        }
-        let revision = Revision::new(self, wanted, id, old)?;
-        Ok(match revision.is_done(wanted) {
-            true => {
-                let record = revision.record(self, wanted)?;
-                State::Same(record.map(|manifest| (id, manifest)))
-            }
-            false => State::Changed(revision),
-        })
     }
 
     /// The first thing in a file here that isn't as in the item.
@@ -993,7 +1516,14 @@ impl Wanted {
             added,
             added_sizes,
             old: None,
+            to: None,
         })
+    }
+
+    /// Whether the item is here, but in another folder than it should be.
+    fn moves(&self) -> bool {
+        let old = self.old.as_ref().map(Revision::folder);
+        old.is_some_and(|old| self.to.as_deref().is_some_and(|to| to != old))
     }
 
     /// The places of the files that have to be written.
@@ -1013,6 +1543,18 @@ impl Wanted {
                 old.is_none_or(|old| old.uses[*n] == Use::Build)
             })
             .map(|(_, file)| file)
+    }
+
+    /// Whether nothing of what the item here holds is in the source's any more.
+    fn gives_up(&self) -> bool {
+        let old = self.old.as_ref();
+        old.is_some_and(|old| old.gives_up(self))
+    }
+
+    /// The content of the item here that isn't in the source's any more.
+    fn lost(&self) -> Vec<String> {
+        let old = self.old.as_ref();
+        old.map(|old| old.lost(self)).unwrap_or_default()
     }
 
     /// Whether one of the files beside the item's own has to be written.
@@ -1097,6 +1639,18 @@ fn check_place(root: &Path, path: &Path) -> Result<()> {
     }
 }
 
+/// Moves a finished folder to `path`, where nothing can be. If that fails, only
+/// the folders made for it are removed.
+fn put_folder(root: &Path, from: &Path, path: &Path) -> Result<()> {
+    check_place(root, path)?;
+    let made = folders::create_parents(root, path)?;
+    crash_point();
+    let target = root.join(path);
+    rename_new(from, &target).inspect_err(|_| folders::remove_made(&made))?;
+    files::sync_dir(target.parent().unwrap_or(root));
+    Ok(())
+}
+
 fn in_the_way(path: &Path) -> Error {
     Error::invalid(
         path,
@@ -1130,6 +1684,45 @@ fn check_above(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Opens the library to sync from.
+fn open_source(
+    library: &Library,
+    from: &Path,
+    find_kind: FindKind,
+) -> Result<Library> {
+    if !exists(from)? {
+        return Err(Error::invalid(
+            from,
+            "the library to sync from isn't there, so mount it, or use \
+             --from if it is somewhere else",
+        ));
+    }
+    let source = library.open_source(from, find_kind)?;
+    if source.sync_from.is_some() {
+        return Err(Error::invalid(
+            &source.root,
+            "is a synced library itself, and syncing from one isn't \
+             built yet",
+        ));
+    }
+    Ok(source)
+}
+
+/// Checks that the source has any items.
+fn check_any(source: &Library, walked: &Walked) -> Result<()> {
+    if !walked.items.is_empty() {
+        return Ok(());
+    }
+    let problem = match walked.unreadable.first() {
+        Some(dir) => format!(
+            "has no items that can be read, and can't look in {}",
+            dir.display()
+        ),
+        None => "has no items, so there is nothing to sync".into(),
+    };
+    Err(Error::invalid(&source.root, problem))
+}
+
 /// Finds the items in the source, and the other libraries in it, which are left
 /// out. Stops if a folder is in both libraries, as one that is mounted twice can
 /// be.
@@ -1151,6 +1744,9 @@ fn walk(library: &Library, source: &Library) -> Result<(Walked, Vec<PathBuf>)> {
         Ok(true)
     };
     source.walk(Path::new(""), None, &mut enter, &mut walked)?;
+    // What lost its lockfile has an error here, since it could be any item.
+    walked.items.extend(walked.unlocked.iter().cloned());
+    walked.items.sort();
     check_below(&library.root, &folders)?;
     Ok((walked, skipped))
 }
@@ -1195,6 +1791,15 @@ fn id(dir: &Path) -> Result<Id> {
 /// Where an item is put together in its part of staging.
 fn built(work: &Path) -> PathBuf {
     work.join("item")
+}
+
+/// The first number that no manifest has, also none of an item that an
+/// interrupted run left in `.jeeves/pending`.
+fn next(root: &Path, ids: &[u64]) -> Result<u64> {
+    let pending = manifest::numbers(&replace::folder(root), "")?;
+    let moving = manifest::numbers(&moves::folder(root), "")?;
+    let all = ids.iter().chain(&pending).chain(&moving);
+    Ok(all.max().map_or(1, |last| last + 1))
 }
 
 /// Whether the item of a manifest is still in staging.

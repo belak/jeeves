@@ -223,7 +223,7 @@ impl Pending {
 }
 
 /// A relative path that stays inside the folder it is joined to.
-fn inside(path: &str) -> Option<PathBuf> {
+pub(super) fn inside(path: &str) -> Option<PathBuf> {
     let ok = !path.is_empty() && path.split('/').all(is_file_name);
     ok.then(|| path.into())
 }

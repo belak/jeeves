@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::super::apply::written_fields;
@@ -10,9 +11,10 @@ use super::super::files::{Stat, exists, same};
 use super::super::names::fold;
 use super::super::render::size;
 use super::super::{Data, Error, File, FileHash, Item, Result};
+use super::doubt::shares;
 use super::manifest::{Added, Made, Manifest};
 use super::replace::{Moved, Replacement};
-use super::{Steps, Sync, Wanted, check_above, in_the_way};
+use super::{Steps, Sync, Wanted, check_above, content, in_the_way};
 
 /// An item that is here, and how its files become what they should be.
 pub struct Revision {
@@ -138,17 +140,8 @@ impl Revision {
         id: u64,
         old: &Manifest,
     ) -> Result<Self> {
-        let dir = sync.library.root.join(&old.item.path);
-        let mut found = Vec::new();
-        for (file, made) in old.item.files.iter().zip(&old.files) {
-            let path = dir.join(&file.name);
-            found.push(Found::file(sync, &old.item, file, made, &path)?);
-        }
-        let mut beside = Vec::new();
-        for added in &old.added {
-            beside.push(Found::beside(added, &dir.join(&added.name))?);
-        }
-
+        let mut revision = Self::gone(sync, id, old)?;
+        let (dir, found) = (&revision.dir, &mut revision.found);
         // A file keeps its copy, or gets one with the same content that no
         // other needs, as when two of them swapped keys.
         let mut taken = vec![false; found.len()];
@@ -196,21 +189,111 @@ impl Revision {
             });
         }
         let fresh = wanted.added.iter().map(|new| {
-            let mut had = old.added.iter().zip(&beside);
+            let mut had = old.added.iter().zip(&revision.beside);
             !had.any(|(added, found)| {
                 found.sound
                     && (&added.name, &added.hash) == (&new.name, &new.data.hash)
             })
         });
+        revision.fresh = fresh.collect();
+        revision.uses = uses;
+        Ok(revision)
+    }
+
+    /// An item that is gone from the source, so that none of its files are
+    /// used.
+    pub fn gone(sync: &Sync, id: u64, old: &Manifest) -> Result<Self> {
+        let dir = sync.library.root.join(&old.item.path);
+        let mut found = Vec::new();
+        for (file, made) in old.item.files.iter().zip(&old.files) {
+            let path = dir.join(&file.name);
+            found.push(Found::file(sync, &old.item, file, made, &path)?);
+        }
+        let mut beside = Vec::new();
+        for added in &old.added {
+            beside.push(Found::beside(added, &dir.join(&added.name))?);
+        }
         Ok(Revision {
             id,
-            fresh: fresh.collect(),
             old: old.clone(),
             dir,
             found,
             beside,
-            uses,
+            uses: Vec::new(),
+            fresh: Vec::new(),
         })
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.old
+    }
+
+    /// The content that it was made from, but that isn't in the source's item any
+    /// more.
+    pub fn lost(&self, wanted: &Wanted) -> Vec<String> {
+        let mut lost = content(&self.old);
+        let now = wanted.content();
+        lost.retain(|hash| !now.contains(hash));
+        lost
+    }
+
+    /// Whether that is everything.
+    pub fn gives_up(&self, wanted: &Wanted) -> bool {
+        !shares(&content(&self.old), &wanted.content())
+    }
+
+    /// Follows the item after its folder moved, or that of its source.
+    pub fn relocate(&mut self, root: &Path, path: &Path, source: &str) {
+        self.dir = root.join(path);
+        self.old.item.path = path.to_owned();
+        self.old.source = source.to_owned();
+    }
+
+    /// Takes all of the item's files away.
+    pub fn removal(&self) -> Replacement {
+        let files = self.here().map(|(_, name, mark)| (name, mark));
+        let files = files.chain(self.here_beside());
+        let files = files.map(|(name, mark)| Moved {
+            from: name.to_owned(),
+            to: None,
+            mark,
+        });
+        Replacement::removal(files.collect())
+    }
+
+    /// What else is in the item's folder.
+    pub fn others(&self) -> Result<Vec<String>> {
+        let entries = match fs::read_dir(&self.dir) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.map_err(|e| Error::io(&self.dir, e))?,
+        };
+        let mut others = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| Error::io(&self.dir, e))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let own = |own: &str| {
+                fold(own) == fold(&name)
+                    && same(&self.dir.join(own), &entry.path())
+            };
+            if !self.all().any(|(name, _)| own(name)) {
+                others.push(name);
+            }
+        }
+        others.sort();
+        Ok(others)
+    }
+
+    /// Adds what is lost with an item that is removed to the review.
+    pub fn describe_removal<'a>(&'a self, steps: &mut Steps<'a>) {
+        steps.is_removed = true;
+        for (name, found) in self.all() {
+            if found.mark.is_some() {
+                steps.removed.push(name);
+            }
+            if found.edited {
+                steps.edited.push(name);
+            }
+        }
     }
 
     /// The item's folder in the synced library.
@@ -411,6 +494,8 @@ impl Revision {
 
     /// Adds what is only about files that are here to the review.
     pub fn describe<'a>(&'a self, wanted: &'a Wanted, steps: &mut Steps<'a>) {
+        steps.gives_up =
+            self.gives_up(wanted).then_some(self.old.item.files.len());
         let removed = self
             .dropped(wanted)
             .filter(|&i| self.found[i].mark.is_some())

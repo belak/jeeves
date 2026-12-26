@@ -1,6 +1,6 @@
 //! Reads the TOML files in `.jeeves` folders.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -42,12 +42,14 @@ pub struct Library {
 }
 
 /// What is below a folder of a library, relative to the root.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Walked {
     /// All items, even those that hold others.
     pub items: Vec<PathBuf>,
     /// Items that hold another one, which is an error, and the first of those.
     pub nested: BTreeMap<PathBuf, PathBuf>,
+    /// Folders with a `.jeeves` folder but no lockfile, which aren't items.
+    pub unlocked: BTreeSet<PathBuf>,
     /// Folders that can't be read, so items in them aren't known.
     pub unreadable: Vec<PathBuf>,
 }
@@ -223,6 +225,10 @@ impl Library {
         }
 
         let path = self.root.join(dir);
+        // The library's own root has one too.
+        if !is_item && !dir.as_os_str().is_empty() && exists(&path.join(DIR))? {
+            walked.unlocked.insert(dir.to_owned());
+        }
         let below = || {
             let mut names = Vec::new();
             for entry in fs::read_dir(&path)? {

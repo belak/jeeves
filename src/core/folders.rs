@@ -13,18 +13,25 @@ use super::{Error, Result};
 /// case, a parent folder shared with other items keeps the spelling it has,
 /// so that items which disagree don't rename it back and forth.
 pub fn settle(root: &Path, item: &Path, target: &Path) -> Result<PathBuf> {
+    settle_unless(root, target, |old, _| {
+        Ok(item.starts_with(old) && entries(&root.join(old))?.len() <= 1)
+    })
+}
+
+/// The same, but `changes` says whether a parent folder that is there gets
+/// the new spelling. It is called with both, relative to the root.
+pub fn settle_unless(
+    root: &Path,
+    target: &Path,
+    changes: impl Fn(&Path, &Path) -> Result<bool>,
+) -> Result<PathBuf> {
     let mut out = PathBuf::new();
     for name in parents(target) {
-        let dir = root.join(&out);
-        match other_spelling(&dir, name)? {
-            Some(old)
-                if !item.starts_with(out.join(&old))
-                    || entries(&dir.join(&old))?.len() > 1 =>
-            {
-                out.push(old);
-            }
-            _ => out.push(name),
-        }
+        let new = out.join(name);
+        out = match other_spelling(&root.join(&out), name)? {
+            Some(old) if !changes(&out.join(&old), &new)? => out.join(old),
+            _ => new,
+        };
     }
     out.extend(target.file_name());
     Ok(out)

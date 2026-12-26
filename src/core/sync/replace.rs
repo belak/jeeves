@@ -2,7 +2,8 @@
 //!
 //! Everything new is finished in staging, while the item stays as it was. Then
 //! that folder moves to `.jeeves/pending`, and only renames are left, which the
-//! next run can finish without the source. The new manifest is saved last.
+//! next run can finish without the source. The new manifest is saved last. An
+//! item is removed in the same way, without any new files.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,7 +21,7 @@ use super::super::pending::{Step, collect, place};
 use super::super::{Error, Library, Result, folders};
 use super::manifest::{self, Manifest};
 use super::revision::{Mark, mark};
-use super::{check_above, in_the_way, lock};
+use super::{check_above, forget, in_the_way, lock};
 
 /// The parts of an item's folder in staging, and then in `.jeeves/pending`.
 pub const NEW: &str = "new";
@@ -34,6 +35,9 @@ pub struct Replacement {
     pub moved: Vec<Moved>,
     /// Files that a new one of exactly the same name replaces.
     pub replaced: BTreeMap<String, Mark>,
+    /// Whether the item goes away, with its manifest. All of its files are in
+    /// `moved` then.
+    removes: bool,
     step: Step,
 }
 
@@ -76,7 +80,16 @@ impl Replacement {
         Replacement {
             moved,
             replaced,
+            removes: false,
             step: Step::Collect,
+        }
+    }
+
+    /// Removes an item with these files.
+    pub fn removal(files: Vec<Moved>) -> Self {
+        Replacement {
+            removes: true,
+            ..Self::new(files, BTreeMap::new())
         }
     }
 
@@ -117,6 +130,10 @@ impl Replacement {
             Some(Replacement {
                 moved: moved.collect::<Option<_>>()?,
                 replaced: replaced.collect::<Option<_>>()?,
+                removes: match doc.get("removes") {
+                    Some(removes) => removes.as_bool()?,
+                    None => false,
+                },
                 step: Step::parse(doc.get("step")?.as_str()?)?,
             })
         };
@@ -126,6 +143,9 @@ impl Replacement {
     fn to_text(&self) -> String {
         let mut doc = DocumentMut::new();
         doc["step"] = value(self.step.name());
+        if self.removes {
+            doc["removes"] = value(true);
+        }
         let replaced = self.replaced.iter().map(|(name, mark)| {
             let mut entry = InlineTable::new();
             entry.insert("name", name.into());
@@ -236,6 +256,17 @@ pub fn start(
     Ok(())
 }
 
+/// The folder of an item whose replacement was interrupted.
+pub fn item(library: &Library, id: u64) -> Result<PathBuf> {
+    let schema = library.kind.schema();
+    let new = folder(&library.root).join(id.to_string()).join(MANIFEST);
+    // Removing an item removes the first one before the rest is cleaned up.
+    let old = Manifest::load(&manifest::path(&library.root, id), schema)
+        .or_else(|_| Manifest::load(&new, schema));
+    old.map(|old| old.item.path)
+        .map_err(|_| damaged(library, id))
+}
+
 /// Carries out a replacement from wherever it stopped. Returns the item's
 /// folder, unless only cleaning up was left.
 fn finish(
@@ -247,7 +278,7 @@ fn finish(
     let work = folder(root).join(id.to_string());
     let record = work.join(MANIFEST);
     let mut item = None;
-    if exists(&record)? {
+    if exists(&record)? && !finish_removed(library, id)? {
         let (manifest, files) = load(library, &work).map_err(|e| match e {
             Error::Io { ref source, .. }
                 if !matches!(
@@ -261,6 +292,7 @@ fn finish(
             }
             _ => damaged(library, id),
         })?;
+        let removes = files.removes;
         let path = manifest.item.path;
         let dir = root.join(&path);
         let inside = path.join("x");
@@ -270,18 +302,25 @@ fn finish(
             check_above(root, &inside)?;
             let changed = files.changed(&work, &dir)?;
             if !changed.is_empty() {
+                let (began, what) = match removes {
+                    true => ("its removal", "removal"),
+                    false => ("an update of it", "update"),
+                };
                 return Err(Error::invalid(
                     &path,
                     format!(
-                        "changed since an update of it was interrupted, so \
-                         move or delete these files, and sync again to finish \
-                         the update: {}",
+                        "changed since {began} was interrupted, so move or \
+                         delete these files, and sync again to finish the \
+                         {what}: {}",
                         changed.join(", ")
                     ),
                 ));
             }
-            // Or deleted it.
-            folders::create_parents(root, &inside)?
+            match removes {
+                true => Vec::new(),
+                // Or deleted it.
+                false => folders::create_parents(root, &inside)?,
+            }
         };
         let names = manifest.item.files.iter().map(|file| &file.name[..]);
         let added = manifest.added.iter().map(|added| &added.name[..]);
@@ -299,7 +338,21 @@ fn finish(
         for made in made.iter().chain([&dir]) {
             sync_dir(made.parent().unwrap_or(root));
         }
-        publish(&record, &manifest::path(root, id))?;
+        let own = manifest::path(root, id);
+        if removes {
+            if exists(&own)? {
+                forget(root, &own)?;
+                crash_point();
+            }
+            // Its own folder too, unless files from others are in it.
+            folders::remove_empty_parents(root, &inside);
+            sync_dir(dir.parent().unwrap_or(root));
+            // First, since what is left without it doesn't matter.
+            fs::remove_file(&record).map_err(|e| Error::io(&record, e))?;
+            crash_point();
+        } else {
+            publish(&record, &own)?;
+        }
         item = Some(path);
     }
     fs::remove_dir_all(&work).map_err(|e| Error::io(&work, e))?;
@@ -317,12 +370,62 @@ fn load(library: &Library, work: &Path) -> Result<(Manifest, Replacement)> {
     Ok((manifest, files))
 }
 
+/// Finishes a removal whose list is damaged, if only the folders are left. Then
+/// the item's own manifest is gone, which nothing else deletes, its files are out
+/// of the way, and there are no new ones. Returns whether that is so.
+fn finish_removed(library: &Library, id: u64) -> Result<bool> {
+    let root = &library.root;
+    let work = folder(root).join(id.to_string());
+    if load(library, &work).is_ok() || exists(&manifest::path(root, id))? {
+        return Ok(false);
+    }
+    let new = work.join(NEW);
+    if exists(&new)?
+        && let Some(entry) =
+            fs::read_dir(&new).map_err(|e| Error::io(&new, e))?.next()
+    {
+        entry.map_err(|e| Error::io(&new, e))?;
+        return Ok(false);
+    }
+    let removes = Replacement::load(&work).is_ok_and(|files| files.removes);
+    let schema = library.kind.schema();
+    let Ok(old) = Manifest::load(&work.join(MANIFEST), schema) else {
+        return Ok(removes);
+    };
+    let dir = root.join(&old.item.path);
+    let files = old.item.files.iter().map(|file| &file.name);
+    for name in files.chain(old.added.iter().map(|added| &added.name)) {
+        if !removes && exists(&dir.join(name))? {
+            return Ok(false);
+        }
+    }
+    folders::remove_empty_parents(root, &old.item.path.join("x"));
+    Ok(true)
+}
+
 /// Without the item's folder too, some of the new files could be left there,
 /// which the old manifest doesn't know.
 fn damaged(library: &Library, id: u64) -> Error {
     let own = Path::new(DIR).join("pending").join(id.to_string());
-    let old = manifest::path(&library.root, id);
-    match Manifest::load(&old, library.kind.schema()) {
+    let work = library.root.join(&own);
+    let schema = library.kind.schema();
+    let path = manifest::path(&library.root, id);
+    let old = Manifest::load(&path, schema);
+    if let Err(e) = &old
+        && !e.is_missing()
+    {
+        let old = path.strip_prefix(&library.root).unwrap_or(&path);
+        return Error::invalid(
+            &own,
+            format!(
+                "an update was interrupted and can't be finished, since this \
+                 and {} are damaged, so move both out of the library, and sync \
+                 again",
+                old.display()
+            ),
+        );
+    }
+    match old.or_else(|_| Manifest::load(&work.join(MANIFEST), schema)) {
         Ok(old) => Error::invalid(
             &old.item.path,
             format!(
@@ -332,7 +435,11 @@ fn damaged(library: &Library, id: u64) -> Error {
                 own.display()
             ),
         ),
-        Err(e) => e,
+        Err(_) => Error::invalid(
+            &own,
+            "is damaged, so what was interrupted can't be finished. Move it out \
+             of the library, and sync again",
+        ),
     }
 }
 
@@ -359,7 +466,7 @@ fn put_mark(entry: &mut InlineTable, (size, (seconds, nanos)): &Mark) {
     entry.insert("modified", time.into());
 }
 
-fn folder(root: &Path) -> PathBuf {
+pub fn folder(root: &Path) -> PathBuf {
     root.join(DIR).join("pending")
 }
 
