@@ -12,7 +12,7 @@ use super::config::{
     DIR, Lock, NO_METADATA, NameOverrides, Overrides, Texts, lock_path,
 };
 use super::diff::{Change, diff};
-use super::files::{Stat, exists, same};
+use super::files::{Stat, entries, exists, same};
 use super::names::fold;
 use super::pending::Pending;
 use super::spool::Spooled;
@@ -376,11 +376,11 @@ pub(super) fn stray_hashes(
 /// filesystems return them in NFD.
 fn list(dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
     let mut found = BTreeMap::new();
-    for entry in fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
-        let path = entry.map_err(|e| Error::io(dir, e))?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for entry in entries(dir).map_err(|e| Error::io(dir, e))? {
+        let name = entry.name.to_string_lossy();
         if name != DIR {
-            found.insert(name.nfc().collect::<String>(), path);
+            let name = name.nfc().collect::<String>();
+            found.insert(name, dir.join(entry.name));
         }
     }
     Ok(found)

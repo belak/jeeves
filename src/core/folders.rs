@@ -1,12 +1,13 @@
 //! Moves item folders within a library.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::files::{crash_point, rename_new, same, sync_dir};
+use super::files::{
+    self, crash_point, is_junk, remove_empty, rename_new, same, sync_dir,
+};
 use super::{Error, Result};
 
 /// The path an item will really get. On a filesystem that ignores letter
@@ -14,7 +15,9 @@ use super::{Error, Result};
 /// so that items which disagree don't rename it back and forth.
 pub fn settle(root: &Path, item: &Path, target: &Path) -> Result<PathBuf> {
     settle_unless(root, target, |old, _| {
-        Ok(item.starts_with(old) && entries(&root.join(old))?.len() <= 1)
+        let mut others = entries(&root.join(old))?;
+        others.retain(|name| !is_junk(name));
+        Ok(item.starts_with(old) && others.len() <= 1)
     })
 }
 
@@ -73,11 +76,12 @@ pub fn move_item(root: &Path, from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes the folders that held an item before it moved, if they are empty.
+/// Removes the folders that held an item before it moved, if they are empty
+/// apart from junk.
 pub fn remove_empty_parents(root: &Path, from: &Path) {
     let above = from.ancestors().skip(1);
     for dir in above.take_while(|dir| !dir.as_os_str().is_empty()) {
-        if fs::remove_dir(root.join(dir)).is_err() {
+        if remove_empty(&root.join(dir)).is_err() {
             break;
         }
     }
@@ -105,7 +109,7 @@ pub fn create_parents(root: &Path, item: &Path) -> Result<Vec<PathBuf>> {
 /// Removes folders from `create_parents`, unless something is in them by now.
 pub fn remove_made(made: &[PathBuf]) {
     for dir in made.iter().rev() {
-        let _ = fs::remove_dir(dir);
+        let _ = remove_empty(dir);
     }
 }
 
@@ -129,12 +133,11 @@ fn other_spelling(dir: &Path, name: &str) -> Result<Option<String>> {
 }
 
 fn entries(dir: &Path) -> Result<Vec<String>> {
-    let read = || -> io::Result<_> {
-        fs::read_dir(dir)?
-            .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
-            .collect()
-    };
-    read().map_err(|e| Error::io(dir, e))
+    let entries = files::entries(dir).map_err(|e| Error::io(dir, e))?;
+    let names = entries
+        .iter()
+        .map(|e| e.name.to_string_lossy().into_owned());
+    Ok(names.collect())
 }
 
 #[cfg(test)]

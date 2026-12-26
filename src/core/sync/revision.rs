@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::apply::{difference, written_fields};
 use super::super::diff::{Change, diff};
-use super::super::files::{Stat, exists, same};
+use super::super::files::{Stat, entries, exists, is_junk, on_fat, same};
 use super::super::names::fold;
 use super::super::render::size;
 use super::super::{
@@ -63,7 +63,7 @@ pub type Mark = (u64, (i64, i64));
 impl Found {
     fn at(path: &Path, expected: Mark) -> Result<Self> {
         let mark = mark(path)?;
-        let touched = mark.is_some_and(|mark| mark != expected);
+        let touched = mark.is_some_and(|mark| !is_same(path, &mark, &expected));
         Ok(Found {
             mark,
             touched,
@@ -144,6 +144,19 @@ pub fn mark(path: &Path) -> Result<Option<Mark>> {
     }
     let stat = Stat::of(path)?;
     Ok(Some((stat.size, stat.modified)))
+}
+
+/// Whether the file at `path`, which had this size and time, can still be the
+/// same. On FAT and exFAT its time can have been rounded since, to steps of up to
+/// 2 seconds.
+pub fn is_same(path: &Path, now: &Mark, was: &Mark) -> bool {
+    now == was || is_close(now, was) && on_fat(path)
+}
+
+fn is_close(now: &Mark, was: &Mark) -> bool {
+    let nanos = |(s, n): (i64, i64)| i128::from(s) * 1_000_000_000 + n as i128;
+    let apart = (nanos(now.1) - nanos(was.1)).abs();
+    now.0 == was.0 && apart <= 2_000_000_000
 }
 
 impl Revision {
@@ -279,19 +292,21 @@ impl Revision {
         Replacement::removal(files.collect())
     }
 
-    /// What else is in the item's folder.
+    /// What else is in the item's folder, apart from junk.
     pub fn others(&self) -> Result<Vec<String>> {
-        let entries = match fs::read_dir(&self.dir) {
+        let entries = match entries(&self.dir) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             entries => entries.map_err(|e| Error::io(&self.dir, e))?,
         };
         let mut others = Vec::new();
         for entry in entries {
-            let entry = entry.map_err(|e| Error::io(&self.dir, e))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.name.to_string_lossy().into_owned();
+            if is_junk(&name) {
+                continue;
+            }
             let own = |own: &str| {
                 fold(own) == fold(&name)
-                    && same(&self.dir.join(own), &entry.path())
+                    && same(&self.dir.join(own), &self.dir.join(&entry.name))
             };
             if !self.all().any(|(name, _)| own(name)) {
                 others.push(name);
@@ -356,12 +371,12 @@ impl Revision {
         let Use::Keep(i) = self.uses[n] else {
             return None;
         };
-        let (size, modified) = self.found[i].mark?;
-        Some(Made {
-            size,
-            modified,
-            ..self.old.files[i].clone()
-        })
+        let found = &self.found[i];
+        let mut made = self.old.files[i].clone();
+        if found.touched {
+            (made.size, made.modified) = found.mark?;
+        }
+        Some(made)
     }
 
     /// The same for a file beside the item's own.
@@ -370,12 +385,11 @@ impl Revision {
         let mut old = self.old.added.iter().zip(&self.beside);
         let (added, found) =
             old.find(|(added, _)| !self.fresh[k] && added.name == *name)?;
-        let (size, modified) = found.mark?;
-        Some(Added {
-            size,
-            modified,
-            ..added.clone()
-        })
+        let mut added = added.clone();
+        if found.touched {
+            (added.size, added.modified) = found.mark?;
+        }
+        Some(added)
     }
 
     /// A file that is here, and what the manifest says about it.
@@ -625,5 +639,36 @@ impl Revision {
         }
         changes.extend(files);
         changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_times_are_close() {
+        let was = (5, (1001, 123_456_789));
+        for (now, close) in [
+            (was, true),
+            ((6, was.1), false),
+            // It can be rounded either way.
+            ((5, (1000, 0)), true),
+            ((5, (1002, 0)), true),
+            ((5, (1004, 0)), false),
+            ((5, (998, 0)), false),
+        ] {
+            assert_eq!(is_close(&now, &was), close, "{now:?}");
+        }
+    }
+
+    /// Temporary folders aren't on FAT.
+    #[test]
+    fn other_filesystems_dont_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let was = (5, (1001, 123_456_789));
+        assert!(is_same(dir.path(), &was, &was));
+        assert!(!is_same(dir.path(), &(5, (1000, 0)), &was));
+        assert!(!is_same(dir.path(), &(5, (1001, 120_000_000)), &was));
     }
 }

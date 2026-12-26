@@ -2,6 +2,8 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rustix::io::Errno;
+
 use super::FileKey;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -79,6 +81,14 @@ impl Error {
             if source.kind() == io::ErrorKind::NotFound)
     }
 
+    /// Whether a disk is full.
+    pub fn is_full(&self) -> bool {
+        matches!(self, Error::Io { source, .. } if matches!(
+            source.kind(),
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+        ))
+    }
+
     /// Adds where a problem is.
     pub fn within(self, path: &Path) -> Self {
         let error = Error::invalid(path, &self);
@@ -103,6 +113,24 @@ impl Error {
             Error::Changed(_) => Some("run it again to see what is needed now"),
             Error::Unmatched { .. } => {
                 Some("choose another entry with --metadata")
+            }
+            Error::Io { source, .. }
+                if source.kind() == io::ErrorKind::FileTooLarge =>
+            {
+                Some("FAT32 can't hold files of 4 GB or more, but exFAT can")
+            }
+            // Names don't have anything else that FAT and exFAT refuse.
+            Error::Io { path, source }
+                if !path.as_os_str().is_ascii()
+                    && matches!(
+                        Errno::from_io_error(source),
+                        Some(Errno::INVAL | Errno::ILSEQ)
+                    ) =>
+            {
+                Some(
+                    "the disk may not be able to store this name, so mount it \
+                     with UTF-8 names, or set `ascii = true` in [names]",
+                )
             }
             _ => None,
         }

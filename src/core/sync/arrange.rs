@@ -2,12 +2,11 @@
 //! at once.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::super::files::{exists, same};
+use super::super::files::{entries, exists, has_only_junk, is_junk, same};
 use super::super::names::fold;
 use super::super::{Error, Result, folders};
 use super::{check_above, in_the_way};
@@ -165,7 +164,8 @@ fn check(
              is removed, so move or delete those",
         ));
     }
-    match exists(&root.join(to))? && !leaving.can_empty(to)? {
+    let path = root.join(to);
+    match exists(&path)? && !leaving.can_empty(to)? && !has_only_junk(&path) {
         true => Err(in_the_way(to)),
         false => Ok(()),
     }
@@ -260,14 +260,11 @@ impl<'a> Folders<'a> {
             return Ok(false);
         }
         let dir = self.root.join(path);
-        let read = || -> std::io::Result<_> {
-            let entries = fs::read_dir(&dir)?.map(|entry| {
-                let entry = entry?;
-                Ok((entry.file_name(), entry.file_type()?.is_dir()))
-            });
-            entries.collect::<Result<Vec<_>, _>>()
-        };
-        for (name, is_dir) in read().map_err(|e| Error::io(&dir, e))? {
+        for entry in entries(&dir).map_err(|e| Error::io(&dir, e))? {
+            let (name, is_dir) = (&entry.name, entry.is_dir());
+            if !is_dir && is_junk(&name.to_string_lossy()) {
+                continue;
+            }
             if !is_dir || !self.can_empty(&path.join(name))? {
                 return Ok(false);
             }

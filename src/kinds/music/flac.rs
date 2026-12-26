@@ -498,6 +498,19 @@ pub fn shape(path: &Path) -> Result<Shape> {
     Ok(head(path)?.shape())
 }
 
+/// The same, with the number of samples in each channel, which is 0 if it isn't
+/// known.
+pub fn length(path: &Path) -> Result<(Shape, u64)> {
+    let head = head(path)?;
+    Ok((head.shape(), head.samples()))
+}
+
+/// How many bytes the encoded audio has.
+pub fn audio_size(path: &Path) -> Result<u64> {
+    let size = || rest(&mut read_audio(path)?.1);
+    size().map_err(|e| Error::io(path, e))
+}
+
 fn head(path: &Path) -> Result<Head> {
     let (head, _) = read_audio(path).map_err(|e| Error::io(path, e))?;
     Ok(head)

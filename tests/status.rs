@@ -78,10 +78,11 @@ fn errors_and_kept_items() {
     fs::remove_file(library.root.join("x/1.flac")).unwrap();
     fs::remove_file(library.root.join("z/.jeeves/lock.toml")).unwrap();
     fs::remove_dir(library.root.join("z/.jeeves")).unwrap();
+    let notes = library.read("../ipod/.jeeves/failed.toml");
     let (ok, out, err) = status(&library, &[]);
     assert!(!ok);
     assert_eq!(out, "4 items, 1 error\n");
-    assert!(!library.exists("../ipod/.jeeves/failed.toml"));
+    assert_eq!(library.read("../ipod/.jeeves/failed.toml"), notes);
     assert!(err.contains("files don't match the lockfile: x"), "{err}");
     assert!(err.contains("isn't an item any more: A/Z"), "{err}");
     assert_eq!(status(&library, &["A/Y"]), text((true, "1 item\n", "")));

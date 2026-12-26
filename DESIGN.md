@@ -359,7 +359,8 @@ In a synced library, it says what `sync` would do:
 
 - There is one line for each item that `sync` would change, in the words of its
   review, which shows more with `sync --dry-run`. Errors and warnings are those of
-  `sync` too, including what an interrupted run left. It doesn't look for the encoder.
+  `sync` too, including what an interrupted run left and [lost items](#lost-items). It doesn't
+  look for the encoder.
 - A path narrows this to the items in it, or the one that it is in. Errors of items that
   aren't here yet are always shown.
 - If there is no library at `sync_from`, as when a disk isn't mounted, only the files
@@ -467,7 +468,7 @@ Uses only the lockfile and overrides for metadata, so an edit on MusicBrainz
 never changes a library unexpectedly.
 
 An item isn't moved to a folder that already exists, into itself, or into another
-item. Parent folders left empty are removed. On a filesystem that ignores letter
+item. Parent folders left empty, apart from [junk](#devices), are removed. On a filesystem that ignores letter
 case, a parent folder that other items share keeps the spelling it has, since
 items that disagree would otherwise rename it back and forth.
 
@@ -594,7 +595,8 @@ synced anyway:
   in letter case or Unicode form count as the same everywhere, so that the result
   doesn't depend on the filesystem and can be copied to any other.
 - Something that isn't in a manifest has the name of the item's folder, or the new name
-  of one of its files. It is never replaced or added to.
+  of one of its files. It is never replaced or added to. A folder with nothing but
+  [junk](#devices) is removed instead.
 - A copy was replaced by something that isn't a regular file.
 - A folder above it is a link, a file, or in another library.
 - `fix` is changing the item, or was interrupted.
@@ -643,9 +645,11 @@ Only one `sync` can run in a synced library at a time, including a dry run and t
 spent at the question.
 
 `.jeeves/syncing` is there from the first change until a run gets to its end, also if some
-items failed. The next `sync` that gets to its end removes it. `.jeeves/failed.toml` lists
-the items of the source that have an error, with their content if that is known, and
-folders there that could hold an item without being one. Both are for libraries that
+items failed. A run that had to [stop](#devices) didn't get there. The next `sync` that does
+removes it. Before that, it writes `.jeeves/failed.toml`, unless nothing in there changed. That
+lists the items of the source that have an error, with their content if that is known, and
+folders there that could hold an item without being one. It also lists the items here, to
+notice [lost ones](#lost-items). Both files are also for libraries that
 [sync from this one](#manifests).
 
 #### Updates
@@ -690,9 +694,8 @@ manifest, the one that it replaces doesn't count, and a dry run reports the item
 interrupted. These are errors that only the one item has to wait for:
 
 - An old file isn't what it was when the update began, so someone changed it since the
-  crash. The list has the size and time of each to tell. Times can differ by up to 2
-  seconds if they are rounded, as FAT does. Nothing is changed until the file is moved or
-  deleted. Old files that are already out of the way or replaced don't matter.
+  crash. The list has the size and time of each to tell, and times are compared as for
+  [devices](#devices). Nothing is changed until the file is moved or deleted. Old files that are already out of the way or replaced don't matter.
 - Something new is in the way of a file, until it is moved or deleted.
 - The folder in `.jeeves/pending` is damaged. The error says to move it and the item's
   folder out of the library, and then the item is made again from the source. Without
@@ -705,7 +708,8 @@ folders that are missing is done for one at a time.
 
 An update needs free space for all files of the item that are written, also if only their
 tags change. The old ones are deleted once the new ones are in place. That can be several
-items at once, one for each core at most.
+items at once, one for each core at most, or fewer if there isn't enough
+[space](#devices).
 
 #### Items that move or are gone
 
@@ -731,8 +735,8 @@ error takes no part in this. The one here that was made from its folder is kept,
 is found somewhere else.
 
 An item that is gone from the source is removed: the files in its manifest, whether they
-were edited or not, and the manifest. Folders are removed only if nothing is left in them:
-the item's own, and those above it, as in `fix`. Files that Jeeves didn't make stay, and so
+were edited or not, and the manifest. Folders are removed only if nothing is left in them
+apart from [junk](#devices): the item's own, and those above it, as in `fix`. Files that Jeeves didn't make stay, and so
 does the folder, with a warning. After that it is like any other folder from someone else.
 
 The review has a line for each item that is removed, before everything else, and names the
@@ -786,6 +790,78 @@ one that was changed since a crash isn't deleted.
 A parent folder that differs only in letter case is renamed if all items in it agree on the
 new spelling, and nothing else is in it. Otherwise it keeps the one it has, on a filesystem
 that ignores case.
+
+#### Lost items
+
+A failing disk can leave out files of a folder without an error, and a manifest that is gone
+looks like an item that was removed. So `failed.toml` lists every item that should be here:
+the number of its manifest, its folders here and in the source, and the content that it was
+made from. An item whose manifest is gone although it is in that list is lost.
+
+- `sync` and `status` name each lost item in a warning. As long as there is one, no other
+  library can [sync from this one](#manifests), so nothing is removed there because of it.
+- An item isn't lost any more when its manifest is back, or when `sync` made it again. That is a
+  new item with the same content, or one from the same folder of the source with some of it.
+  Each new item only counts for one lost item.
+- If a run can't do that, as when a disk of the archive isn't mounted or the item is gone from
+  there, `sync` asks whether to forget the lost items, before the review. The
+  default is no. A yes counts at once, whatever happens to the other changes. `--yes` never
+  answers this, and only the warning is shown then, or without a terminal.
+- An item that is removed leaves the list before the first file is touched, so an interrupted
+  removal is no loss. Other changes are only listed at the end of a run. A new item never gets
+  the number of a lost one.
+- If the list itself is damaged or missing, nobody knows whether something was lost. That is
+  the same as a loss: there is a warning, no library can sync from this one, and `sync` asks
+  whether to go on as if nothing was lost. Until then the list isn't written. The first run
+  writes it before it makes any item, so only a library without manifests can lack it.
+
+#### Devices
+
+SD cards, USB sticks, and players mostly have FAT32 or exFAT, which can do less than other
+filesystems:
+
+- **Times** are in steps of 2 seconds on FAT and of 10 milliseconds or 2 seconds on exFAT,
+  but Linux can show finer ones until the disk is mounted again. So a file there whose time is
+  within 2 seconds of the recorded one counts as the same. Everywhere else, the time has to
+  be exactly that. If all times shift, as with another time zone or daylight saving, the files
+  are read once, and the new times are recorded.
+- **Inodes** are made up by Linux there, and so is the time of the last change. To find out
+  whether a file changed since it was read, only its size and its time in steps of 2
+  seconds count on FAT and exFAT. Everywhere else, all of it does.
+- **FUSE** mounts count as everywhere else in both, whatever is on the disk, since the system
+  doesn't say what that is.
+- **Names** that differ only in letter case or Unicode form are the same file, whatever
+  form the disk stores. `[names]` never makes one that FAT forbids. A disk that is mounted
+  without UTF-8 names can refuse some, which is an error for the item.
+- **Missing abilities**: without locks, or a way to flush files, `sync` goes on. If a rename
+  can't refuse to replace something, that is checked right before. FAT32 can't hold files of
+  4 GB or more, which is an error for the item.
+
+**Space.** The review says about how much space is needed and how much is free. What counts
+is the worst moment with one item at a time: removals come first, then items that get
+smaller, and an item's old files only go after the new ones are there. The size of files
+that are converted, or that get other tags or pictures, is an estimate. If that doesn't fit,
+there is a warning. What is certain is only the content of copies, such as their audio, without
+tags and pictures, a quarter of the size of converted files, and all of those that are put
+beside them. If not even that fits, `sync` stops before the question. If a filesystem doesn't
+say how much is free, or says that it has no blocks at all, none of this is checked. An item is only begun if there is room for it beside those under way, or if it is
+the only one.
+
+**A full disk** stops `sync` with one error, and so does one that can't be written to any
+more, or a source that isn't there any more or can't be read. That is found out after any
+error, by writing a small file here, and by reading the source's `library.toml` and one of its
+media files from the disk, since the system remembers folders and files for a while after a
+disk was unplugged. If that file can't be read, up to four others are tried, from all over the
+library. One that can is enough, so a single bad file is only an error of its item, and only
+if it has to be read. The source is also read like that before the review, and after the question
+before anything is removed. Finished items stay, and the others are as they were or get finished by the next
+`sync`. The library still counts as interrupted then. No folder above `.jeeves` is made, so
+that nothing ends up in the folder where an unplugged disk was mounted.
+
+**Junk** is what systems create by themselves: `.DS_Store`, `Thumbs.db`, `desktop.ini`, and
+`._*`, in which macOS keeps what FAT can't store. It doesn't count as the user's, and is only
+removed along with a folder that is empty otherwise, also by `fix`. In a folder with other
+files of the user, or of an item, it stays.
 
 #### Manifests
 
@@ -897,13 +973,18 @@ music (FLAC) -> music-mp3 (MP3) -> iPod
     only damaged files.
   - A folder that lost its manifest in a synced library, for the ones after the next. A `sync`
     in the library that lost it finds the folder in the way, and lists the item.
-- The size and time of each file there must be those in the manifest. If one isn't, or is
-  missing, that is an error for the item, which says to run `sync` there first. An MP3
+- The size and time of each file there must be those in the manifest, apart from
+  [rounding](#devices). If one isn't, or is missing, that is an error for the item, which says to run `sync` there first. An MP3
   that is damaged although its size and time are right is noticed when it is copied.
 - A library whose own last `sync` was interrupted is refused, since it looks like one that
   lost items. So is one that is being synced. It is locked while it is read, and from the
   answer to the question until the end, but not at the question itself. A `sync` there waits
   up to five seconds for that.
+- So is one with [lost items](#lost-items), or whose `failed.toml` is damaged or missing. A
+  `sync` there makes them again, or asks whether to forget them. If someone deleted a manifest on
+  purpose, that is the same. If the item's folder is still there, it is in the way, and has to be
+  moved or deleted first.
+
 
 ## Music
 
@@ -1247,6 +1328,7 @@ pub trait Kind {
     fn can_write(&self) -> bool;
     fn write(&self, path: &Path, fields: &Fields, keep: &[(String, Value)])
         -> Result<()>;
+    fn content_size(&self, path: &Path) -> Result<u64>;
     fn sync_settings(&self) -> &'static [SyncSetting];
     fn adapt(&self, from: &Origin, settings: &SyncSettings, item: &mut Item)
         -> Result<Vec<NewFile>>;
@@ -1273,7 +1355,7 @@ pub struct Conversion { what: &'static str, extension: &'static str }
 
 pub trait Target {
     fn extension(&self, name: &Path) -> Option<&'static str>;
-    fn check_source(&self, path: &Path) -> Result<()>;
+    fn check_source(&self, path: &Path) -> Result<u64>;
     fn encoder(&self) -> Result<String>;
     fn convert(&self, from: &Path, hash: &ContentHash, to: &Path)
         -> Result<()>;
@@ -1537,6 +1619,13 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Removals:** nothing is removed here unless the review named it and the source is
   surely the right one. Files that Jeeves didn't make always stay. Random changes,
   errors, and crashes end in the same library as a new sync.
+- **Devices:** a disk that is full or gone at any moment gives one error, and the next
+  `sync` finishes the job. Debug builds can pretend that a folder is on FAT
+  (`JEEVES_FAT=DIR`), that so many bytes are free (`JEEVES_FREE=BYTES`, or `unknown`), and that writing
+  fails from the nth file on (`JEEVES_FAIL_AT=N:ERRNO`), or that files can't be read
+  (`JEEVES_BAD=PATHS`, the ends of their paths, with colons between them).
+- **Losses:** a manifest that goes missing in a synced library never removes anything from a
+  device, wherever a run was killed before, unless the user said that the item is gone.
 - **Source:** `sync` leaves the library it reads exactly as it was.
 - **FLAC:** decoded audio must match exactly. A `flac` that is missing, fails, is
   killed, or makes the wrong thing leaves nothing in the library.

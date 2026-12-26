@@ -15,12 +15,13 @@ use toml_edit::{Array, DocumentMut, InlineTable, Value, value};
 
 use super::super::config::{DIR, is_file_name, parse};
 use super::super::files::{
-    crash_point, exists, publish, rename_new, sync_dir, write_synced,
+    crash_point, entries, exists, is_junk, make_dir, publish, remove_all,
+    rename_new, sync_dir, write_synced,
 };
 use super::super::pending::{Step, collect, place};
 use super::super::{Error, Library, Result, folders};
 use super::manifest::{self, Manifest};
-use super::revision::{Mark, mark};
+use super::revision::{Mark, is_same, mark};
 use super::{check_above, forget, in_the_way, lock};
 
 /// The parts of an item's folder in staging, and then in `.jeeves/pending`.
@@ -59,6 +60,16 @@ pub fn list(root: &Path) -> Result<Vec<u64>> {
         }
     }
     Ok(left)
+}
+
+/// Those that are being removed.
+pub fn removals(root: &Path) -> Result<Vec<u64>> {
+    let mut ids = list(root)?;
+    ids.retain(|id| {
+        let work = folder(root).join(id.to_string());
+        Replacement::load(&work).is_ok_and(|files| files.removes)
+    });
+    Ok(ids)
 }
 
 /// Finishes the replacements that were interrupted. Returns the folders of
@@ -184,8 +195,9 @@ impl Replacement {
         }
         let mut changed = Vec::new();
         for (name, was) in left {
-            let is_same = match mark(&dir.join(name)) {
-                Ok(now) => now.is_none_or(|now| is_same(&now, was)),
+            let path = dir.join(name);
+            let is_same = match mark(&path) {
+                Ok(now) => now.is_none_or(|now| is_same(&path, &now, was)),
                 // Something else than a file.
                 Err(Error::Invalid { .. }) => false,
                 Err(e) => return Err(e),
@@ -249,7 +261,7 @@ pub fn start(
     placing: &Mutex<()>,
 ) -> Result<()> {
     let pending = folder(&library.root);
-    fs::create_dir_all(&pending).map_err(|e| Error::io(&pending, e))?;
+    make_dir(&pending)?;
     rename_new(work, &pending.join(id.to_string()))?;
     sync_dir(&pending);
     finish(library, id, placing)?;
@@ -355,7 +367,7 @@ fn finish(
         }
         item = Some(path);
     }
-    fs::remove_dir_all(&work).map_err(|e| Error::io(&work, e))?;
+    remove_all(&work).map_err(|e| Error::io(&work, e))?;
     crash_point();
     Ok(item)
 }
@@ -366,7 +378,7 @@ fn load(library: &Library, work: &Path) -> Result<(Manifest, Replacement)> {
     let manifest = Manifest::load(&work.join(MANIFEST), schema)?;
     let files = Replacement::load(work)?;
     let new = work.join(NEW);
-    fs::read_dir(&new).map_err(|e| Error::io(&new, e))?;
+    entries(&new).map_err(|e| Error::io(&new, e))?;
     Ok((manifest, files))
 }
 
@@ -380,12 +392,12 @@ fn finish_removed(library: &Library, id: u64) -> Result<bool> {
         return Ok(false);
     }
     let new = work.join(NEW);
-    if exists(&new)?
-        && let Some(entry) =
-            fs::read_dir(&new).map_err(|e| Error::io(&new, e))?.next()
-    {
-        entry.map_err(|e| Error::io(&new, e))?;
-        return Ok(false);
+    if exists(&new)? {
+        let entries = entries(&new).map_err(|e| Error::io(&new, e))?;
+        let mut names = entries.iter().map(|e| e.name.to_string_lossy());
+        if !names.all(|name| is_junk(&name)) {
+            return Ok(false);
+        }
     }
     let removes = Replacement::load(&work).is_ok_and(|files| files.removes);
     let schema = library.kind.schema();
@@ -443,16 +455,6 @@ fn damaged(library: &Library, id: u64) -> Error {
     }
 }
 
-/// Whether a file that had this size and time can still be the same. After
-/// mounting them again, some filesystems have rounded times: FAT to 2 seconds,
-/// and exFAT to 10 milliseconds.
-fn is_same(now: &Mark, was: &Mark) -> bool {
-    let nanos = |(s, n): (i64, i64)| i128::from(s) * 1_000_000_000 + n as i128;
-    let rounded = now.1.1 % 10_000_000 == 0;
-    let apart = (nanos(now.1) - nanos(was.1)).abs();
-    now.0 == was.0 && (apart == 0 || rounded && apart <= 2_000_000_000)
-}
-
 fn read_mark(entry: &InlineTable) -> Option<Mark> {
     let time = entry.get("modified")?.as_array()?;
     let part = |i| time.get(i).and_then(Value::as_integer);
@@ -468,29 +470,4 @@ fn put_mark(entry: &mut InlineTable, (size, (seconds, nanos)): &Mark) {
 
 pub fn folder(root: &Path) -> PathBuf {
     root.join(DIR).join("pending")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rounded_times_are_the_same() {
-        let was = (5, (1001, 123_456_789));
-        for (now, same) in [
-            (was, true),
-            ((6, was.1), false),
-            // FAT, which can round either way, and exFAT.
-            ((5, (1000, 0)), true),
-            ((5, (1002, 0)), true),
-            ((5, (1001, 120_000_000)), true),
-            ((5, (1004, 0)), false),
-            ((5, (998, 0)), false),
-            // An edit right after.
-            ((5, (1001, 123_456_790)), false),
-            ((5, (1002, 987_654_321)), false),
-        ] {
-            assert_eq!(is_same(&now, &was), same, "{now:?}");
-        }
-    }
 }

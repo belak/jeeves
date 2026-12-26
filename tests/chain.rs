@@ -441,6 +441,14 @@ fn a_middle_library_that_was_changed() {
     follow(&library);
 }
 
+/// What a synced library says that it couldn't get.
+fn failures(library: &Library, dir: &str) -> String {
+    let notes = library.read(&format!("../{dir}/.jeeves/failed.toml"));
+    let start = notes.find("[[failed]]").unwrap_or(notes.len());
+    let end = notes.find("\n[[item]]").unwrap_or(notes.len());
+    notes[start.min(end)..end].to_owned()
+}
+
 /// Syncs the device, which keeps A/Z because of its folder in the middle.
 fn kept_there(library: &Library) {
     let before = media(library, "dap");
@@ -479,20 +487,17 @@ fn an_unreadable_folder_with_a_rebuilt_middle() {
         fs::set_permissions(dir, Permissions::from_mode(0o0)).unwrap();
     }
     let err = rebuild(&library);
-    let list = library.read("../ipod/.jeeves/failed.toml");
+    let list = failures(&library, "ipod");
     // It still knows that when only something else changes.
     genre(&library, "x", "Jazz");
     library.jeeves(&SYNC).unwrap();
-    let again = library.read("../ipod/.jeeves/failed.toml");
+    let again = failures(&library, "ipod");
     for dir in [&disk, &own] {
         fs::set_permissions(dir, Permissions::from_mode(0o755)).unwrap();
     }
     assert!(err.contains("can't be read: disk"), "{err}");
     assert!(!library.exists("../ipod/A/Z"));
-    assert_eq!(
-        list,
-        "version = 1\n\n[[failed]]\nitem = \"disk\"\nfolder = true\n"
-    );
+    assert_eq!(list, "[[failed]]\nitem = \"disk\"\nfolder = true\n");
     assert_eq!(list, again);
 
     // Nothing is removed, but a track that is gone from an item is.
@@ -509,10 +514,7 @@ fn an_unreadable_folder_with_a_rebuilt_middle() {
         assert_eq!(err, warning);
         assert!(out.contains("A/X: remove 1 file"), "{out}");
         assert!(!out.contains("remove this item"), "{out}");
-        assert_eq!(
-            library.read(&format!("../{dir}/.jeeves/failed.toml")),
-            list
-        );
+        assert_eq!(failures(&library, dir), list);
         let now = media(&library, dir);
         assert!(now["A/Z/5 T5.mp3"] == before["A/Z/5 T5.mp3"]);
 
@@ -528,7 +530,7 @@ fn an_unreadable_folder_with_a_rebuilt_middle() {
 
     fs::remove_dir(own).unwrap();
     library.jeeves(&SYNC).unwrap();
-    assert!(!library.exists("../ipod/.jeeves/failed.toml"));
+    assert_eq!(failures(&library, "ipod"), "");
     library.jeeves(&DAP).unwrap();
     assert_eq!(follow(&library), [""; 0]);
 }
@@ -549,7 +551,7 @@ fn an_item_without_its_folder_with_a_rebuilt_middle() {
     library.flac("new/1.flac", 50, &[]);
     rm(&library, "w");
     rebuild(&library);
-    let list = library.read("../ipod/.jeeves/failed.toml");
+    let list = failures(&library, "ipod");
     assert_eq!(list.matches("[[failed]]").count(), 2, "{list}");
     assert!(
         list.contains("item = \"z\"") && list.contains("item = \"new\""),
@@ -599,11 +601,13 @@ fn a_middle_library_that_lost_a_manifest() {
         })
         .unwrap();
     fs::remove_file(path).unwrap();
-    kept_there(&library);
+    let err = refused(&library);
+    assert!(err.contains("the manifest of A/Z is gone"), "{err}");
     // The middle one can't make it again while its folder is in the way.
     let (ok, _, err, _) = run(&library, &SYNC);
     assert!(!ok && err.contains("A/Z: is in the way"), "{err}");
-    kept_there(&library);
+    let err = refused(&library);
+    assert!(err.contains("the manifest of A/Z is gone"), "{err}");
     fs::remove_dir_all(ipod_of(&library).join("A/Z")).unwrap();
     library.jeeves(&SYNC).unwrap();
     assert_eq!(follow(&library), [""; 0]);
@@ -780,7 +784,7 @@ fn a_middle_library_that_lacks_an_item() {
     library.jeeves(&DAP).unwrap();
     let settings = library.read("../ipod/.jeeves/library.toml");
     let list = "../ipod/.jeeves/failed.toml";
-    assert!(!library.exists(list));
+    assert_eq!(failures(&library, "ipod"), "");
     // An error that is found before the review, one while converting, and one
     // of an item that could be anything.
     let lock = library.read("w/.jeeves/lock.toml");
@@ -822,23 +826,20 @@ fn a_middle_library_that_lacks_an_item() {
             true => assert!(err.contains("no items are removed"), "{err}"),
         }
         // It is passed on.
-        assert_eq!(
-            library.read(list),
-            library.read("../dap/.jeeves/failed.toml")
-        );
+        assert_eq!(failures(&library, "ipod"), failures(&library, "dap"));
     }
     library.write("w/.jeeves/lock.toml", lock);
     library.write(one, &good[0]);
     library.write(two, &good[1]);
     library.jeeves(&SYNC).unwrap();
-    assert!(!library.exists(list));
+    assert_eq!(failures(&library, "ipod"), "");
     assert_eq!(follow(&library), [""; 0]);
-    assert!(!library.exists("../dap/.jeeves/failed.toml"));
+    assert_eq!(failures(&library, "dap"), "");
 
     // A list that can't be read could hide something.
     library.write(list, "version = 1\nfailed = 1\n");
-    assert!(refused(&library).contains("failed.toml: not valid"));
-    library.jeeves(&SYNC).unwrap();
+    assert!(refused(&library).contains("failed.toml is missing or damaged"));
+    Server::new().type_into(&library, &SYNC[..3], "y\n");
     library.jeeves(&DAP).unwrap();
 }
 

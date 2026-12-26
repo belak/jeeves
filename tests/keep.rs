@@ -476,9 +476,7 @@ fn change_everything(library: &Library) {
 fn kills(convert: &str) {
     let library = synced_with(convert, &[1, 2, 3, 4, 8, 9]);
     fs::remove_dir_all(library.root.join("y")).unwrap();
-    fs::remove_dir_all(library.root.join("../ipod/A/Y")).unwrap();
-    fs::remove_file(library.root.join("../ipod/.jeeves/manifest/2.toml"))
-        .unwrap();
+    library.jeeves(&SYNC).unwrap();
     library.write("../ipod/A/X/notes.txt", "mine");
     library.write("../ipod/A/X/cover.jpg", "edited");
     let (ipod, old) =
@@ -709,7 +707,8 @@ fn the_review() {
     let rest = "\nN items: undo changes made here (N edited, N deleted): \
                 remove N file, convert N files to mpN-vN, copy N file, change \
                 tags of N files, rename N file, replace N other file, N.N kB \
-                before converting\n[sync] in library.toml: cover_file = true\n";
+                before converting\n[sync] in library.toml: cover_file = true\n\
+                needs about N.N kB of space, and N.N GB are free\n";
     let hint = "--all shows the changes to each item field by field\n";
     assert_eq!(review(false), format!("{first}{edited}{new}{rest}{hint}"));
     let all = review(true);
@@ -882,9 +881,17 @@ fn rounded_times_after_a_crash_are_no_edits() {
             let file = fs::File::options().write(true).open(&path).unwrap();
             file.set_modified(time).unwrap();
         }
-        let (line, encoded) = sync(&library, &[]);
-        assert_eq!(line, "finished interrupted changes: A/X", "{at}");
-        assert_eq!(encoded, 0, "{at}");
+        let mut command = library.command(&SYNC);
+        command.env("PATH", counting(&library));
+        let out = command.env("JEEVES_FAT", ipod_of(&library)).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{at}: {out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let line = "finished interrupted changes: A/X\n";
+        assert!(text.starts_with(line), "{at}: {text}");
+        assert_eq!(encoded(&library), 0, "{at}");
+        // Once without that, which records the times.
+        sync(&library, &[]);
     });
 }
 

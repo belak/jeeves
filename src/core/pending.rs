@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use super::config::{DIR, is_file_name, lock_path, parse};
-use super::files::{self, exists, rename_new, sync_dir, write_small};
+use super::files::{self, exists, make_dir, rename_new, sync_dir, write_small};
 use super::{Error, FileKey, Result, folders};
 
 const FILE: &str = "pending.toml";
@@ -58,7 +58,7 @@ pub(super) fn collect<'a>(
     aside: &Path,
     names: impl IntoIterator<Item = Option<&'a str>>,
 ) -> Result<()> {
-    fs::create_dir_all(aside).map_err(|e| Error::io(aside, e))?;
+    make_dir(aside)?;
     for (i, name) in names.into_iter().enumerate() {
         let to = aside.join(i.to_string());
         if let Some(name) = name
@@ -186,7 +186,7 @@ impl Pending {
             self.update_lock(&item)?;
         }
         if exists(&aside)? {
-            fs::remove_dir(&aside).map_err(|e| Error::io(&aside, e))?;
+            files::remove_empty(&aside).map_err(|e| Error::io(&aside, e))?;
         }
 
         let path = match &self.folder {
@@ -226,4 +226,28 @@ impl Pending {
 pub(super) fn inside(path: &str) -> Option<PathBuf> {
     let ok = !path.is_empty() && path.split('/').all(is_file_name);
     ok.then(|| path.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As when the disk was unplugged, and only the folder where it was mounted
+    /// is left.
+    #[test]
+    fn folders_above_arent_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = dir.path().join("a");
+        let aside = item.join(".jeeves/renaming");
+        assert!(collect(&item, &aside, [Some("x")]).is_err());
+        assert!(!item.exists());
+
+        fs::create_dir_all(item.join(".jeeves")).unwrap();
+        fs::write(item.join("x"), "x").unwrap();
+        // Also if it is there already.
+        for _ in 0..2 {
+            collect(&item, &aside, [Some("x")]).unwrap();
+            assert!(aside.join("0").exists() && !item.join("x").exists());
+        }
+    }
 }

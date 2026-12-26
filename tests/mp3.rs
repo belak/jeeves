@@ -253,10 +253,8 @@ fn every_kind_of_flac() {
             )),
             "{out}"
         );
-        assert!(
-            out.ends_with(" before converting\nsynced 1 item\n"),
-            "{out}"
-        );
+        assert!(out.contains(" before converting\nneeds about "), "{out}");
+        assert!(out.ends_with(" are free\nsynced 1 item\n"), "{out}");
         assert_eq!(snapshot(&library.root), before, "the source changed");
         assert_synced(&library);
         for (i, (from, _, channels)) in shapes.into_iter().enumerate() {

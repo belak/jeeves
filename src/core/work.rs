@@ -67,11 +67,13 @@ pub fn in_parallel<T: Send>(
 /// Those go before the ones that haven't started, so that what was begun gets
 /// finished first. `count` is how much there is to do for the user, and a job
 /// says how much of that it did by calling its second argument. Jobs handle
-/// their own errors, so that one doesn't stop the others.
+/// their own errors, so that one doesn't stop the others. One of `jobs` only
+/// starts once `may_start` returns true, which is asked again after each step.
 pub fn in_steps<J: Send>(
     what: &str,
     count: usize,
     jobs: Vec<J>,
+    may_start: impl Fn(&J) -> bool + Sync,
     step: impl Fn(J, &(dyn Fn(usize) + Sync)) -> Vec<J> + Sync,
 ) {
     let cores = thread::available_parallelism().map_or(1, usize::from);
@@ -95,7 +97,7 @@ pub fn in_steps<J: Send>(
         for _ in 0..threads {
             scope.spawn(|| {
                 WORKING.set(true);
-                while let Some(job) = steps.next() {
+                while let Some(job) = steps.next(&may_start) {
                     // Counts as busy until dropped, even by a panic.
                     let _busy = Busy(&steps);
                     let more = step(job, &done);
@@ -124,15 +126,23 @@ impl<J> Steps<J> {
     }
 
     /// Waits for a job. Returns `None` once there can't be any more.
-    fn next(&self) -> Option<J> {
+    fn next(&self, may_start: impl Fn(&J) -> bool) -> Option<J> {
         let mut queue = self.lock();
         loop {
-            let begun = queue.begun.pop_front();
-            if let Some(job) = begun.or_else(|| queue.waiting.pop_front()) {
-                queue.busy += 1;
-                return Some(job);
+            let mut job = queue.begun.pop_front();
+            // With nothing under way, nothing would change by waiting.
+            let is_idle = queue.busy == 0;
+            if job.is_none()
+                && let Some(next) = queue.waiting.front()
+                && (may_start(next) || is_idle)
+            {
+                job = queue.waiting.pop_front();
             }
-            if queue.busy == 0 {
+            if job.is_some() {
+                queue.busy += 1;
+                return job;
+            }
+            if is_idle {
                 return None;
             }
             let woken = self.changed.wait(queue);
@@ -214,7 +224,7 @@ mod tests {
         for count in [0, 1, 3, 100] {
             let (seen, total) = (Mutex::new(vec![]), AtomicUsize::new(0));
             let jobs = (0..count).map(|i| (i, None)).collect();
-            in_steps("test", count * 4, jobs, |(i, part), done| match part {
+            let step = |(i, part), done: &(dyn Fn(usize) + Sync)| match part {
                 None => (0..4).map(|part| (i, Some(part))).collect(),
                 Some(part) => {
                     done(1);
@@ -222,7 +232,8 @@ mod tests {
                     seen.lock().unwrap().push((i, part));
                     vec![]
                 }
-            });
+            };
+            in_steps("test", count * 4, jobs, |_| true, step);
             let mut seen = seen.into_inner().unwrap();
             seen.sort();
             let all = (0..count).flat_map(|i| (0..4).map(move |j| (i, j)));
@@ -232,12 +243,32 @@ mod tests {
     }
 
     #[test]
+    fn jobs_wait_until_they_may_start() {
+        let (running, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let alone = |_: &usize| {
+            let was = running.fetch_max(1, Ordering::Relaxed);
+            was == 0
+        };
+        let step = |i, _: &(dyn Fn(usize) + Sync)| {
+            assert_eq!(running.swap(0, Ordering::Relaxed), 1);
+            done.fetch_add(i, Ordering::Relaxed);
+            vec![]
+        };
+        in_steps("test", 50, (0..50).collect(), alone, step);
+        assert_eq!(done.into_inner(), 49 * 25);
+        // Nothing hangs if they never may.
+        let step = |_, _: &(dyn Fn(usize) + Sync)| vec![];
+        in_steps("test", 9, (0..9).collect(), |_| false, step);
+    }
+
+    #[test]
     fn a_panic_in_a_step_doesnt_hang() {
         let run = || {
-            in_steps("test", 20, (0..20).collect(), |i, _| {
+            let step = |i, _: &(dyn Fn(usize) + Sync)| {
                 assert_ne!(i, 7);
                 vec![]
-            });
+            };
+            in_steps("test", 20, (0..20).collect(), |_| true, step);
         };
         assert!(std::panic::catch_unwind(run).is_err());
     }

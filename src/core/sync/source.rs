@@ -2,18 +2,19 @@
 //! too. Then its manifests say what its items are, and not where it got them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::super::apply::Guard;
 use super::super::config::{FindKind, NameOverrides, Walked, library_path};
-use super::super::files::{Stat, exists, staging};
+use super::super::files::{Stat, check_readable, exists, staging};
 use super::super::plan::plan_now;
 use super::super::{
     Cache, ContentHash, Error, Item, Library, NewFile, Result, Settings,
 };
 use super::doubt::{self, Failed};
 use super::manifest::{COPY, Manifest};
-use super::revision::mark;
+use super::revision::{is_same, mark};
 use super::{Original, Present, content, is_incomplete, walk};
 
 pub struct Upstream {
@@ -23,6 +24,8 @@ pub struct Upstream {
     manifests: Option<BTreeMap<PathBuf, Manifest>>,
     /// The items that a synced library couldn't get itself.
     pub failed: Vec<Failed>,
+    /// Some of its media files, to find out whether it can still be read.
+    samples: Vec<PathBuf>,
 }
 
 /// An item in the source, before it is fitted to the library here.
@@ -38,6 +41,9 @@ pub struct Listed {
     /// The `[normalize]` settings in effect there.
     pub settings: Settings,
 }
+
+/// How many files are tried before a library counts as gone.
+const SAMPLES: usize = 5;
 
 /// Whether a library can be read at `from` now. A folder without one is also how
 /// a disk looks that isn't mounted.
@@ -63,7 +69,49 @@ impl Upstream {
             library: library.open_source(from, find_kind)?,
             manifests: None,
             failed: Vec::new(),
+            samples: Vec::new(),
         })
+    }
+
+    /// Whether its disk still works. For a while after a disk was unplugged,
+    /// what the system remembers looks as if it was there.
+    pub fn is_readable(&self) -> bool {
+        let works = |path: &PathBuf| match check_readable(path) {
+            Ok(()) => true,
+            // Only that file changed.
+            Err(e) => matches!(
+                e.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ),
+        };
+        // Some filesystems remember a small file along with its folder.
+        check_readable(&library_path(&self.library.root)).is_ok()
+            && (self.samples.is_empty() || self.samples.iter().any(works))
+    }
+
+    /// Picks a few of these files for `is_readable`, far from each other, since
+    /// a single one can be on a bad part of the disk.
+    pub fn sample(&mut self, files: Vec<&PathBuf>) {
+        let step = files.len().div_ceil(SAMPLES).max(1);
+        self.samples = files.into_iter().step_by(step).cloned().collect();
+    }
+
+    /// The error for a source that isn't readable.
+    pub fn gone(&self, problem: &str) -> Error {
+        let root = &self.library.root;
+        let first = self.samples.first();
+        // All that is wrong can be the only files that it has.
+        match first.filter(|_| check_readable(&library_path(root)).is_ok()) {
+            Some(first) => {
+                let first = first.strip_prefix(root).unwrap_or(first).display();
+                let tried = self.samples.len();
+                Error::invalid(
+                    root,
+                    format!("{problem} (tried {tried} of its files: {first})"),
+                )
+            }
+            None => Error::invalid(root, problem),
+        }
     }
 
     /// Keeps `sync` from changing the source until dropped. Items of an ordinary
@@ -100,6 +148,34 @@ impl Upstream {
                  first",
             ));
         }
+        // A failing disk can lose files without an error.
+        let lost = &present.lost.items;
+        let problem = match lost.first().map(|one| one.path.display()) {
+            _ if present.lost.is_unsure => {
+                "its .jeeves/failed.toml is missing or damaged, so nobody knows \
+                 whether it lost any items"
+                    .into()
+            }
+            Some(first) if lost.len() == 1 => {
+                format!("the manifest of {first} is gone")
+            }
+            Some(first) => format!(
+                "{} of its manifests are gone, such as that of {first}",
+                lost.len()
+            ),
+            None => String::new(),
+        };
+        if !problem.is_empty() {
+            return Err(Error::invalid(
+                root,
+                format!(
+                    "{problem}. If its disk is fine, run `jeeves sync` there \
+                     first, without --yes, so that it can ask about what it \
+                     can't make again"
+                ),
+            ));
+        }
+        let notes = doubt::load(root)?.unwrap_or_default();
         let mut manifests = BTreeMap::new();
         for manifest in present.known.into_values() {
             let path = manifest.item.path.clone();
@@ -112,7 +188,7 @@ impl Upstream {
             }
         }
         self.manifests = Some(manifests);
-        self.failed = doubt::load(root)?;
+        self.failed = notes.failed;
         Ok(())
     }
 
@@ -145,6 +221,7 @@ impl Upstream {
             let plan = plan_now(&self.library, cache, item)?;
             let files = plan.files.into_iter().map(|found| Original {
                 path: found.path,
+                expected: found.stat.size,
                 stat: found.stat,
                 source: found.hash.clone(),
                 hash: found.hash,
@@ -169,8 +246,10 @@ impl Upstream {
         let mut files = Vec::new();
         for (file, made) in manifest.item.files.iter().zip(&manifest.files) {
             let path = dir.join(&file.name);
+            let stat = Stat::of(&path)?;
             files.push(Original {
-                stat: Stat::of(&path)?,
+                expected: stat.size,
+                stat,
                 path,
                 hash: made.hash.clone(),
                 // As if it was made from there, so that nothing is copied again
@@ -206,8 +285,9 @@ impl Upstream {
             );
         let (mut missing, mut changed) = (Vec::new(), Vec::new());
         for (name, expected) in files {
-            match mark(&dir.join(name)) {
-                Ok(Some(mark)) if mark == expected => {}
+            let path = dir.join(name);
+            match mark(&path) {
+                Ok(Some(mark)) if is_same(&path, &mark, &expected) => {}
                 Ok(None) => missing.push(&name[..]),
                 Ok(_) | Err(Error::Invalid { .. }) => changed.push(&name[..]),
                 Err(e) => return Err(e),

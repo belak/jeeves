@@ -16,7 +16,8 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 use super::super::config::parse;
 use super::super::files::{
-    clear_staging, crash_point, exists, rename_new, sync_dir, write_small,
+    clear_staging, crash_point, exists, make_dir, remove_empty, rename_new,
+    sync_dir, write_small,
 };
 use super::super::pending::{Step, inside};
 use super::super::{Error, Library, Result, folders};
@@ -71,7 +72,8 @@ pub fn run(library: &Library, new: Vec<Move>) -> Result<Moved> {
     let ids: Vec<_> = new.iter().map(|item| item.id).collect();
     let left = load(&library.root)?.map(|journal| journal.moves);
     let dir = folder(&library.root);
-    fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    make_dir(&replace::folder(&library.root))?;
+    make_dir(&dir)?;
     let journal = Journal {
         moves: left.into_iter().flatten().chain(new).collect(),
         step: Step::Collect,
@@ -88,7 +90,7 @@ pub fn recover(library: &Library) -> Result<(Vec<PathBuf>, Vec<Error>)> {
     let root = &library.root;
     let Some(journal) = load(root)? else {
         // All that can be left is the empty folder.
-        let _ = fs::remove_dir(folder(root));
+        let _ = remove_empty(&folder(root));
         return Ok(Default::default());
     };
     let changes = |item: &&Move| item.from != item.to;
@@ -283,7 +285,7 @@ impl Journal {
             fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
             sync_dir(&dir);
             crash_point();
-            let _ = fs::remove_dir(&dir);
+            let _ = remove_empty(&dir);
         }
         Ok(out)
     }

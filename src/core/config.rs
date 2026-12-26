@@ -9,7 +9,7 @@ use toml_edit::{
     Array, Datetime, Document, DocumentMut, Table, TableLike, value,
 };
 
-use super::files::{exists, inside, same, write_small};
+use super::files::{entries, exists, inside, same, write_small};
 use super::names::Names;
 use super::{
     ContentHash, Error, Fields, File, FileKey, Item, Kind, Result, Role,
@@ -247,18 +247,15 @@ impl Library {
         let mut has_media = false;
         let mut below = || {
             let mut names = Vec::new();
-            for entry in fs::read_dir(&path)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let hidden = name.as_encoded_bytes().starts_with(b".");
-                if hidden {
+            for entry in entries(&path)? {
+                if entry.name.as_encoded_bytes().starts_with(b".") {
                     continue;
                 }
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    names.push(name);
-                } else if kind.is_file() {
-                    has_media |= self.kind.is_media(&name.to_string_lossy());
+                if entry.is_dir() {
+                    names.push(entry.name);
+                } else if entry.is_file() {
+                    let name = entry.name.to_string_lossy();
+                    has_media |= self.kind.is_media(&name);
                 }
             }
             names.sort();

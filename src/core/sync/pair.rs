@@ -1,11 +1,13 @@
 //! Finds out which item of the source is which one here.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use super::super::config::{DIR, Walked};
+use super::super::files::{entries, is_junk};
 use super::super::names::fold;
 use super::super::{Error, Library, Result};
 use super::content;
@@ -222,11 +224,9 @@ pub fn trace(source: &Library, walked: &Walked, item: &Path) -> Result<Trace> {
                 false => Trace::Nothing,
             });
         }
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let hidden = name.as_encoded_bytes().starts_with(b".");
-            if name == DIR || !hidden && !entry.file_type()?.is_dir() {
+        for entry in entries(&dir)? {
+            let name = &entry.name;
+            if name == DIR || !is_hidden(name) && !entry.is_dir() {
                 return Ok(Trace::Folder);
             }
         }
@@ -245,13 +245,8 @@ pub fn trace(source: &Library, walked: &Walked, item: &Path) -> Result<Trace> {
     for above in above.take_while(|above| !above.as_os_str().is_empty()) {
         let dir = source.root.join(above);
         let is_empty = || {
-            for entry in fs::read_dir(&dir)? {
-                let name = entry?.file_name();
-                if !name.as_encoded_bytes().starts_with(b".") {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+            let entries = entries(&dir)?;
+            Ok(entries.iter().all(|entry| is_hidden(&entry.name)))
         };
         let is_empty = match is_dir(&dir)? {
             None => continue,
@@ -267,6 +262,11 @@ pub fn trace(source: &Library, walked: &Walked, item: &Path) -> Result<Trace> {
     Ok(Trace::Nothing)
 }
 
+fn is_hidden(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.') || is_junk(&name)
+}
+
 /// Whether there could be media at any depth in a folder of a synced library, apart
 /// from other items. It can be from an item whose manifest was lost.
 fn has_media(
@@ -274,20 +274,20 @@ fn has_media(
     walked: &Walked,
     dir: &Path,
 ) -> io::Result<bool> {
-    let entries = match fs::read_dir(source.root.join(dir)) {
+    let entries = match entries(&source.root.join(dir)) {
         Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(true),
         entries => entries?,
     };
     for entry in entries {
-        let entry = entry?;
-        let (name, kind) = (entry.file_name(), entry.file_type()?);
-        let below = dir.join(&name);
-        let found = if kind.is_dir() {
+        let name = &entry.name;
+        let below = dir.join(name);
+        let found = if entry.is_dir() {
             let is_item = walked.items.binary_search(&below).is_ok();
             name == DIR || !is_item && has_media(source, walked, &below)?
         } else {
+            let name = name.to_string_lossy();
             // A link can lead to anything.
-            kind.is_symlink() || source.kind.is_media(&name.to_string_lossy())
+            entry.is_link() || !is_junk(&name) && source.kind.is_media(&name)
         };
         if found {
             return Ok(true);

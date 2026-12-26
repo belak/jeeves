@@ -172,9 +172,7 @@ fn write(
         ));
     }
 
-    fs::File::open(&staged)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| Error::io(&staged, e))?;
+    files::flush_path(&staged)?;
     if Stat::of(path)? != found.stat {
         return Err(Error::Changed(path.clone()));
     }
@@ -304,12 +302,8 @@ fn locked(path: &Path, result: Result<(), TryLockError>) -> Result<bool> {
     match result {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
-        // Some network filesystems have no locks.
-        Err(TryLockError::Error(e))
-            if e.kind() == std::io::ErrorKind::Unsupported =>
-        {
-            Ok(true)
-        }
+        // Not every filesystem has locks.
+        Err(TryLockError::Error(e)) if files::is_unsupported(&e) => Ok(true),
         Err(TryLockError::Error(e)) => Err(Error::io(path, e)),
     }
 }

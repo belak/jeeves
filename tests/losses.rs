@@ -501,8 +501,10 @@ fn a_manifest_that_is_lost_while_moving() {
             assert!(!ok);
             assert!(err.contains("error: A/Y: is in the way"), "{at}: {err}");
             rm(&library, "../ipod/A/Y");
-            let (_, encoded) = sync(&library, &[]);
-            assert_eq!(encoded, 2, "{at}");
+            let (ok, _, err, encoded) = run(&library, &SYNC);
+            assert_eq!((ok, encoded), (true, 2), "{at}: {err}");
+            assert!(err.contains("its manifest is gone"), "{at}: {err}");
+            sync(&library, &[]);
         },
     );
 }

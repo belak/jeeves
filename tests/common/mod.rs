@@ -80,6 +80,7 @@ impl Library {
             // server can't reach a real one.
             .env("JEEVES_MUSICBRAINZ_URL", "http://127.0.0.1:9")
             .env("JEEVES_COVERART_URL", "http://127.0.0.1:9")
+            .env("JEEVES_FREE", "1000000000")
             .stdin(Stdio::null());
         command
     }

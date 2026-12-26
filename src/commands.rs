@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use crate::core::{
     self, Cache, Change, Claim, Compared, Draft, Error, Input, Length, Library,
-    Plan, Preview, Previews, Problem, Reason, Removal, Result, Source, Spool,
-    Steps, apply, chosen_cover, count, init as init_library, init_synced, plan,
-    plan_shown, printable, recover, render, render_changes, render_masked,
-    render_previews, size,
+    Lost, Plan, Preview, Previews, Problem, Reason, Removal, Result, Source,
+    Spool, Steps, apply, chosen_cover, count, init as init_library,
+    init_synced, plan, plan_shown, printable, recover, render, render_changes,
+    render_masked, render_previews, size,
 };
 use crate::kinds;
 
@@ -96,6 +96,7 @@ fn synced_status(library: &Library, paths: &[PathBuf]) -> Result<bool> {
             "warning: the last `sync` here was interrupted, so run it again"
         );
     }
+    warn_lost(&look.lost, &covers);
     let interrupted = look.interrupted.iter().filter(|path| covers(path));
     let mut outdated =
         interrupted.inspect(|path| warn_interrupted(path)).count();
@@ -872,7 +873,7 @@ impl Sync {
         let library = Library::find(Path::new("."), kinds::find)?;
         let from = self.from.as_deref();
         let dry_run = self.approval.dry_run;
-        let claim = Claim::take(&library, dry_run)?;
+        let mut claim = Claim::take(&library, dry_run)?;
         for path in &claim.finished {
             println!("finished interrupted changes: {}", show(path));
         }
@@ -881,15 +882,23 @@ impl Sync {
         }
         claim.errors.iter().for_each(report);
         let ok = claim.errors.is_empty();
-        let sync = core::Sync::plan(claim, from, kinds::find)?;
-        // What loses something comes first, so that a long review can't hide it.
-        let (losses, others): (Vec<_>, Vec<_>) =
-            sync.steps().partition(Steps::loses);
+        warn_lost(claim.lost()?, &|_| true);
+        let mut sync = core::Sync::plan(claim, from, kinds::find)?;
+        let losses: Vec<_> = sync.steps().filter(Steps::loses).collect();
         warn_sync(&sync, &losses, &|_| true);
         sync.errors
             .iter()
             .for_each(|problem| report(&problem.error));
         let ok = ok && sync.errors.is_empty();
+        if self.approval.interactive()
+            && let Some(question) = about_lost(&sync.lost())
+            && decide(&question, Answer::No, false)? == Answer::Yes
+        {
+            sync.forget_lost()?;
+        }
+        // What loses something comes first, so that a long review can't hide it.
+        let (losses, others): (Vec<_>, Vec<_>) =
+            sync.steps().partition(Steps::loses);
         let mut total = Totals::default();
         let mut more = false;
         for steps in losses.iter().chain(&others) {
@@ -938,6 +947,14 @@ impl Sync {
         if !settings.is_empty() {
             println!("[sync] in library.toml: {}", settings.join(", "));
         }
+        let space = sync.space()?.filter(|space| space.needed > 0);
+        if let Some(space) = &space {
+            println!(
+                "needs about {} of space, and {} are free",
+                size(space.needed),
+                size(space.free)
+            );
+        }
         if more && !self.all {
             println!("--all shows the changes to each item field by field");
         }
@@ -954,6 +971,21 @@ impl Sync {
             (what, 0) => format!("{}?", capitalized(what)),
             (what, _) => format!("{} and sync the others?", capitalized(what)),
         };
+        if let Some(space) = space {
+            if space.is_short {
+                return Err(Error::invalid(
+                    &library.root,
+                    "its disk doesn't have enough space for this, so nothing \
+                     was changed",
+                ));
+            }
+            if space.needed > space.free {
+                eprintln!(
+                    "warning: the disk may not have enough space. If it gets \
+                     full, `sync` stops, and items that are finished stay"
+                );
+            }
+        }
         if self.approval.yes && !dry_run && sync.removes_most() {
             return Err(Error::Other(
                 "--yes isn't enough to remove more than half of the items, or \
@@ -982,6 +1014,53 @@ fn warn_interrupted(path: &Path) {
          next `sync` finishes: {}",
         show(path)
     );
+}
+
+/// Warnings about items that are gone without having been removed.
+fn warn_lost(lost: &Lost, covers: &dyn Fn(&Path) -> bool) {
+    if lost.is_unsure {
+        eprintln!(
+            "warning: .jeeves/failed.toml is missing or damaged, so nobody \
+             knows whether items were lost here. Nothing can be synced from \
+             this library until `sync` has asked about that, which it does \
+             without --yes"
+        );
+    }
+    for one in lost.items.iter().filter(|one| covers(&one.path)) {
+        eprintln!(
+            "warning: its manifest is gone, so nothing can be synced from this \
+             library until `sync` makes this item again, or has asked whether \
+             to forget it, which it does without --yes: {}",
+            show(&one.path)
+        );
+    }
+}
+
+/// The question about items that are lost, if there are any.
+fn about_lost(lost: &Lost) -> Option<String> {
+    let what = match lost.items.len() {
+        _ if lost.is_unsure => "Go on as if no items were lost here?".into(),
+        0 => return None,
+        n => {
+            let them = if n == 1 { "it" } else { "them" };
+            for one in &lost.items {
+                println!(
+                    "{}: lost, and this run can't make it again. If its source \
+                     is on a disk that isn't mounted, or has an error, fix that \
+                     instead",
+                    show(&one.path)
+                );
+            }
+            format!(
+                "Forget {}, as if `sync` had removed {them}?",
+                count(n, "lost item")
+            )
+        }
+    };
+    Some(format!(
+        "{what} Libraries that are synced from this one then remove what isn't \
+         here [y/N] "
+    ))
 }
 
 /// Warnings about what isn't synced or removed. Those about one item here are

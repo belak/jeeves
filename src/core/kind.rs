@@ -52,6 +52,13 @@ pub trait Kind: Sync {
         keep: &[(String, Value)],
     ) -> Result<()>;
 
+    /// How many bytes of a file are its content, which stays the same whatever
+    /// is written about it. Tags and pictures aren't part of that. 0 if it isn't
+    /// known.
+    fn content_size(&self, _path: &Path) -> Result<u64> {
+        Ok(0)
+    }
+
     /// What `[sync]` can hold in the library.toml of a synced library.
     fn sync_settings(&self) -> &'static [SyncSetting] {
         &[]
@@ -171,8 +178,9 @@ pub trait Target: Sync {
     /// it is copied.
     fn extension(&self, name: &Path) -> Option<&'static str>;
 
-    /// Checks that a file can be converted, without reading all of it.
-    fn check_source(&self, path: &Path) -> Result<()>;
+    /// Checks that a file can be converted, without reading all of it. Returns
+    /// about how many bytes the result will have.
+    fn check_source(&self, path: &Path) -> Result<u64>;
 
     /// The name and version of the program that converts files. Fails if it
     /// can't be run.

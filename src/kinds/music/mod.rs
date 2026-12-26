@@ -194,6 +194,14 @@ impl Kind for Music {
         }
     }
 
+    fn content_size(&self, path: &Path) -> Result<u64> {
+        match Format::of(path)? {
+            Format::Flac => flac::audio_size(path),
+            Format::Mp3 => Ok(mp3::audio(path)?.limit()),
+            Format::Pcm => Ok(0),
+        }
+    }
+
     fn sync_settings(&self) -> &'static [SyncSetting] {
         cover::SYNC
     }

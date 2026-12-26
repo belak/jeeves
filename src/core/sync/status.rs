@@ -10,7 +10,7 @@ use super::manifest;
 use super::revision::Revision;
 use super::source::is_there;
 use super::{
-    Claim, Present, Problem, Sync, check_above, find_interrupted,
+    Claim, Lost, Present, Problem, Sync, check_above, find_interrupted,
     is_incomplete, replace, synced_from,
 };
 
@@ -24,6 +24,7 @@ pub struct Look<'a> {
     pub errors: Vec<Error>,
     /// Whether the last sync didn't get to its end.
     pub is_incomplete: bool,
+    pub lost: Lost,
     pub compared: Compared<'a>,
 }
 
@@ -105,6 +106,7 @@ pub fn look<'a>(
         interrupted,
         errors,
         is_incomplete,
+        lost: present.lost,
         compared: compared?,
     })
 }

@@ -45,7 +45,7 @@ pub use render::{
     size,
 };
 pub use spool::Spool;
-pub use sync::{Claim, Compared, Problem, Reason, Steps, Sync, look};
+pub use sync::{Claim, Compared, Lost, Problem, Reason, Steps, Sync, look};
 pub use update::{Length, Masked, update};
 pub use work::in_parallel;
 use work::in_steps;

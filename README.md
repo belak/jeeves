@@ -80,6 +80,11 @@ review has named it, but your own files stay. If it could still be there, as an 
 an error or in a folder that can't be read, it is kept with a warning. `--yes` doesn't
 remove more than half of the albums at once, or replace all of their tracks.
 
+SD cards and players with FAT32 or exFAT work too. The review says about how much space is
+needed and how much is free. If the disk gets full or is unplugged, `sync` stops, albums
+that are finished stay, and the next `sync` does the rest. Files such as `.DS_Store` and
+`Thumbs.db`, which systems create by themselves, don't keep a folder from being removed.
+
 `status` lists what `sync` would change. If the other library isn't there, it only checks
 whether the copies were edited or deleted.
 
@@ -92,6 +97,9 @@ jeeves sync
 ```
 
 Sync `~/music-mp3` first, since only that one is read, and not the library that it is from.
+If albums went missing in it by themselves, as on a failing disk, nothing can be synced from it
+until `sync` there makes them again, or you tell it to forget them, which it asks without
+`--yes`.
 
 ## Development
 

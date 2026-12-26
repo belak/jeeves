@@ -7,6 +7,7 @@ mod pair;
 mod replace;
 mod revision;
 mod source;
+mod space;
 mod status;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,7 +22,10 @@ use super::config::{
     DIR, FindKind, NameOverrides, Walked, library_path, toml_value,
 };
 use super::diff::Change;
-use super::files::{self, Stat, crash_point, exists, publish, rename_new};
+use super::files::{
+    self, Stat, crash_point, entries, exists, flush_path, has_only_junk,
+    make_dir, publish, remove_all, remove_empty, rename_new,
+};
 use super::folders;
 use super::import::copy;
 use super::manifest::{self, Added, COPY, Made, Manifest};
@@ -30,13 +34,14 @@ use super::{
     Schema, Target, Value, in_parallel, in_steps,
 };
 use arrange::{Here, Place};
-pub use doubt::Reason;
-use doubt::{Failed, Read, doubt};
+use doubt::{Failed, Noted, Read, doubt, still_lost};
+pub use doubt::{Lost, Reason};
 use moves::Move;
 use pair::{Known, Trace, pair, trace};
 use replace::{MANIFEST, NEW};
 use revision::{Revision, Use, differs};
-use source::{Listed, Upstream};
+use source::{Listed, Upstream, is_there};
+use space::Room;
 pub use status::{Compared, look};
 
 /// The hold on a synced library that keeps others away, and what became of an
@@ -88,6 +93,8 @@ pub struct Sync<'a> {
     absent: Vec<(PathBuf, Trace)>,
     /// Items in the source that can't be synced.
     failed: Vec<Failed>,
+    /// Items that should be here, but aren't.
+    lost: Lost,
     /// Items here that are kept, and why.
     pub kept: Vec<(PathBuf, Reason)>,
     /// Why no items at all are removed, although some seem to be gone.
@@ -100,6 +107,8 @@ pub struct Sync<'a> {
     pub errors: Vec<Problem>,
     /// Settings here that have no effect with this source.
     pub useless: Vec<String>,
+    /// Why nothing more can be done, such as a full disk.
+    stopped: Mutex<Option<Stop>>,
     _guard: Option<Guard>,
 }
 
@@ -135,6 +144,20 @@ struct Removal {
     others: Vec<String>,
 }
 
+const GONE: &str = "isn't there any more, or can't be read, as when its disk is \
+                    unplugged";
+
+/// Why a run can't go on.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// The disk of the synced library is full.
+    Full,
+    /// Nothing can be written there, as when it was unplugged.
+    Gone,
+    /// The source isn't there any more, or can't be read.
+    NoSource,
+}
+
 /// What a run did.
 pub struct Outcome {
     pub synced: usize,
@@ -145,6 +168,8 @@ pub struct Outcome {
 struct Original {
     path: PathBuf,
     stat: Stat,
+    /// About how many bytes the file here gets.
+    expected: u64,
     hash: ContentHash,
     /// The content that it was made from itself, if the source is a synced
     /// library. Otherwise this is its own.
@@ -237,6 +262,15 @@ impl<'a> Claim<'a> {
             guard: Some(guard),
         })
     }
+
+    /// The items that were here after the last run, and aren't any more.
+    pub fn lost(&mut self) -> Result<&Lost> {
+        let present = match self.present.take() {
+            Some(present) => present,
+            None => Present::load(self.library)?,
+        };
+        Ok(&self.present.insert(present).lost)
+    }
 }
 
 fn synced_from(library: &Library) -> Result<&Path> {
@@ -275,6 +309,7 @@ struct Present {
     interrupted: HashSet<u64>,
     /// The number of the next manifest.
     next: u64,
+    lost: Lost,
 }
 
 impl Present {
@@ -314,10 +349,15 @@ impl Present {
             }
             known.insert(*id, manifest);
         }
+        let lost = Lost::find(root, &known, ids.is_empty());
+        // With the number of a lost one, a new one would look like it.
+        let mut taken = ids;
+        taken.extend(lost.items.iter().map(|one| one.id));
         Ok(Present {
             known,
             interrupted,
-            next: next(root, &ids)?,
+            next: next(root, &taken)?,
+            lost,
         })
     }
 }
@@ -354,6 +394,7 @@ impl<'a> Sync<'a> {
             known,
             interrupted,
             next,
+            lost,
         } = match claim.present {
             Some(present) => present,
             None => Present::load(library)?,
@@ -374,6 +415,7 @@ impl<'a> Sync<'a> {
             contents: Vec::new(),
             absent: Vec::new(),
             failed: source.failed.clone(),
+            lost,
             kept: Vec::new(),
             held: None,
             skipped,
@@ -381,9 +423,14 @@ impl<'a> Sync<'a> {
             walked,
             source,
             errors: Vec::new(),
+            stopped: Mutex::new(None),
             _guard: claim.guard,
         };
         let read = sync.read_source()?;
+        let items = read.iter().filter_map(|read| read.wanted.as_ref().ok());
+        let files = items.flat_map(|wanted| &wanted.files);
+        sync.source.sample(files.map(|file| &file.path).collect());
+        sync.check_there()?;
         let pairs =
             pair(&sync.source.library, &sync.walked, &read, &sync.known)?;
         // The rest takes longer, and is about the files here.
@@ -417,15 +464,14 @@ impl<'a> Sync<'a> {
                 Err(error) => errors.push(sync.problem(*id, error)),
             }
         }
+        sync.check_there()?;
         sync.removals
             .sort_by(|a, b| a.old.folder().cmp(b.old.folder()));
         sync.arrange(&mut errors);
         sync.save_unasked(dry_run, &mut errors)?;
         let is_done = sync.wanted.is_empty() && sync.removals.is_empty();
         if !dry_run && is_done {
-            let mut failed = sync.failed.clone();
-            failed.extend(sync.unknown_folders()?);
-            doubt::save(&library.root, failed)?;
+            sync.save_notes()?;
             // What an interrupted run left out was done by now.
             if interrupted.is_empty() {
                 set_complete(&library.root)?;
@@ -437,6 +483,18 @@ impl<'a> Sync<'a> {
             sync.find_encoder()?;
         }
         Ok(sync)
+    }
+
+    /// Checks that both libraries are still there, since one that was unplugged
+    /// looks like one that lost everything.
+    fn check_there(&self) -> Result<()> {
+        let own = &self.library.root;
+        let gone = match (self.source.is_readable(), is_there(own)) {
+            (false, _) => return Err(self.source.gone(GONE)),
+            (_, false) => own,
+            _ => return Ok(()),
+        };
+        Err(Error::invalid(gone, GONE))
     }
 
     /// Reads every item in the source.
@@ -663,6 +721,55 @@ impl<'a> Sync<'a> {
 
     fn unknown_folders(&self) -> Result<Vec<Failed>> {
         doubt::folders(&self.source.library, &self.cache, &self.walked)
+    }
+
+    /// The items that should be here, going by what is here now.
+    fn noted(&self) -> Result<BTreeMap<u64, Noted>> {
+        // Their removal can only be finished.
+        let leaving = replace::removals(&self.library.root)?;
+        let known = self.known.iter();
+        let known = known.filter(|(id, _)| !leaving.contains(id));
+        Ok(known.map(|(id, m)| (*id, Noted::new(*id, m))).collect())
+    }
+
+    /// Notes that these items should be here, and those that are lost.
+    fn note(
+        &self,
+        failed: Vec<Failed>,
+        items: BTreeMap<u64, Noted>,
+    ) -> Result<()> {
+        // Only the user can say that nothing is missing then.
+        if self.lost.is_unsure {
+            return Ok(());
+        }
+        let items = items.into_values().chain(self.lost.items.iter().cloned());
+        doubt::save(&self.library.root, failed, items.collect())
+    }
+
+    /// Does that when nothing is under way.
+    fn save_notes(&self) -> Result<()> {
+        let mut failed = self.failed.clone();
+        failed.extend(self.unknown_folders()?);
+        self.note(failed, self.noted()?)
+    }
+
+    /// What is lost, apart from the items that this run is about to make again.
+    pub fn lost(&self) -> Lost {
+        let new = self.wanted.iter().filter(|wanted| wanted.old.is_none());
+        let new = new.map(|wanted| wanted.noted(0)).collect();
+        Lost {
+            items: still_lost(self.lost.items.clone(), new),
+            is_unsure: self.lost.is_unsure,
+        }
+    }
+
+    /// Accepts that those are gone, so that they are also removed from libraries
+    /// that are synced from this one.
+    pub fn forget_lost(&mut self) -> Result<()> {
+        let gone = self.lost().items;
+        self.lost.items.retain(|one| !gone.contains(one));
+        self.lost.is_unsure = false;
+        self.save_notes()
     }
 
     /// What is wrong with an item that is here.
@@ -926,7 +1033,11 @@ impl<'a> Sync<'a> {
         if self.source.failed != failed {
             return Err(Error::Changed(self.source.library.root.clone()));
         }
-        self.check_again(&mut errors)?;
+        if let Err(e) = self.check_again(&mut errors) {
+            // If the source is gone, that is why.
+            self.check_there()?;
+            return Err(e);
+        }
         let kept = self.kept.len();
         self.arrange(&mut errors);
         for (path, reason) in self.kept.drain(kept..) {
@@ -937,15 +1048,55 @@ impl<'a> Sync<'a> {
                 error,
             });
         }
-        let staging = files::create_staging(root)?;
-        files::write_small(root, &incomplete(root), "")?;
-        let manifests = manifest::folder(root);
-        fs::create_dir_all(&manifests).map_err(|e| Error::io(&manifests, e))?;
-        let removed = self.remove(&staging, &mut errors);
-        let moved = self.relocate(&mut errors)?;
-        let (made, failed) = self.make_all(&staging)?;
+        let begin = || {
+            files::write_small(root, &incomplete(root), "")?;
+            make_dir(&manifest::folder(root))?;
+            // What is removed on purpose isn't lost, whenever this stops.
+            let mut noted = self.noted()?;
+            for item in &self.removals {
+                noted.remove(&item.old.id);
+            }
+            self.note(self.failed.clone(), noted)?;
+            files::create_staging(root)
+        };
+        let staging = begin().map_err(|e| self.explain(e))?;
+        let mut done = (0, 0, 0);
+        let result = self.change(&staging, &mut errors, &mut done);
+        if let Err(e) = &result {
+            self.note_trouble(e);
+        }
+        let (removed, moved, made) = done;
+        if let Some(stop) = *lock(&self.stopped) {
+            // Without the rest, this library isn't complete, and still says so.
+            let _ = files::clear_staging(root);
+            let errors = errors.into_iter().map(|problem| problem.error);
+            let mut errors: Vec<_> = errors.collect();
+            let failed = result.unwrap_or_default().into_iter();
+            errors.extend(failed.map(|(_, e)| e));
+            errors.push(self.stop_error(stop));
+            return Ok(Outcome {
+                synced: moved + made,
+                removed,
+                errors,
+            });
+        }
+        let failed = result?;
         let mut left = std::mem::take(&mut self.failed);
         left.extend(self.unknown_folders()?);
+        let not_made: HashSet<_> = failed.iter().map(|(i, _)| *i).collect();
+        let (mut noted, mut made_new) = (self.noted()?, Vec::new());
+        for (i, wanted) in self.wanted.iter().enumerate() {
+            if not_made.contains(&i) {
+                continue;
+            }
+            let one = wanted.noted(self.id(i));
+            if wanted.old.is_none() {
+                made_new.push(one.clone());
+            }
+            noted.insert(one.id, one);
+        }
+        let lost = std::mem::take(&mut self.lost.items);
+        self.lost.items = still_lost(lost, made_new);
         let mut problems = Vec::new();
         for (i, e) in failed {
             let wanted = &self.wanted[i];
@@ -956,15 +1107,96 @@ impl<'a> Sync<'a> {
             });
             problems.push(e);
         }
-        files::clear_staging(root)?;
-        doubt::save(root, left)?;
-        set_complete(root)?;
+        let finish = || {
+            files::clear_staging(root)?;
+            // It says so until the notes are right.
+            self.note(left, noted)?;
+            set_complete(root)
+        };
+        finish().map_err(|e| self.explain(e))?;
         let errors = errors.into_iter().map(|problem| problem.error);
         Ok(Outcome {
             synced: moved + made,
             removed,
             errors: errors.chain(problems).collect(),
         })
+    }
+
+    /// Does all that was approved. Returns what went wrong with the items that
+    /// were made, by their places, and puts in `done` how many were removed,
+    /// only moved, and made.
+    fn change(
+        &mut self,
+        staging: &Path,
+        errors: &mut Vec<Problem>,
+        done: &mut (usize, usize, usize),
+    ) -> Result<Vec<(usize, Error)>> {
+        done.0 = self.remove(staging, errors);
+        if self.is_stopped() {
+            return Ok(Vec::new());
+        }
+        let count = errors.len();
+        done.1 = self.relocate(errors)?;
+        if errors.len() > count {
+            self.note_trouble(&errors[count].error);
+            if self.is_stopped() {
+                errors.truncate(count);
+                return Ok(Vec::new());
+            }
+        }
+        let (made, failed) = self.make_all(staging)?;
+        done.2 = made;
+        Ok(failed)
+    }
+
+    /// The error to show for one that ends the run.
+    fn explain(&self, e: Error) -> Error {
+        self.note_trouble(&e);
+        let stop = *lock(&self.stopped);
+        stop.map_or(e, |stop| self.stop_error(stop))
+    }
+
+    fn is_stopped(&self) -> bool {
+        lock(&self.stopped).is_some()
+    }
+
+    /// Finds out whether an error means that nothing else can work either. Must
+    /// be called before what is left of the failed item is deleted.
+    fn note_trouble(&self, e: &Error) {
+        let mut stopped = lock(&self.stopped);
+        if stopped.is_some() {
+            return;
+        }
+        *stopped = if e.is_full() {
+            Some(Stop::Full)
+        } else if let Err(e) = files::check_disk(&self.library.root) {
+            Some(match e.is_full() {
+                true => Stop::Full,
+                false => Stop::Gone,
+            })
+        } else if !self.source.is_readable() {
+            Some(Stop::NoSource)
+        } else {
+            None
+        };
+    }
+
+    fn stop_error(&self, stop: Stop) -> Error {
+        let problem = match stop {
+            Stop::Full => "the disk is full",
+            Stop::Gone => {
+                "can't be written to any more, as when its disk is unplugged"
+            }
+            Stop::NoSource => GONE,
+        };
+        let problem = format!(
+            "{problem}, so `sync` stopped. Items that are finished stay, and \
+             the next `sync` does the rest"
+        );
+        match stop {
+            Stop::NoSource => self.source.gone(&problem),
+            _ => Error::invalid(&self.library.root, problem),
+        }
     }
 
     /// Checks what the removals and moves are based on again.
@@ -1031,6 +1263,11 @@ impl<'a> Sync<'a> {
             .filter_map(|((_, place), result)| Some(((*place)?, result.err()?)))
             .collect();
         failed.sort_by_key(|(place, _)| *place);
+        // Nothing is removed because of what the system only remembers, and it
+        // isn't an error of each item if the source is gone.
+        if depends || !failed.is_empty() {
+            self.check_there()?;
+        }
         for (i, e) in failed.into_iter().rev() {
             let wanted = self.wanted.remove(i);
             self.fail(&wanted, e, errors);
@@ -1045,8 +1282,8 @@ impl<'a> Sync<'a> {
         for Removal { old, .. } in std::mem::take(&mut self.removals) {
             let remove = || {
                 let work = staging.join(old.id.to_string());
-                let new = work.join(NEW);
-                fs::create_dir_all(&new).map_err(|e| Error::io(&new, e))?;
+                make_dir(&work)?;
+                make_dir(&work.join(NEW))?;
                 let schema = self.library.kind.schema();
                 let text = old.manifest().to_text(schema);
                 files::write_synced(&work.join(MANIFEST), text.as_bytes())?;
@@ -1061,6 +1298,10 @@ impl<'a> Sync<'a> {
                     count += 1;
                 }
                 Err(error) => {
+                    self.note_trouble(&error);
+                    if self.is_stopped() {
+                        return count;
+                    }
                     errors.push(self.problem(old.id, error));
                     failed = true;
                 }
@@ -1147,20 +1388,36 @@ impl<'a> Sync<'a> {
     }
 
     /// Makes or updates the items. Returns how many worked, and what went wrong
-    /// with the others, by their places.
+    /// with others, by their places. Those that weren't tried, or only failed
+    /// because the run had to stop, are left out.
     fn make_all(&self, staging: &Path) -> Result<(usize, Vec<(usize, Error)>)> {
         let root = &self.library.root;
         // A new one each time, since a program that an interrupted run started
         // may still be writing.
         let converted =
             tempfile::tempdir_in(staging).map_err(|e| Error::io(staging, e))?;
+        // It goes along with the rest of staging. Deleting itself could panic.
+        let converted = converted.keep();
         let placing = Mutex::new(());
         let results = self.wanted.iter().map(|_| Mutex::new(None));
         let results: Vec<_> = results.collect();
+        let block = files::free(root).map_or(1, |(_, block)| block);
+        let (needs, room) = (self.needs(block), Room::default());
         let finish = |i: usize, result: Result<()>| {
-            let _ = fs::remove_dir_all(self.work(staging, i));
-            *lock(&results[i]) = Some(result);
+            if let Err(e) = &result {
+                self.note_trouble(e);
+            }
+            let _ = remove_all(&self.work(staging, i));
+            if result.is_ok() || !self.is_stopped() {
+                *lock(&results[i]) = Some(result);
+            }
+            room.give_back(&needs[i]);
         };
+        let may_start = |job: &Job| match job {
+            Job::Item(i) => room.take(root, &needs[*i]),
+            Job::File(..) => true,
+        };
+        let stopped = || Error::Other("stopped".into());
 
         // The files of all items are spread over the cores, since one item can
         // have fewer files than that.
@@ -1173,8 +1430,12 @@ impl<'a> Sync<'a> {
                 Some(old) => self.replace(begun, old, made, &placing),
                 None => self.put(begun, made, &placing),
             };
-        let jobs = (0..self.wanted.len()).map(Job::Item).collect();
-        in_steps(&what, files, jobs, |job, done| match job {
+        let jobs = self.order(&needs).into_iter().map(Job::Item).collect();
+        in_steps(&what, files, jobs, may_start, |job, done| match job {
+            Job::Item(i) if self.is_stopped() => {
+                finish(i, Err(stopped()));
+                vec![]
+            }
             Job::Item(i) => match self.begin(i, staging) {
                 Ok(begun) => {
                     let begun = Arc::new(begun);
@@ -1196,9 +1457,9 @@ impl<'a> Sync<'a> {
                 }
             },
             Job::File(begun, n) => {
-                let failed = lock(&begun.parts).error.is_some();
-                let made =
-                    (!failed).then(|| self.make(&begun, n, converted.path()));
+                let failed =
+                    self.is_stopped() || lock(&begun.parts).error.is_some();
+                let made = (!failed).then(|| self.make(&begun, n, &converted));
                 let mut parts = lock(&begun.parts);
                 match made {
                     Some(Ok(made)) => parts.made[n] = Some(made),
@@ -1211,6 +1472,7 @@ impl<'a> Sync<'a> {
                 if parts.left == 0 {
                     let result = match parts.error.take() {
                         Some(e) => Err(e),
+                        None if self.is_stopped() => Err(stopped()),
                         None => {
                             let made = parts.made.drain(..).flatten();
                             put(&begun, made.collect())
@@ -1222,13 +1484,15 @@ impl<'a> Sync<'a> {
                 vec![]
             }
         });
-        let total = results.len();
-        let errors: Vec<_> = results
-            .iter()
-            .enumerate()
-            .filter_map(|(i, result)| Some((i, lock(result).take()?.err()?)))
-            .collect();
-        Ok((total - errors.len(), errors))
+        let (mut made, mut errors) = (0, Vec::new());
+        for (i, result) in results.iter().enumerate() {
+            match lock(result).take() {
+                Some(Ok(())) => made += 1,
+                Some(Err(e)) => errors.push((i, e)),
+                None => {}
+            }
+        }
+        Ok((made, errors))
     }
 
     /// The number of an item's manifest.
@@ -1253,7 +1517,8 @@ impl<'a> Sync<'a> {
             Some(_) => work.join(NEW),
             None => built(&work),
         };
-        fs::create_dir_all(&built).map_err(|e| Error::io(&built, e))?;
+        make_dir(&work)?;
+        make_dir(&built)?;
         let mut wanted = Wanted::read(
             library,
             self.target,
@@ -1333,6 +1598,7 @@ impl<'a> Sync<'a> {
                     library.kind.hash(&to)
                 };
                 let made = convert().map_err(|e| {
+                    self.note_trouble(&e);
                     let _ = fs::remove_file(&temp);
                     match e {
                         Error::Changed(_) => e,
@@ -1363,7 +1629,7 @@ impl<'a> Sync<'a> {
                 if let Some(name) = differs()? {
                     return Err(not_written(&original.path, &name));
                 }
-                sync_file(&to)?;
+                flush_path(&to)?;
             }
             Ok(())
         };
@@ -1415,7 +1681,7 @@ impl<'a> Sync<'a> {
             }
             return Err(not_written(&here, &name));
         }
-        sync_file(to)?;
+        flush_path(to)?;
         let stat = Stat::of(to)?;
         Ok(Made {
             size: stat.size,
@@ -1531,12 +1797,6 @@ fn not_written(path: &Path, name: &str) -> Error {
     )
 }
 
-fn sync_file(path: &Path) -> Result<()> {
-    fs::File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| Error::io(path, e))
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1604,7 +1864,7 @@ impl Wanted {
             let target = target.filter(|_| original.made == COPY);
             let ext = target.and_then(|t| t.extension(&original.path));
             if let (Some(target), Some(ext)) = (target, ext) {
-                target
+                original.expected = target
                     .check_source(&original.path)
                     .map_err(|e| e.within(&original.name(from)))?;
                 original.converts = true;
@@ -1707,6 +1967,17 @@ impl Wanted {
             })
     }
 
+    /// What to note about it once it is made.
+    fn noted(&self, id: u64) -> Noted {
+        let old = self.old.as_ref().map(Revision::folder);
+        Noted {
+            id,
+            path: old.unwrap_or(&self.item.path).to_owned(),
+            source: self.from.clone(),
+            content: self.content(),
+        }
+    }
+
     fn content(&self) -> Vec<String> {
         sorted(self.files.iter().map(|file| &file.source))
     }
@@ -1747,11 +2018,12 @@ fn utf8(path: &Path) -> Result<&str> {
         .ok_or_else(|| Error::invalid(path, "path must be UTF-8"))
 }
 
-/// Checks that nothing is at `path` in a synced library, and that the folders
-/// above it are its own.
+/// Checks that nothing is at `path` in a synced library, apart from a folder of
+/// junk, and that the folders above it are its own.
 fn check_place(root: &Path, path: &Path) -> Result<()> {
     check_above(root, path)?;
-    match exists(&root.join(path))? {
+    let full = root.join(path);
+    match exists(&full)? && !has_only_junk(&full) {
         true => Err(in_the_way(path)),
         false => Ok(()),
     }
@@ -1764,6 +2036,9 @@ fn put_folder(root: &Path, from: &Path, path: &Path) -> Result<()> {
     let made = folders::create_parents(root, path)?;
     crash_point();
     let target = root.join(path);
+    if exists(&target)? {
+        remove_empty(&target).map_err(|e| Error::io(&target, e))?;
+    }
     rename_new(from, &target).inspect_err(|_| folders::remove_made(&made))?;
     files::sync_dir(target.parent().unwrap_or(root));
     Ok(())
@@ -1822,6 +2097,9 @@ fn check_any(source: &Library, walked: &Walked) -> Result<()> {
 /// be.
 fn walk(library: &Library, source: &Library) -> Result<(Walked, Vec<PathBuf>)> {
     let mut folders = HashMap::from([(id(&source.root)?, source.root.clone())]);
+    // Linux gives a folder on FAT or exFAT another inode when it is read again,
+    // which can't happen while it is open.
+    let _open = [&source.root, &library.root].map(fs::File::open);
     let own = id(&library.root)?;
     let (mut walked, mut skipped) = (Walked::default(), Vec::new());
     let mut enter = |dir: &Path| {
@@ -1848,17 +2126,15 @@ fn walk(library: &Library, source: &Library) -> Result<(Walked, Vec<PathBuf>)> {
 /// Checks that no folder below `dir` is one of the source's. Folders that can't
 /// be read are left out, since nothing can be written to them either.
 fn check_below(dir: &Path, source: &HashMap<Id, PathBuf>) -> Result<()> {
-    let entries = match fs::read_dir(dir) {
+    let entries = match entries(dir) {
         Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(()),
         entries => entries.map_err(|e| Error::io(dir, e))?,
     };
     for entry in entries {
-        let entry = entry.map_err(|e| Error::io(dir, e))?;
-        let path = entry.path();
-        let kind = entry.file_type().map_err(|e| Error::io(&path, e))?;
-        if !kind.is_dir() || entry.file_name() == DIR {
+        if !entry.is_dir() || entry.name == DIR {
             continue;
         }
+        let path = dir.join(entry.name);
         if let Some(other) = source.get(&id(&path)?) {
             return Err(shared(&path, other));
         }

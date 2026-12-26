@@ -474,10 +474,7 @@ fn moves_and_removals_are_checked_again() {
         ("mv ../gone x", "library: changed since it was read"),
         ("mkdir x", "library: changed since it was read"),
         ("mv ../library/w ../w", "library: changed since it was read"),
-        (
-            "rm .jeeves/library.toml",
-            "library: changed since it was read",
-        ),
+        ("rm .jeeves/library.toml", "library: isn't there any more"),
         ("mv ../library ../unmounted", "ibrary"),
         // A copy or a folder in the way only stops its item.
         ("echo > ../ipod/A/X/T1.mp3", "A/X/T1.mp3: changed since"),

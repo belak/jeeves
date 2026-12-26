@@ -1,5 +1,6 @@
 //! Adds new items to a library.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -673,7 +674,10 @@ impl Import<'_> {
         let saved = self.convert(library, staged, &unfinished, &mut lock)?;
         for name in &self.input.others {
             if !self.left_out.contains(name) {
-                copy(&self.input.dir.join(name), &staged.join(name))?;
+                let to = staged.join(name);
+                let dir = to.parent().unwrap_or(staged);
+                fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+                copy(&self.input.dir.join(name), &to)?;
             }
         }
         for new in &self.new {
@@ -749,9 +753,7 @@ impl Import<'_> {
                     ));
                 }
                 let hash = kind.hash(&to)?.hash;
-                fs::File::open(&to)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|e| Error::io(&to, e))?;
+                files::flush_path(&to)?;
                 crash_point();
                 let after = Stat::of(&to)?.size;
                 files::publish(&to, &finished)?;
@@ -814,18 +816,23 @@ fn clear(staged: &Path) -> Result<()> {
 
 /// Copies a file to a new one, and checks that it reads back the same.
 pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
-    if let Some(dir) = to.parent() {
-        fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
-    }
     let mut source = fs::File::open(from).map_err(|e| Error::io(from, e))?;
     let mut hash = Md5::new();
+    // Which of the two an error is about.
+    let at = Cell::new(to);
     let mut write = || {
         let mut file = fs::File::create_new(to)?;
+        at.set(from);
+        files::check_bad(from)?;
         each_block(&mut source, |block| {
+            at.set(to);
             hash.update(block);
-            file.write_all(block)
+            file.write_all(block)?;
+            at.set(from);
+            Ok(())
         })?;
-        file.sync_all()?;
+        at.set(to);
+        files::flush(&file)?;
         let mut copied = Md5::new();
         each_block(&mut fs::File::open(to)?, |block| {
             copied.update(block);
@@ -833,7 +840,7 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
         })?;
         Ok(copied.finalize())
     };
-    let copied = write().map_err(|e| Error::io(to, e))?;
+    let copied = write().map_err(|e| Error::io(at.get(), e))?;
     if copied != hash.finalize() {
         return Err(Error::invalid(to, "didn't read back as written"));
     }

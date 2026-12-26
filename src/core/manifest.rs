@@ -1,7 +1,6 @@
 //! What a synced library knows about each of its items.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Table, value};
@@ -10,7 +9,7 @@ use super::config::{
     DIR, NAME_ROLES, NameOverrides, Section, VERSION, is_file_name, parse,
     put_fields, toml_value,
 };
-use super::files::exists;
+use super::files::{entries, exists};
 use super::names::fold;
 use super::{
     ContentHash, Data, Error, Fields, File, Item, Result, Role, Schema, Type,
@@ -78,8 +77,8 @@ pub fn numbers(dir: &Path, suffix: &str) -> Result<Vec<u64>> {
         return Ok(Vec::new());
     }
     let mut ids = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
-        let name = entry.map_err(|e| Error::io(dir, e))?.file_name();
+    for entry in entries(dir).map_err(|e| Error::io(dir, e))? {
+        let name = entry.name;
         // Anything else isn't ours, such as the "._1.toml" that macOS adds.
         let id = name.to_str().and_then(|name| name.strip_suffix(suffix));
         ids.extend(id.and_then(|id| id.parse::<u64>().ok()));
@@ -343,6 +342,8 @@ fn parse_extra(entry: &toml_edit::Value) -> Option<(String, Value)> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::core::{FieldDef, FileKey, Scope};
 

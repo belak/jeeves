@@ -22,24 +22,26 @@ pub const NAMES: &[&str] = &[
 struct Mp3 {
     /// What LAME's `-V` option gets.
     quality: &'static str,
+    /// About how many bits a second of stereo gets, in thousands.
+    rate: u64,
 }
 
-const fn quality(quality: &'static str) -> Mp3 {
-    Mp3 { quality }
+const fn quality(quality: &'static str, rate: u64) -> Mp3 {
+    Mp3 { quality, rate }
 }
 
 /// In the order of `NAMES`.
 static TARGETS: [Mp3; 10] = [
-    quality("0"),
-    quality("1"),
-    quality("2"),
-    quality("3"),
-    quality("4"),
-    quality("5"),
-    quality("6"),
-    quality("7"),
-    quality("8"),
-    quality("9"),
+    quality("0", 245),
+    quality("1", 225),
+    quality("2", 190),
+    quality("3", 175),
+    quality("4", 165),
+    quality("5", 130),
+    quality("6", 115),
+    quality("7", 100),
+    quality("8", 85),
+    quality("9", 65),
 ];
 
 pub fn target(name: &str) -> Option<&'static dyn Target> {
@@ -62,8 +64,12 @@ impl Target for Mp3 {
         }
     }
 
-    fn check_source(&self, path: &Path) -> Result<()> {
-        supported(flac::shape(path)?)
+    fn check_source(&self, path: &Path) -> Result<u64> {
+        let (shape, samples) = flac::length(path)?;
+        supported(shape)?;
+        let (rate, channels, _) = shape;
+        let bits = samples * self.rate * 1000 / u64::from(rate);
+        Ok(bits / 8 * u64::from(channels) / 2)
     }
 
     fn encoder(&self) -> Result<String> {

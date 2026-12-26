@@ -153,7 +153,9 @@ fn copies_hold_what_fix_would_write() {
         format!(
             "None/Kind of Blue (1959): copy 2 files\n\
              Pop/Short (1993): copy 1 file\n\n\
-             2 items, 3 files, {:.1} kB\n{AS_THEY_ARE}\nsynced 2 items\n",
+             2 items, 3 files, {0:.1} kB\n{AS_THEY_ARE}\n\
+             needs about {0:.1} kB of space, and 1.0 GB are free\n\
+             synced 2 items\n",
             size as f64 / 1000.0
         )
     );
@@ -685,7 +687,7 @@ fn asks_before_copying() {
     let out = library
         .jeeves(&["-C", "../ipod", "sync", "--dry-run"])
         .unwrap();
-    assert!(out.ends_with(&format!("{AS_THEY_ARE}\n")), "{out}");
+    assert!(out.contains(&format!("{AS_THEY_ARE}\n")), "{out}");
     let server = Server::new();
     for answers in ["\n", "n\n", "what\nN\n"] {
         let out = server.type_into(&library, &args, answers);
