@@ -729,7 +729,7 @@ fn from_is_for_one_run() {
     library
         .jeeves(&["-C", "../dap", "init", "--from", "../empty"])
         .unwrap();
-    fails(&from("../dap"), "syncing from one isn't built yet");
+    fails(&from("../dap"), "has no items");
 
     library.jeeves(&from("../gone")).unwrap();
     assert_eq!(library.read("../ipod/.jeeves/library.toml"), settings);

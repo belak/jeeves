@@ -278,11 +278,14 @@ impl Guard {
 
     /// Only keeps away runs that would change the item, for one that reads it.
     pub fn share(item: &Path) -> Result<Self> {
+        Self::try_share(item)?.ok_or_else(|| working(item))
+    }
+
+    /// Like `share`, but returns `None` if another run holds it alone.
+    pub fn try_share(item: &Path) -> Result<Option<Self>> {
         let (path, dir) = Self::open(item)?;
-        match locked(&path, dir.try_lock_shared())? {
-            true => Ok(Guard(dir)),
-            false => Err(working(item)),
-        }
+        let free = locked(&path, dir.try_lock_shared())?;
+        Ok(free.then_some(Guard(dir)))
     }
 
     fn open(item: &Path) -> Result<(PathBuf, fs::File)> {

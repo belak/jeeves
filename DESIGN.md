@@ -352,8 +352,24 @@ noticed here, so `sync` compares the folders of both libraries.
 Changes nothing and uses no network. It gives one summary per item; `fix`
 shows the details. An item with an error doesn't stop the others, here or in
 `fix`, but the exit code is 1. A folder below the given one that the user isn't
-allowed to read is left out with a warning. An item inside another one stops the
-command.
+allowed to read is left out with a warning, and so is one with a `.jeeves` folder but
+no lockfile, here and in `fix`. An item inside another one stops the command.
+
+In a synced library, it says what `sync` would do:
+
+- There is one line for each item that `sync` would change, in the words of its
+  review, which shows more with `sync --dry-run`. Errors and warnings are those of
+  `sync` too, including what an interrupted run left. It doesn't look for the encoder.
+- A path narrows this to the items in it, or the one that it is in. Errors of items that
+  aren't here yet are always shown.
+- If there is no library at `sync_from`, as when a disk isn't mounted, only the files
+  here are compared with their manifests. A warning says so, and the names of files that
+  were edited or deleted are listed. The exit code is only 1 if there is an error.
+  If the source is there but `sync` would refuse it, that is an error, and the files here
+  are checked in the same way.
+- It never keeps `sync` waiting for long, since it only locks the library while it reads the
+  manifests. If a `sync` is running then, or changed something by the end, it says that and
+  stops.
 
 ### rm
 
@@ -605,7 +621,8 @@ others from being [removed](#items-that-move-or-are-gone).
 What is done first frees space and folders for the rest: items are removed, then folders
 move, and then files are written.
 
-Nothing is written to the source, and neither is Jeeves's cache if that is in there.
+Nothing is written to the source. Jeeves's cache is only read, by `status` too, if it is in
+any library, such as the one here or one further up a chain.
 An item is locked while it is read, and while each of its files is copied to staging or
 converted, in a way that lets others read it too. A command that changes the item, such
 as `fix`, waits up to five seconds for that lock, and then fails for this item. That can
@@ -625,7 +642,11 @@ crash, only the folders made for it are removed. Finished items are left as they
 Only one `sync` can run in a synced library at a time, including a dry run and the time
 spent at the question.
 
-Not built yet: syncing from a synced library.
+`.jeeves/syncing` is there from the first change until a run gets to its end, also if some
+items failed. The next `sync` that gets to its end removes it. `.jeeves/failed.toml` lists
+the items of the source that have an error, with their content if that is known, and
+folders there that could hold an item without being one. Both are for libraries that
+[sync from this one](#manifests).
 
 #### Updates
 
@@ -835,8 +856,54 @@ music (FLAC) -> music-mp3 (MP3) -> iPod
 
 - `sync` only looks at the library named in `sync_from`. It never follows that
   library's own `sync_from`, so update `music-mp3` first, then the devices.
-- Field values come from the manifest of the library being read, so the archive
-  doesn't have to be available.
+- Field values, `[names]` overrides, covers, and ReplayGain come from the manifests of the
+  library being read, so the archive doesn't have to be available. Names come from the
+  templates here. Only what is in a manifest there is an item.
+- MP3s are copied, and only get other tags if `[sync]` asks for that. FLACs can be
+  converted here. A file that was converted there is never converted again, so if
+  `convert` names something else here, a warning says that it has no effect on those.
+- The manifest here has the `source`, `made`, and `encoder` of the one there. So a file has
+  the same identity as if it was made from the archive, and `source` isn't the content of
+  the file that it was copied from. An item is still the same one when the archive renames
+  it, when the library between is made again from nothing, and when `sync_from` is changed
+  from one of them to the other. If an MP3 there was made again from the same FLAC with the
+  same `convert`, it isn't copied again, although its own hash can be another one. With
+  another `convert`, it is.
+- `cover_size` makes covers smaller from those embedded there, which can be small already.
+  They never get larger. `cover_file` copies the cover file that `sync` made there. If it
+  isn't set there, a warning says that there is nothing to copy.
+- All rules about items that [move or are gone](#items-that-move-or-are-gone) are the same.
+  What an item with an error could hold is what its manifest says. The one difference is an
+  item that has no manifest there, but whose folder is still there. If the folder has no media
+  at any depth, only files of the user were left in it, so the item is gone. If there is any,
+  or a link or something that can't be read, the item is kept with a warning, since a lost
+  manifest looks the same.
+- An item that the library there couldn't get itself isn't gone, so `failed.toml` there
+  counts like an item with an error. It is passed on to the next library.
+- A library that was made again from nothing doesn't know what was in the archive before. So
+  `failed.toml` also lists these folders of an archive, with `folder = true`. They only keep
+  whole items from being removed, not single files:
+  - One that can't be read, except `lost+found` at the top. Nobody knows what it holds, so no
+    items are removed.
+  - One with media that isn't an item or in one, since it can have lost its `.jeeves` folder.
+    It keeps the items that have any content in common with its files. Files that are damaged
+    are left out, and if one can't be read, no items are removed.
+- Some of what keeps an item when syncing from the archive itself is lost if the library
+  between was made again from nothing in the meantime. It can't be told apart from ordinary
+  leftovers, which would keep items from being removed for good:
+  - A folder that is empty, or a link, as when a disk isn't mounted. Mount all disks of the
+    archive before making a library again.
+  - A folder that lost its `.jeeves` folder, and has none of the item's media any more, or
+    only damaged files.
+  - A folder that lost its manifest in a synced library, for the ones after the next. A `sync`
+    in the library that lost it finds the folder in the way, and lists the item.
+- The size and time of each file there must be those in the manifest. If one isn't, or is
+  missing, that is an error for the item, which says to run `sync` there first. An MP3
+  that is damaged although its size and time are right is noticed when it is copied.
+- A library whose own last `sync` was interrupted is refused, since it looks like one that
+  lost items. So is one that is being synced. It is locked while it is read, and from the
+  answer to the question until the end, but not at the question itself. A `sync` there waits
+  up to five seconds for that.
 
 ## Music
 
@@ -1276,7 +1343,8 @@ Core only compares the values as text. Kinds that can only be copied leave both 
 - `convert` makes a file, and reads it to make sure that it is whole.
 
 `sync_settings` lists what `[sync]` can hold, each a flag or a number in a range, with
-the line that `init --from` offers. `adapt` then changes the item as `complete` left it
+the line that `init --from` offers. `needs_source` marks one that copies what a synced
+library only has with the same setting. `adapt` then changes the item as `complete` left it
 to what these settings ask for, and returns files to put beside its own. It isn't
 called if none are set. It runs once for the review, where the hash of new content is
 enough and can be cached, and again to write it. Kinds without settings leave both out.
@@ -1462,6 +1530,10 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   leaves each item complete, absent, or for the next one to finish.
 - **Updates:** a synced library that was updated is the same as a new one. Changes to
   metadata, names, folders, and covers never run an encoder.
+- **Chains:** a device that is synced from a synced library is the same as one synced from
+  the archive, which isn't needed for that. Nothing is lost while the library between is
+  half done, or if it was made again while a folder of the archive couldn't be read. The
+  [exceptions](#manifests) are folders that look like ordinary leftovers.
 - **Removals:** nothing is removed here unless the review named it and the source is
   surely the right one. Files that Jeeves didn't make always stay. Random changes,
   errors, and crashes end in the same library as a new sync.

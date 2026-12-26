@@ -14,6 +14,7 @@ use common::musicbrainz::Server;
 use common::synced::*;
 use common::{Library, MUSIC, snapshot};
 
+const DAP: [&str; 4] = ["-C", "../dap", "sync", "--yes"];
 const FOLDERS: [&str; 8] = ["m", "b", "c/d", "c/e", "é", "f", "g/h/i", "k"];
 const NAMES: [&str; 8] = ["P", "Q", "R", "S", "T", "U", "V", "Ö"];
 
@@ -56,6 +57,11 @@ impl World {
     fn new(seed: u64) -> Self {
         let library = Library::new(MUSIC);
         configure(&library, "ipod", "", "");
+        // A device that is synced from that one.
+        configure(&library, "dap", "", "");
+        let from = library.root.display().to_string();
+        let to = ipod_of(&library).display().to_string();
+        replace(&library, "../dap/.jeeves/library.toml", &from, &to);
         let mut world = World {
             library,
             random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
@@ -257,6 +263,65 @@ impl World {
         (ok, err)
     }
 
+    /// Syncs the device, which may be killed. While the library that it is from
+    /// is only half done, nothing can happen to it.
+    fn device(&mut self) {
+        if self.random.below(2) == 0 {
+            let at = 1 + self.random.below(40);
+            let mut command = self.library.command(&DAP);
+            command.env("JEEVES_CRASH_AT", at.to_string());
+            let out = command.output().unwrap();
+            self.log
+                .push(format!("kill of the device at {at}: {out:?}"));
+        }
+        let before = media(&self.library, "dap");
+        let half_done = self.library.exists("../ipod/.jeeves/syncing");
+        let out = self.library.command(&DAP).output().unwrap();
+        let mut err = String::from_utf8(out.stderr).unwrap();
+        if err.contains("isn't enough") {
+            err = Server::new().type_into(&self.library, &DAP[..3], "y\n");
+        }
+        self.log.push(format!(
+            "device: {err}{}",
+            String::from_utf8_lossy(&out.stdout)
+        ));
+        assert!(!err.contains("panicked"), "{:#?}", self.log);
+        let refused = err.contains("its own last sync was interrupted");
+        assert!(refused || !half_done, "{:#?}", self.log);
+        if refused {
+            // Only what was begun before can be finished.
+            if out.stdout.is_empty() {
+                let now = media(&self.library, "dap");
+                assert!(now == before, "{:#?}", self.log);
+            }
+            return;
+        }
+        // Notes in the folder of a removed item keep it on the device.
+        if err.contains("warning: kept") {
+            return;
+        }
+        assert!(!err.contains("error: "), "{:#?}", self.log);
+        self.assert_new("dap");
+    }
+
+    /// Checks that a synced library is the same as a new one.
+    fn assert_new(&self, dir: &str) {
+        let _ = fs::remove_dir_all(self.library.root.join("../new"));
+        let settings = format!("../{dir}/.jeeves/library.toml");
+        let settings = self.library.read(&settings);
+        self.library.write("../new/.jeeves/library.toml", settings);
+        let new = ["-C", "../new", "sync", "--yes"];
+        self.library.jeeves(&new).unwrap();
+        let state = |dir| {
+            let mut texts = manifests(&self.library, dir);
+            texts.sort();
+            let files = media(&self.library, dir).into_keys();
+            let files = files.filter(|path| !path.ends_with(".txt"));
+            (texts, files.collect::<Vec<_>>())
+        };
+        assert_eq!(state(dir), state("new"), "{:#?}", self.log);
+    }
+
     /// Syncs while some items have errors, or get them during the review. No
     /// copy of an album or a track that is still there can go.
     fn with_errors(&mut self) {
@@ -351,6 +416,9 @@ impl World {
             if self.random.below(3) == 0 {
                 self.change();
             }
+            if self.random.below(3) == 0 {
+                self.device();
+            }
         }
         // Notes can be in the way, until the user moves them.
         for _ in 0..4 {
@@ -370,20 +438,9 @@ impl World {
         let (ok, _) = self.sync();
         assert!(ok, "{:#?}", self.log);
 
-        let _ = fs::remove_dir_all(self.library.root.join("../new"));
-        let settings = self.library.read("../ipod/.jeeves/library.toml");
-        self.library.write("../new/.jeeves/library.toml", settings);
-        let new = ["-C", "../new", "sync", "--yes"];
-        self.library.jeeves(&new).unwrap();
-        let state = |dir| {
-            let mut texts = manifests(&self.library, dir);
-            texts.sort();
-            let files = media(&self.library, dir).into_keys();
-            let files = files.filter(|path| !path.ends_with(".txt"));
-            (texts, files.collect::<Vec<_>>())
-        };
-        assert_eq!(state("ipod"), state("new"), "{:#?}", self.log);
+        self.assert_new("ipod");
         assert_synced(&self.library);
+        self.device();
     }
 }
 

@@ -6,6 +6,8 @@ mod moves;
 mod pair;
 mod replace;
 mod revision;
+mod source;
+mod status;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -14,7 +16,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::apply::{Guard, create, difference, written_fields};
+use super::apply::{Guard, create, written_fields};
 use super::config::{
     DIR, FindKind, NameOverrides, Walked, library_path, toml_value,
 };
@@ -23,10 +25,9 @@ use super::files::{self, Stat, crash_point, exists, publish, rename_new};
 use super::folders;
 use super::import::copy;
 use super::manifest::{self, Added, COPY, Made, Manifest};
-use super::plan::plan_now;
 use super::{
-    Cache, ContentHash, Error, File, Item, Library, NewFile, Origin, Result,
-    Role, Schema, Target, Value, in_parallel, in_steps,
+    Cache, ContentHash, Error, Item, Library, NewFile, Origin, Result, Role,
+    Schema, Target, Value, in_parallel, in_steps,
 };
 use arrange::{Here, Place};
 pub use doubt::Reason;
@@ -34,7 +35,9 @@ use doubt::{Failed, Read, doubt};
 use moves::Move;
 use pair::{Known, Trace, pair, trace};
 use replace::{MANIFEST, NEW};
-use revision::{Revision, Use};
+use revision::{Revision, Use, differs};
+use source::{Listed, Upstream};
+pub use status::{Compared, look};
 
 /// The hold on a synced library that keeps others away, and what became of an
 /// interrupted run.
@@ -48,7 +51,12 @@ pub struct Claim<'a> {
     pub interrupted: Vec<PathBuf>,
     /// What is wrong with items that can't be finished.
     pub errors: Vec<Error>,
-    guard: Guard,
+    /// Whether nothing is changed.
+    dry_run: bool,
+    /// What is here, if that was read already.
+    present: Option<Present>,
+    /// `None` for `status`, which doesn't keep `sync` waiting.
+    guard: Option<Guard>,
 }
 
 /// What a synced library needs.
@@ -58,7 +66,7 @@ pub struct Sync<'a> {
     target: Option<&'static dyn Target>,
     /// The program that converts files. Only known if any need it.
     encoder: Option<String>,
-    source: Library,
+    source: Upstream,
     cache: Cache,
     wanted: Vec<Wanted>,
     /// The number of the next manifest.
@@ -89,8 +97,16 @@ pub struct Sync<'a> {
     /// Folders in the source that can't be read.
     pub unreadable: Vec<PathBuf>,
     /// What is wrong with single items.
-    pub errors: Vec<Error>,
-    _guard: Guard,
+    pub errors: Vec<Problem>,
+    /// Settings here that have no effect with this source.
+    pub useless: Vec<String>,
+    _guard: Option<Guard>,
+}
+
+/// What is wrong with an item, and its folder, if it is here already.
+pub struct Problem {
+    pub path: Option<PathBuf>,
+    pub error: Error,
 }
 
 /// An item as it should be in the synced library.
@@ -130,7 +146,15 @@ struct Original {
     path: PathBuf,
     stat: Stat,
     hash: ContentHash,
-    /// Whether it is converted, and not only copied.
+    /// The content that it was made from itself, if the source is a synced
+    /// library. Otherwise this is its own.
+    source: ContentHash,
+    /// How the file here is made from that: `COPY`, or what it was converted to,
+    /// here or before.
+    made: String,
+    /// The program that converted it before.
+    encoder: Option<String>,
+    /// Whether it is converted here, and not only copied.
     converts: bool,
 }
 
@@ -188,47 +212,62 @@ impl<'a> Claim<'a> {
     /// Also finishes what an interrupted run began, and cleans up after it,
     /// unless `dry_run` is set. That doesn't need the other library.
     pub fn take(library: &'a Library, dry_run: bool) -> Result<Self> {
-        let Some(from) = &library.sync_from else {
-            return Err(Error::invalid(
-                &library.root,
-                "not a synced library, since its library.toml has no \
-                 sync_from",
-            ));
-        };
+        let from = synced_from(library)?;
         let guard = Guard::take(&library.root)?;
         let root = &library.root;
-        let (mut finished, mut errors) = (Vec::new(), Vec::new());
-        let mut interrupted = Vec::new();
-        if dry_run {
-            for id in replace::list(root)? {
-                match replace::item(library, id) {
-                    Ok(path) => interrupted.push(path),
-                    Err(e) => errors.push(e),
-                }
-            }
-            let moves = moves::load(root)?.map(|journal| journal.moves);
-            let moves = moves.into_iter().flatten();
-            let moves = moves.filter(|item| item.from != item.to);
-            interrupted.extend(moves.map(|item| item.to));
+        let (finished, interrupted, errors) = if dry_run {
+            let (interrupted, errors) = find_interrupted(library)?;
+            (Vec::new(), interrupted, errors)
         } else {
             recover(root)?;
-            (finished, errors) = replace::recover(library)?;
+            let (mut finished, mut errors) = replace::recover(library)?;
             let (moved, stuck) = moves::recover(library)?;
             finished.extend(moved);
             errors.extend(stuck);
-        }
+            (finished, Vec::new(), errors)
+        };
         Ok(Claim {
             library,
             from,
             finished,
             interrupted,
             errors,
-            guard,
+            dry_run,
+            present: None,
+            guard: Some(guard),
         })
     }
 }
 
+fn synced_from(library: &Library) -> Result<&Path> {
+    library.sync_from.as_deref().ok_or_else(|| {
+        Error::invalid(
+            &library.root,
+            "not a synced library, since its library.toml has no sync_from",
+        )
+    })
+}
+
+/// The items whose changes were interrupted, and what is wrong with those that
+/// can't be finished.
+fn find_interrupted(library: &Library) -> Result<(Vec<PathBuf>, Vec<Error>)> {
+    let root = &library.root;
+    let (mut interrupted, mut errors) = (Vec::new(), Vec::new());
+    for id in replace::list(root)? {
+        match replace::item(library, id) {
+            Ok(path) => interrupted.push(path),
+            Err(e) => errors.push(e),
+        }
+    }
+    let moves = moves::load(root)?.map(|journal| journal.moves);
+    let moves = moves.into_iter().flatten();
+    let moves = moves.filter(|item| item.from != item.to);
+    interrupted.extend(moves.map(|item| item.to));
+    Ok((interrupted, errors))
+}
+
 /// What a synced library holds already.
+#[derive(Clone)]
 struct Present {
     known: Known,
     /// The items whose changes an interrupted run began, and that can't be
@@ -290,9 +329,8 @@ impl<'a> Sync<'a> {
         claim: Claim<'a>,
         from: Option<&Path>,
         find_kind: FindKind,
-        dry_run: bool,
     ) -> Result<Self> {
-        let library = claim.library;
+        let (library, dry_run) = (claim.library, claim.dry_run);
         if !library.kind.can_write() {
             return Err(Error::Other(
                 "this kind of library can't be synced yet".into(),
@@ -304,23 +342,28 @@ impl<'a> Sync<'a> {
             })?),
             None => None,
         };
-        let source =
-            open_source(library, from.unwrap_or(claim.from), find_kind)?;
-        let (walked, skipped) = walk(library, &source)?;
-        check_any(&source, &walked)?;
+        let from = from.unwrap_or(claim.from);
+        let mut source = Upstream::open(library, from, find_kind)?;
+        let reading = source.hold()?;
+        source.load()?;
+        let (walked, skipped) = source.walk(library)?;
+        check_any(&source.library, &walked)?;
         let mut cache = Cache::open();
-        cache.keep_out_of(&source.root);
+        cache.keep_out_of_libraries();
         let Present {
             known,
             interrupted,
             next,
-        } = Present::load(library)?;
+        } = match claim.present {
+            Some(present) => present,
+            None => Present::load(library)?,
+        };
 
         let mut sync = Sync {
             library,
             target,
             encoder: None,
-            source,
+            useless: source.useless(library),
             cache,
             wanted: Vec::new(),
             next,
@@ -330,20 +373,24 @@ impl<'a> Sync<'a> {
             same: Vec::new(),
             contents: Vec::new(),
             absent: Vec::new(),
-            failed: Vec::new(),
+            failed: source.failed.clone(),
             kept: Vec::new(),
             held: None,
             skipped,
             unreadable: walked.unreadable.clone(),
             walked,
+            source,
             errors: Vec::new(),
             _guard: claim.guard,
         };
         let read = sync.read_source()?;
-        let pairs = pair(&sync.source, &sync.walked, &read, &sync.known)?;
+        let pairs =
+            pair(&sync.source.library, &sync.walked, &read, &sync.known)?;
+        // The rest takes longer, and is about the files here.
+        drop(reading);
         if pairs.is_other {
             return Err(Error::invalid(
-                &sync.source.root,
+                &sync.source.library.root,
                 "has none of the items that were synced before, or anything \
                  that they hold, so it may be the wrong library. To sync from \
                  it anyway, use a new synced library",
@@ -364,25 +411,38 @@ impl<'a> Sync<'a> {
 
         let mut errors = Vec::new();
         sync.collect(read, olds, &pairs.known, &mut errors);
-        for removal in removals {
+        for (id, removal) in gone.iter().zip(removals) {
             match removal {
                 Ok(removal) => sync.removals.push(removal),
-                Err(e) => errors.push(e),
+                Err(error) => errors.push(sync.problem(*id, error)),
             }
         }
         sync.removals
             .sort_by(|a, b| a.old.folder().cmp(b.old.folder()));
         sync.arrange(&mut errors);
         sync.save_unasked(dry_run, &mut errors)?;
+        let is_done = sync.wanted.is_empty() && sync.removals.is_empty();
+        if !dry_run && is_done {
+            let mut failed = sync.failed.clone();
+            failed.extend(sync.unknown_folders()?);
+            doubt::save(&library.root, failed)?;
+            // What an interrupted run left out was done by now.
+            if interrupted.is_empty() {
+                set_complete(&library.root)?;
+            }
+        }
         sync.errors = errors;
-        sync.find_encoder()?;
+        // Without a guard, nothing is going to be converted.
+        if sync._guard.is_some() {
+            sync.find_encoder()?;
+        }
         Ok(sync)
     }
 
     /// Reads every item in the source.
     fn read_source(&self) -> Result<Vec<Read>> {
         let items = &self.walked.items;
-        let what = format!("reading {}", self.source.root.display());
+        let what = format!("reading {}", self.source.library.root.display());
         in_parallel(&what, items.len(), |i| Ok(self.read_item(&items[i])))
     }
 
@@ -434,6 +494,7 @@ impl<'a> Sync<'a> {
                 self.failed.push(Failed {
                     item: item.clone(),
                     content: read.content.clone(),
+                    is_folder: false,
                 });
             }
         }
@@ -441,14 +502,15 @@ impl<'a> Sync<'a> {
 
     /// Reads the copies of items that are gone from the source.
     fn read_removals(&self, gone: &[u64]) -> Result<Vec<Result<Removal>>> {
-        let root = &self.library.root;
+        let library = self.library;
+        let root = &library.root;
         let what = format!("reading {}", root.display());
         in_parallel(&what, gone.len(), |i| {
             let old = &self.known[&gone[i]];
             let removal = || {
                 // Nothing behind a link is read, or removed later.
                 check_above(root, &old.item.path.join("x"))?;
-                let old = Revision::gone(self, gone[i], old)?;
+                let old = Revision::gone(library, gone[i], old)?;
                 let others = old.others()?;
                 Ok(Removal { old, others })
             };
@@ -476,7 +538,7 @@ impl<'a> Sync<'a> {
     fn find_absent(&mut self, gone: &[u64]) -> Result<()> {
         for id in gone.iter().chain(self.relinks.keys()) {
             let from = Path::new(&self.known[id].source);
-            let trace = trace(&self.source, &self.walked, from)?;
+            let trace = trace(&self.source.library, &self.walked, from)?;
             if matches!(trace, Trace::Nothing | Trace::EmptyAbove(_)) {
                 self.absent.push((from.to_owned(), trace));
             }
@@ -490,12 +552,28 @@ impl<'a> Sync<'a> {
         read: Vec<Read>,
         olds: Vec<Result<Option<Revision>>>,
         ids: &[Option<u64>],
-        errors: &mut Vec<Error>,
+        errors: &mut Vec<Problem>,
     ) {
-        for ((read, old), id) in read.into_iter().zip(olds).zip(ids) {
+        let items = self.walked.items.clone();
+        for (((read, old), id), item) in
+            read.into_iter().zip(olds).zip(ids).zip(items)
+        {
             match (read.wanted, old) {
-                (Err(e), _) => errors.push(e),
-                (Ok(wanted), Err(e)) => self.fail(&wanted, e, errors),
+                (Err(error), _) => {
+                    // It can be known here although it has no pair now.
+                    let mut here = self.known.values();
+                    let here = here.find(|m| Path::new(&m.source) == item);
+                    let path = here.map(|manifest| manifest.item.path.clone());
+                    errors.push(Problem { path, error });
+                }
+                (Ok(wanted), Err(e)) => {
+                    self.fail(&wanted, e, errors);
+                    // It is here, although it couldn't be compared.
+                    if let (Some(id), Some(last)) = (id, errors.last_mut()) {
+                        let path = &self.known[id].item.path;
+                        last.path = Some(path.clone());
+                    }
+                }
                 // It was interrupted.
                 (Ok(_), Ok(None)) if id.is_some() => {}
                 (Ok(mut wanted), Ok(old)) => {
@@ -511,7 +589,7 @@ impl<'a> Sync<'a> {
     fn save_unasked(
         &mut self,
         dry_run: bool,
-        errors: &mut Vec<Error>,
+        errors: &mut Vec<Problem>,
     ) -> Result<()> {
         let root = &self.library.root;
         let records = self.set_aside()?;
@@ -554,7 +632,7 @@ impl<'a> Sync<'a> {
             let old = &self.known[&id(&item)];
             let unreadable = &self.walked.unreadable;
             match doubt(&self.failed, unreadable, &content(old), true) {
-                Some(why @ Reason::Shared(_)) => {
+                Some(why @ (Reason::Shared(_) | Reason::Stray(_))) => {
                     self.kept.push((old.item.path.clone(), why));
                 }
                 // It goes for all of them. Only the source can be why, so this
@@ -568,17 +646,34 @@ impl<'a> Sync<'a> {
 
     /// Reports what is wrong with an item, which can keep others from being
     /// removed.
-    fn fail(&mut self, wanted: &Wanted, e: Error, errors: &mut Vec<Error>) {
-        errors.push(e);
+    fn fail(
+        &mut self,
+        wanted: &Wanted,
+        error: Error,
+        errors: &mut Vec<Problem>,
+    ) {
+        let path = wanted.old.as_ref().map(|old| old.folder().to_owned());
+        errors.push(Problem { path, error });
         self.failed.push(Failed {
             item: wanted.from.clone(),
             content: Some(wanted.content()),
+            is_folder: false,
         });
+    }
+
+    fn unknown_folders(&self) -> Result<Vec<Failed>> {
+        doubt::folders(&self.source.library, &self.cache, &self.walked)
+    }
+
+    /// What is wrong with an item that is here.
+    fn problem(&self, id: u64, error: Error) -> Problem {
+        let path = self.known.get(&id).map(|item| item.item.path.clone());
+        Problem { path, error }
     }
 
     /// Works out which folder each item gets. Drops the items that can't have
     /// theirs, and keeps what those could be.
-    fn arrange(&mut self, errors: &mut Vec<Error>) {
+    fn arrange(&mut self, errors: &mut Vec<Problem>) {
         loop {
             self.check_sources(errors);
             // What is held back keeps its folder in the source too.
@@ -643,7 +738,7 @@ impl<'a> Sync<'a> {
     /// Keeps what could be of an item with an error, or in a folder that can't be
     /// read: items that would be removed, and those that would give up content.
     /// Returns whether there were any.
-    fn hold_back(&mut self, errors: &mut Vec<Error>) -> bool {
+    fn hold_back(&mut self, errors: &mut Vec<Problem>) -> bool {
         let before = (self.wanted.len(), self.removals.len());
         loop {
             let count = self.wanted.len();
@@ -683,7 +778,7 @@ impl<'a> Sync<'a> {
 
     /// Drops items whose folder in the source is still that of another one here,
     /// since no two manifests can have the same.
-    fn check_sources(&mut self, errors: &mut Vec<Error>) {
+    fn check_sources(&mut self, errors: &mut Vec<Problem>) {
         let removed: HashSet<_> =
             self.removals.iter().map(|item| item.old.id).collect();
         let stays = self.known.iter().filter(|(id, _)| {
@@ -742,6 +837,11 @@ impl<'a> Sync<'a> {
         let text = manifest.to_text(self.library.kind.schema());
         let root = &self.library.root;
         files::write_small(root, &manifest::path(root, id), &text)
+    }
+
+    /// Whether setting `convert` could make a difference.
+    pub fn could_convert(&self) -> bool {
+        self.library.convert.is_none() && self.source.library.convert.is_none()
     }
 
     /// The `[sync]` settings that are set, as they are written.
@@ -819,31 +919,57 @@ impl<'a> Sync<'a> {
     pub fn run(mut self) -> Result<Outcome> {
         let root = &self.library.root;
         let mut errors = Vec::new();
+        // It can have been synced itself since the review.
+        let _reading = self.source.hold()?;
+        let failed = std::mem::take(&mut self.source.failed);
+        self.source.load()?;
+        if self.source.failed != failed {
+            return Err(Error::Changed(self.source.library.root.clone()));
+        }
         self.check_again(&mut errors)?;
         let kept = self.kept.len();
         self.arrange(&mut errors);
         for (path, reason) in self.kept.drain(kept..) {
             let problem = format!("wasn't removed, since {}", reason.problem());
-            errors.push(Error::invalid(&path, problem));
+            let error = Error::invalid(&path, problem);
+            errors.push(Problem {
+                path: Some(path),
+                error,
+            });
         }
         let staging = files::create_staging(root)?;
+        files::write_small(root, &incomplete(root), "")?;
         let manifests = manifest::folder(root);
         fs::create_dir_all(&manifests).map_err(|e| Error::io(&manifests, e))?;
         let removed = self.remove(&staging, &mut errors);
         let moved = self.relocate(&mut errors)?;
         let (made, failed) = self.make_all(&staging)?;
-        errors.extend(failed);
+        let mut left = std::mem::take(&mut self.failed);
+        left.extend(self.unknown_folders()?);
+        let mut problems = Vec::new();
+        for (i, e) in failed {
+            let wanted = &self.wanted[i];
+            left.push(Failed {
+                item: wanted.from.clone(),
+                content: Some(wanted.content()),
+                is_folder: false,
+            });
+            problems.push(e);
+        }
         files::clear_staging(root)?;
+        doubt::save(root, left)?;
+        set_complete(root)?;
+        let errors = errors.into_iter().map(|problem| problem.error);
         Ok(Outcome {
             synced: moved + made,
             removed,
-            errors,
+            errors: errors.chain(problems).collect(),
         })
     }
 
     /// Checks what the removals and moves are based on again.
-    fn check_again(&mut self, errors: &mut Vec<Error>) -> Result<()> {
-        let (library, source) = (self.library, &self.source);
+    fn check_again(&mut self, errors: &mut Vec<Problem>) -> Result<()> {
+        let (library, source) = (self.library, &self.source.library);
         // Which item is which one here depends on what all of them hold, so
         // without one of them nothing is certain.
         let depends = !self.removals.is_empty()
@@ -854,7 +980,7 @@ impl<'a> Sync<'a> {
             if !exists(&library_path(&source.root))? {
                 return changed();
             }
-            let (now, _) = walk(library, source)?;
+            let (now, _) = self.source.walk(library)?;
             if now != self.walked {
                 return changed();
             }
@@ -913,7 +1039,7 @@ impl<'a> Sync<'a> {
     }
 
     /// Removes the items that are gone from the source. Returns how many.
-    fn remove(&mut self, staging: &Path, errors: &mut Vec<Error>) -> usize {
+    fn remove(&mut self, staging: &Path, errors: &mut Vec<Problem>) -> usize {
         let mut count = 0;
         let mut failed = false;
         for Removal { old, .. } in std::mem::take(&mut self.removals) {
@@ -934,8 +1060,8 @@ impl<'a> Sync<'a> {
                     self.known.remove(&old.id);
                     count += 1;
                 }
-                Err(e) => {
-                    errors.push(e);
+                Err(error) => {
+                    errors.push(self.problem(old.id, error));
                     failed = true;
                 }
             }
@@ -949,7 +1075,7 @@ impl<'a> Sync<'a> {
 
     /// Moves folders, and saves which one in the source each item has by now.
     /// Returns how many items had nothing else to do.
-    fn relocate(&mut self, errors: &mut Vec<Error>) -> Result<usize> {
+    fn relocate(&mut self, errors: &mut Vec<Problem>) -> Result<usize> {
         let to = self.wanted.iter().filter(|wanted| wanted.moves());
         let mut to: HashMap<_, _> = to
             .filter_map(|wanted| Some((wanted.old.as_ref()?.id, &wanted.to)))
@@ -975,7 +1101,7 @@ impl<'a> Sync<'a> {
         let mut failed = HashSet::new();
         for (id, e) in moved.errors {
             failed.insert(id);
-            errors.push(e);
+            errors.push(self.problem(id, e));
         }
 
         let mut done = 0;
@@ -1021,8 +1147,8 @@ impl<'a> Sync<'a> {
     }
 
     /// Makes or updates the items. Returns how many worked, and what went wrong
-    /// with the others.
-    fn make_all(&self, staging: &Path) -> Result<(usize, Vec<Error>)> {
+    /// with the others, by their places.
+    fn make_all(&self, staging: &Path) -> Result<(usize, Vec<(usize, Error)>)> {
         let root = &self.library.root;
         // A new one each time, since a program that an interrupted run started
         // may still be writing.
@@ -1099,7 +1225,8 @@ impl<'a> Sync<'a> {
         let total = results.len();
         let errors: Vec<_> = results
             .iter()
-            .filter_map(|result| lock(result).take()?.err())
+            .enumerate()
+            .filter_map(|(i, result)| Some((i, lock(result).take()?.err()?)))
             .collect();
         Ok((total - errors.len(), errors))
     }
@@ -1187,7 +1314,7 @@ impl<'a> Sync<'a> {
         {
             return self.retag(begun, n, old.copy(i), &to);
         }
-        let reading = Guard::share(&self.source.root.join(from))?;
+        let reading = self.source.share(from)?;
         original.check_unchanged()?;
         let converts = self.target.filter(|_| original.converts);
         let write = |from: &Path| {
@@ -1224,25 +1351,37 @@ impl<'a> Sync<'a> {
         // The source isn't needed any more, so `fix` can go on there.
         drop(reading);
 
-        let differs = || self.differs(item, file, &hash, &to);
+        let differs = || differs(library.kind, item, file, &hash, &to);
         let mut written = converts.is_some();
-        if !written && differs()?.is_some() {
-            write(&to)?;
-            written = true;
-        }
-        if written {
-            crash_point();
-            if let Some(name) = differs()? {
-                return Err(not_written(&original.path, &name));
+        let mut finish = || {
+            if !written && differs()?.is_some() {
+                write(&to)?;
+                written = true;
             }
-            sync_file(&to)?;
+            if written {
+                crash_point();
+                if let Some(name) = differs()? {
+                    return Err(not_written(&original.path, &name));
+                }
+                sync_file(&to)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = finish() {
+            if converts.is_none() {
+                self.source.check_content(from, &original.path, &hash)?;
+            }
+            return Err(e);
         }
         let stat = Stat::of(&to)?;
         Ok(Made {
-            source: original.hash.clone(),
+            source: original.source.clone(),
             hash,
-            made: self.made(original).to_owned(),
-            encoder: converts.and(self.encoder.clone()),
+            made: original.made.clone(),
+            encoder: match converts {
+                Some(_) => self.encoder.clone(),
+                None => original.encoder.clone(),
+            },
             size: stat.size,
             modified: stat.modified,
         })
@@ -1260,14 +1399,14 @@ impl<'a> Sync<'a> {
         let (item, from) = (&wanted.item, &wanted.from);
         let (file, original) = (&item.files[n], &wanted.files[n]);
         copy(&here, to)?;
-        let reading = Guard::share(&self.source.root.join(from))?;
+        let reading = self.source.share(from)?;
         original.check_unchanged()?;
         let fields = written_fields(kind, item, file);
         kind.write_synced(&original.path, to, &fields, &file.extra)?;
         original.check_unchanged()?;
         drop(reading);
         crash_point();
-        if let Some(name) = self.differs(item, file, &made.hash, to)? {
+        if let Some(name) = differs(kind, item, file, &made.hash, to)? {
             if kind.hash(&here)?.hash != made.hash {
                 return Err(Error::invalid(
                     &here,
@@ -1355,27 +1494,6 @@ impl<'a> Sync<'a> {
         }
         Ok(())
     }
-
-    /// The first thing in a file here that isn't as in the item.
-    fn differs(
-        &self,
-        item: &Item,
-        file: &File,
-        hash: &ContentHash,
-        path: &Path,
-    ) -> Result<Option<String>> {
-        let kind = self.library.kind;
-        let data = kind.read_synced(path)?;
-        difference(kind, item, file, hash, path, data)
-    }
-
-    /// What the manifest says about how a file is made.
-    fn made(&self, file: &Original) -> &str {
-        match &self.library.convert {
-            Some(format) if file.converts => format,
-            _ => COPY,
-        }
-    }
 }
 
 /// A step towards making the items.
@@ -1444,24 +1562,30 @@ impl Wanted {
     fn read(
         library: &Library,
         target: Option<&dyn Target>,
-        source: &Library,
+        source: &Upstream,
         cache: &Cache,
         from: &Path,
         writing: bool,
     ) -> Result<Self> {
         utf8(from)?;
-        let _reading = Guard::share(&source.root.join(from))?;
-        let plan = plan_now(source, cache, from)?;
-        let mut item = plan.desired;
+        let _reading = source.share(from)?;
+        let Listed {
+            mut item,
+            mut names,
+            mut files,
+            others,
+            new,
+            settings,
+        } = source.read(cache, from)?;
         let mut added = Vec::new();
         if !library.sync.is_empty() {
-            let paths = plan.files.iter().map(|found| found.path.clone());
+            let paths = files.iter().map(|file| file.path.clone());
             let origin = Origin {
-                dir: &source.root.join(from),
+                dir: &source.library.root.join(from),
                 files: &paths.collect::<Vec<_>>(),
-                others: &plan.others,
-                new: &plan.new,
-                settings: &plan.settings,
+                others: &others,
+                new: &new,
+                settings: &settings,
                 writing,
                 cache,
             };
@@ -1475,26 +1599,22 @@ impl Wanted {
             added.sort_by(|a, b| a.name.cmp(&b.name));
         }
         tidy(&mut item, library.kind.schema());
-        let mut files = Vec::new();
-        for (found, file) in plan.files.into_iter().zip(&mut item.files) {
-            let ext = target.and_then(|target| target.extension(&found.path));
-            let original = Original {
-                path: found.path,
-                stat: found.stat,
-                hash: found.hash,
-                converts: ext.is_some(),
-            };
+        for (original, file) in files.iter_mut().zip(&mut item.files) {
+            // One that was converted before stays what it is.
+            let target = target.filter(|_| original.made == COPY);
+            let ext = target.and_then(|t| t.extension(&original.path));
             if let (Some(target), Some(ext)) = (target, ext) {
                 target
                     .check_source(&original.path)
                     .map_err(|e| e.within(&original.name(from)))?;
+                original.converts = true;
+                original.made = library.convert.clone().unwrap_or_default();
                 // It gets its new name with this extension.
                 let name = Path::new(&file.name).with_extension(ext);
                 file.name = name.to_string_lossy().into_owned();
             }
-            files.push(original);
         }
-        library.names.apply(&mut item, &plan.names).map_err(|e| {
+        library.names.apply(&mut item, &names).map_err(|e| {
             Error::invalid(
                 from,
                 format!(
@@ -1506,7 +1626,6 @@ impl Wanted {
         let bytes = added.iter().map(|new| new.data.bytes.as_deref());
         let sizes = bytes.map(|bytes| bytes.map_or(0, <[u8]>::len) as u64);
         let added_sizes = sizes.collect();
-        let mut names = plan.names;
         names.files.retain(|_, fields| !fields.is_empty());
         Ok(Wanted {
             from: from.to_owned(),
@@ -1582,15 +1701,14 @@ impl Wanted {
         self.item == other.item
             && self.names == other.names
             && self.added == other.added
-            && self.hashes().eq(other.hashes())
-    }
-
-    fn hashes(&self) -> impl Iterator<Item = &ContentHash> {
-        self.files.iter().map(|file| &file.hash)
+            && self.files.len() == other.files.len()
+            && self.files.iter().zip(&other.files).all(|(a, b)| {
+                (&a.hash, &a.source, &a.made) == (&b.hash, &b.source, &b.made)
+            })
     }
 
     fn content(&self) -> Vec<String> {
-        sorted(self.hashes())
+        sorted(self.files.iter().map(|file| &file.source))
     }
 }
 
@@ -1682,30 +1800,6 @@ fn check_above(root: &Path, path: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Opens the library to sync from.
-fn open_source(
-    library: &Library,
-    from: &Path,
-    find_kind: FindKind,
-) -> Result<Library> {
-    if !exists(from)? {
-        return Err(Error::invalid(
-            from,
-            "the library to sync from isn't there, so mount it, or use \
-             --from if it is somewhere else",
-        ));
-    }
-    let source = library.open_source(from, find_kind)?;
-    if source.sync_from.is_some() {
-        return Err(Error::invalid(
-            &source.root,
-            "is a synced library itself, and syncing from one isn't \
-             built yet",
-        ));
-    }
-    Ok(source)
 }
 
 /// Checks that the source has any items.
@@ -1805,6 +1899,25 @@ fn next(root: &Path, ids: &[u64]) -> Result<u64> {
 /// Whether the item of a manifest is still in staging.
 fn unfinished(root: &Path, id: u64) -> Result<bool> {
     exists(&built(&files::staging(root).join(id.to_string())))
+}
+
+/// A file that is there while `sync` changes the library, and after that if it
+/// didn't get to the end.
+fn incomplete(root: &Path) -> PathBuf {
+    root.join(DIR).join("syncing")
+}
+
+fn is_incomplete(root: &Path) -> Result<bool> {
+    exists(&incomplete(root))
+}
+
+fn set_complete(root: &Path) -> Result<()> {
+    let path = incomplete(root);
+    if is_incomplete(root)? {
+        fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
+        files::sync_dir(&root.join(DIR));
+    }
+    Ok(())
 }
 
 /// Cleans up after a run that was interrupted. An item that didn't get to its

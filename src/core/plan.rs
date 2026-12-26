@@ -309,16 +309,67 @@ pub(super) fn hashes(
     let mut hashes = Vec::new();
     for (name, path) in found {
         let stat = Stat::of(&path)?;
-        hashes.push(match library.kind.read(&path)?.hash {
-            FileHash::Quick(hash) => hash,
-            FileHash::Slow => match cache.get(&dir, &name, &stat) {
-                Some(hash) => hash,
-                None => library.kind.hash(&path)?.hash,
-            },
-            FileHash::Unstable => return Ok(None),
-        });
+        match hash(library, cache, &dir, (&name, &path), &stat)? {
+            Some(hash) => hashes.push(hash),
+            None => return Ok(None),
+        }
     }
     Ok(Some(hashes))
+}
+
+/// The hash of a file in `dir`, or `None` if it can't tell.
+fn hash(
+    library: &Library,
+    cache: &Cache,
+    dir: &Path,
+    (name, path): (&str, &Path),
+    stat: &Stat,
+) -> Result<Option<ContentHash>> {
+    Ok(match library.kind.read(path)?.hash {
+        FileHash::Quick(hash) => Some(hash),
+        FileHash::Slow => match cache.get(dir, name, stat) {
+            Some(hash) => Some(hash),
+            None => Some(library.kind.hash(path)?.hash),
+        },
+        FileHash::Unstable => None,
+    })
+}
+
+/// The content of the media in a folder that isn't an item. Files that aren't
+/// what their names say are left out, but not being able to read one is an error.
+pub(super) fn stray_hashes(
+    library: &Library,
+    cache: &Cache,
+    folder: &Path,
+) -> Result<Vec<ContentHash>> {
+    let dir = library.root.join(folder);
+    let mut hashes = Vec::new();
+    for (name, path) in list(&dir)? {
+        let is_file = fs::symlink_metadata(&path)
+            .map_err(|e| Error::io(&path, e))?
+            .is_file();
+        let hidden = name.starts_with('.');
+        if hidden || !is_file || !library.kind.is_media(&name) {
+            continue;
+        }
+        // Reading a damaged one can fail in many ways, and this only if the
+        // user can't read it.
+        fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
+        let stat = Stat::of(&path)?;
+        match hash(library, cache, &dir, (&name, &path), &stat) {
+            Ok(Some(hash)) => hashes.push((name, stat, hash)),
+            Ok(None) => {}
+            // The system says so, as with a failing disk.
+            Err(Error::Io { path, source })
+                if source.raw_os_error().is_some() =>
+            {
+                return Err(Error::Io { path, source });
+            }
+            Err(_) => {}
+        }
+    }
+    cache.put(&dir, &hashes);
+    Ok(hashes.into_iter().map(|(_, _, hash)| hash).collect())
 }
 
 /// What is in an item's folder, by name. The names are in NFC, since some

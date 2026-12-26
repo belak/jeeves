@@ -6,11 +6,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::core::{
-    self, Cache, Change, Claim, Draft, Error, Input, Length, Library, Plan,
-    Preview, Previews, Reason, Removal, Result, Source, Spool, Steps, apply,
-    chosen_cover, count, init as init_library, init_synced, plan, plan_shown,
-    printable, recover, render, render_changes, render_masked, render_previews,
-    size,
+    self, Cache, Change, Claim, Compared, Draft, Error, Input, Length, Library,
+    Plan, Preview, Previews, Problem, Reason, Removal, Result, Source, Spool,
+    Steps, apply, chosen_cover, count, init as init_library, init_synced, plan,
+    plan_shown, printable, recover, render, render_changes, render_masked,
+    render_previews, size,
 };
 use crate::kinds;
 
@@ -42,9 +42,7 @@ pub fn init(kind: Option<&str>, from: Option<&Path>) -> Result<bool> {
 pub fn status(paths: &[PathBuf]) -> Result<bool> {
     let library = Library::find(&paths[0], kinds::find)?;
     if library.sync_from.is_some() {
-        return Err(Error::Other(
-            "`status` isn't built yet for synced libraries".into(),
-        ));
+        return synced_status(&library, paths);
     }
     let items = items(&library, paths)?;
     let cache = Cache::open();
@@ -65,7 +63,12 @@ pub fn status(paths: &[PathBuf]) -> Result<bool> {
             }
         }
     }
-    let mut summary = count(items.len(), "item");
+    summarize(items.len(), outdated, failed);
+    Ok(failed == 0)
+}
+
+fn summarize(items: usize, outdated: usize, failed: usize) {
+    let mut summary = count(items, "item");
     if outdated > 0 {
         summary += &format!(", {outdated} out of date");
     }
@@ -73,6 +76,83 @@ pub fn status(paths: &[PathBuf]) -> Result<bool> {
         summary += &format!(", {}", count(failed, "error"));
     }
     println!("{summary}");
+}
+
+/// What `sync` would do to the items in `paths`, or what was done to their files
+/// if the source isn't there.
+fn synced_status(library: &Library, paths: &[PathBuf]) -> Result<bool> {
+    let mut within = Vec::new();
+    for path in paths {
+        within.push(library.relative(path)?);
+    }
+    // An item is also meant by a folder in it.
+    let covers = |item: &Path| {
+        let mut within = within.iter();
+        within.any(|dir| item.starts_with(dir) || dir.starts_with(item))
+    };
+    let look = core::look(library, &covers, kinds::find)?;
+    if look.is_incomplete {
+        eprintln!(
+            "warning: the last `sync` here was interrupted, so run it again"
+        );
+    }
+    let interrupted = look.interrupted.iter().filter(|path| covers(path));
+    let mut outdated =
+        interrupted.inspect(|path| warn_interrupted(path)).count();
+    look.errors.iter().for_each(report);
+    let mut failed = look.errors.len();
+    let mut items = look.items.iter().filter(|path| covers(path)).count();
+    // Those of items that aren't here yet have no path, and are always shown.
+    let mut report_all = |problems: &[Problem]| {
+        for Problem { path, error } in problems {
+            if path.as_deref().is_none_or(covers) {
+                report(error);
+                failed += 1;
+            }
+        }
+    };
+    match &look.compared {
+        Compared::Source(sync) => {
+            let steps = sync.steps().filter(|steps| {
+                covers(&steps.path) || steps.to.is_some_and(covers)
+            });
+            let (losses, others): (Vec<_>, Vec<_>) =
+                steps.partition(Steps::loses);
+            warn_sync(sync, &losses, &covers);
+            report_all(&sync.errors);
+            for steps in losses.iter().chain(&others) {
+                println!("{}", describe(library, steps));
+                items += usize::from(!steps.is_update && !steps.is_removed);
+            }
+            outdated += losses.len() + others.len();
+        }
+        Compared::Manifests {
+            error,
+            edits,
+            errors,
+        } => {
+            let from = library.sync_from.as_deref().unwrap_or(Path::new(""));
+            eprintln!(
+                "warning: only checked for changes made here, since this can't \
+                 be compared with the library it is from: {}",
+                show(from)
+            );
+            report_all(errors);
+            if let Some(e) = error {
+                report(e);
+                failed += 1;
+            }
+            for item in edits {
+                let (edited, deleted) = (&item.edited, &item.deleted);
+                let undone = undone(edited.len(), deleted.len());
+                println!("{}: changes made here ({undone})", show(&item.path));
+                show_names("edited here", edited);
+                show_names("deleted here", deleted);
+            }
+            outdated += edits.len();
+        }
+    }
+    summarize(items, outdated, failed);
     Ok(failed == 0)
 }
 
@@ -797,57 +877,24 @@ impl Sync {
             println!("finished interrupted changes: {}", show(path));
         }
         for path in &claim.interrupted {
-            eprintln!(
-                "warning: an earlier run was interrupted while changing it, \
-                 which the next `sync` finishes: {}",
-                show(path)
-            );
+            warn_interrupted(path);
         }
         claim.errors.iter().for_each(report);
         let ok = claim.errors.is_empty();
-        let sync = core::Sync::plan(claim, from, kinds::find, dry_run)?;
-        for path in &sync.skipped {
-            eprintln!(
-                "warning: not synced, since it is another library: {}",
-                show(path)
-            );
-        }
-        for (path, reason) in &sync.kept {
-            eprintln!("warning: {}: {}", keeping(reason), show(path));
-        }
-        match &sync.held {
-            Some(Reason::Unreadable(dir)) => eprintln!(
-                "warning: no items are removed, since this can't be read and \
-                 could hold one of those that seem to be gone: {}",
-                show(dir)
-            ),
-            Some(Reason::Unknown(item)) => eprintln!(
-                "warning: no items are removed, since this one has an error \
-                 and could be one of those that seem to be gone: {}",
-                show(item)
-            ),
-            _ => {}
-        }
-        sync.unreadable.iter().for_each(|dir| warn_unreadable(dir));
-        sync.errors.iter().for_each(report);
-        let ok = ok && sync.errors.is_empty();
-        let mut total = Totals::default();
+        let sync = core::Sync::plan(claim, from, kinds::find)?;
         // What loses something comes first, so that a long review can't hide it.
         let (losses, others): (Vec<_>, Vec<_>) =
             sync.steps().partition(Steps::loses);
-        for steps in losses.iter().filter(|steps| !steps.others.is_empty()) {
-            let names: Vec<_> =
-                steps.others.iter().map(|name| printable(name)).collect();
-            eprintln!(
-                "warning: the folder {} stays, since other files are in it: {}",
-                show(&steps.path),
-                names.join(", ")
-            );
-        }
+        warn_sync(&sync, &losses, &|_| true);
+        sync.errors
+            .iter()
+            .for_each(|problem| report(&problem.error));
+        let ok = ok && sync.errors.is_empty();
+        let mut total = Totals::default();
         let mut more = false;
         for steps in losses.iter().chain(&others) {
             let item = Totals::of(steps);
-            println!("{}: {}", show(&steps.path), item.text(&library, true));
+            println!("{}", describe(&library, steps));
             // All of them, if nothing of the item stays.
             let is_whole = steps.is_removed || steps.gives_up.is_some();
             let removed = match is_whole {
@@ -859,9 +906,7 @@ impl Sync {
                 (&steps.edited, "edited here"),
                 (&steps.deleted, "deleted here"),
             ] {
-                for name in names {
-                    println!("  {what}: {}", printable(name));
-                }
+                show_names(what, names);
             }
             if self.all || !more {
                 let mut changes = sync.changes(steps);
@@ -883,8 +928,7 @@ impl Sync {
         }
         println!("\n{}", total.summary(&library));
         let formats = library.kind.sync_formats();
-        if total.copied > 0 && library.convert.is_none() && !formats.is_empty()
-        {
+        if total.copied > 0 && sync.could_convert() && !formats.is_empty() {
             println!(
                 "files are copied as they are, because `convert` isn't set in \
                  library.toml"
@@ -932,6 +976,79 @@ impl Sync {
     }
 }
 
+fn warn_interrupted(path: &Path) {
+    eprintln!(
+        "warning: an earlier run was interrupted while changing it, which the \
+         next `sync` finishes: {}",
+        show(path)
+    );
+}
+
+/// Warnings about what isn't synced or removed. Those about one item here are
+/// left out unless `covers` returns true for it.
+fn warn_sync(
+    sync: &core::Sync,
+    losses: &[Steps],
+    covers: &dyn Fn(&Path) -> bool,
+) {
+    for text in &sync.useless {
+        eprintln!("warning: {}", printable(text));
+    }
+    for path in &sync.skipped {
+        eprintln!(
+            "warning: not synced, since it is another library: {}",
+            show(path)
+        );
+    }
+    for (path, reason) in sync.kept.iter().filter(|(path, _)| covers(path)) {
+        eprintln!("warning: {}: {}", keeping(reason), show(path));
+    }
+    match &sync.held {
+        Some(Reason::Unreadable(dir)) => eprintln!(
+            "warning: no items are removed, since this can't be read and \
+             could hold one of those that seem to be gone: {}",
+            show(dir)
+        ),
+        Some(Reason::Unknown(item)) => eprintln!(
+            "warning: no items are removed, since this one has an error \
+             and could be one of those that seem to be gone: {}",
+            show(item)
+        ),
+        _ => {}
+    }
+    sync.unreadable.iter().for_each(|dir| warn_unreadable(dir));
+    for steps in losses.iter().filter(|steps| !steps.others.is_empty()) {
+        let names: Vec<_> =
+            steps.others.iter().map(|name| printable(name)).collect();
+        eprintln!(
+            "warning: the folder {} stays, since other files are in it: {}",
+            show(&steps.path),
+            names.join(", ")
+        );
+    }
+}
+
+/// The line of the review about an item.
+fn describe(library: &Library, steps: &Steps) -> String {
+    let text = Totals::of(steps).text(library, true);
+    format!("{}: {text}", show(&steps.path))
+}
+
+fn show_names(what: &str, names: &[impl AsRef<str>]) {
+    for name in names {
+        println!("  {what}: {}", printable(name.as_ref()));
+    }
+}
+
+/// How many files were changed here.
+fn undone(edited: usize, deleted: usize) -> String {
+    let all = [(edited, "edited"), (deleted, "deleted")].into_iter();
+    let all = all.filter(|(n, _)| *n > 0);
+    all.map(|(n, what)| format!("{n} {what}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn capitalized(text: &str) -> String {
     let (first, rest) = text.split_at(1);
     first.to_uppercase() + rest
@@ -948,6 +1065,10 @@ fn keeping(reason: &Reason) -> String {
         Reason::Shared(item) => format!(
             "kept, since {} has an error, and some of the same content",
             show(item)
+        ),
+        Reason::Stray(dir) => format!(
+            "kept, since {} isn't an item, but has some of the same content",
+            show(dir)
         ),
         _ => "kept, since its folder is still in the library it is from, but \
               isn't an item any more"
@@ -1090,19 +1211,11 @@ impl Totals {
                 n => steps.push(format!("{what} {}", count(n, "other file"))),
             }
         }
-        let mut undone = Vec::new();
-        for (n, what) in [(self.edited, "edited"), (self.deleted, "deleted")] {
-            if n > 0 {
-                undone.push(format!("{n} {what}"));
-            }
-        }
+        let undone = undone(self.edited, self.deleted);
         let steps = steps.join(", ");
         match undone.is_empty() {
             true => steps,
-            false => format!(
-                "undo changes made here ({}): {steps}",
-                undone.join(", ")
-            ),
+            false => format!("undo changes made here ({undone}): {steps}"),
         }
     }
 
@@ -1212,12 +1325,20 @@ fn find(paths: &[PathBuf]) -> Result<(Library, BTreeSet<PathBuf>)> {
 
 fn items(library: &Library, paths: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
     let (mut items, mut unreadable) = (BTreeSet::new(), BTreeSet::new());
+    let mut unlocked = BTreeSet::new();
     for path in paths {
         let walked = library.items(path)?;
         items.extend(walked.items);
+        unlocked.extend(walked.unlocked);
         unreadable.extend(walked.unreadable);
     }
     unreadable.iter().for_each(|dir| warn_unreadable(dir));
+    for dir in unlocked {
+        eprintln!(
+            "warning: left out, since its .jeeves folder has no lock.toml: {}",
+            show(&dir)
+        );
+    }
     Ok(items)
 }
 

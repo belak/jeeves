@@ -50,6 +50,9 @@ pub struct Walked {
     pub nested: BTreeMap<PathBuf, PathBuf>,
     /// Folders with a `.jeeves` folder but no lockfile, which aren't items.
     pub unlocked: BTreeSet<PathBuf>,
+    /// Folders with media that aren't items, and aren't in one either. One of
+    /// those can be an item that lost its `.jeeves` folder.
+    pub stray: BTreeSet<PathBuf>,
     /// Folders that can't be read, so items in them aren't known.
     pub unreadable: Vec<PathBuf>,
 }
@@ -157,14 +160,20 @@ impl Library {
         Ok(source)
     }
 
+    /// The path of a folder from the root.
+    pub fn relative(&self, dir: &Path) -> Result<PathBuf> {
+        let dir = fs::canonicalize(dir).map_err(|e| Error::io(dir, e))?;
+        let relative = dir.strip_prefix(&self.root).map_err(|_| {
+            let root = self.root.display();
+            Error::invalid(&dir, format!("not in the library {root}"))
+        })?;
+        Ok(relative.to_owned())
+    }
+
     /// Finds the item holding `start`, or else the items below it. Paths
     /// are relative to the root.
     pub fn items(&self, start: &Path) -> Result<Walked> {
-        let start = fs::canonicalize(start).map_err(|e| Error::io(start, e))?;
-        let relative = start.strip_prefix(&self.root).map_err(|_| {
-            let root = self.root.display();
-            Error::invalid(&start, format!("not in the library {root}"))
-        })?;
+        let relative = &self.relative(start)?;
         let mut walked = Walked::default();
         for dir in relative.ancestors() {
             if self.is_item(dir)? {
@@ -180,6 +189,10 @@ impl Library {
                 format!("is an item inside another one, {outer}"),
             ));
         }
+        // The root of another library has no lockfile either.
+        let is_root =
+            |dir: &PathBuf| library_path(&self.root.join(dir)).is_file();
+        walked.unlocked.retain(|dir| !is_root(dir));
         Ok(walked)
     }
 
@@ -226,23 +239,36 @@ impl Library {
 
         let path = self.root.join(dir);
         // The library's own root has one too.
-        if !is_item && !dir.as_os_str().is_empty() && exists(&path.join(DIR))? {
+        let is_other = !is_item && !dir.as_os_str().is_empty();
+        let is_unlocked = is_other && exists(&path.join(DIR))?;
+        if is_unlocked {
             walked.unlocked.insert(dir.to_owned());
         }
-        let below = || {
+        let mut has_media = false;
+        let mut below = || {
             let mut names = Vec::new();
             for entry in fs::read_dir(&path)? {
                 let entry = entry?;
                 let name = entry.file_name();
                 let hidden = name.as_encoded_bytes().starts_with(b".");
-                if !hidden && entry.file_type()?.is_dir() {
+                if hidden {
+                    continue;
+                }
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
                     names.push(name);
+                } else if kind.is_file() {
+                    has_media |= self.kind.is_media(&name.to_string_lossy());
                 }
             }
             names.sort();
             Ok(names)
         };
-        for name in below().map_err(|e| Error::io(&path, e))? {
+        let names = below().map_err(|e| Error::io(&path, e))?;
+        if has_media && is_other && !is_unlocked && inside.is_none() {
+            walked.stray.insert(dir.to_owned());
+        }
+        for name in names {
             let inside = if is_item { Some(dir) } else { inside };
             let below = dir.join(name);
             let result = match enter(&below) {

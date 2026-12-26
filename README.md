@@ -78,7 +78,20 @@ An album that moves to another folder in either library also moves in the synced
 your own files in its folder. One that is gone from the library is removed, after the
 review has named it, but your own files stay. If it could still be there, as an album with
 an error or in a folder that can't be read, it is kept with a warning. `--yes` doesn't
-remove more than half of the albums at once, or replace all of their tracks. `status` doesn't work yet in synced libraries.
+remove more than half of the albums at once, or replace all of their tracks.
+
+`status` lists what `sync` would change. If the other library isn't there, it only checks
+whether the copies were edited or deleted.
+
+A synced library can be the source of others, so that albums are only converted once:
+
+```sh
+cd /Volumes/IPOD/Music
+jeeves init --from ~/music-mp3
+jeeves sync
+```
+
+Sync `~/music-mp3` first, since only that one is read, and not the library that it is from.
 
 ## Development
 

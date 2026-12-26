@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use super::super::config::{DIR, Walked};
@@ -207,7 +207,8 @@ fn by_folder(
 }
 
 /// Finds out what is left of an item's folder in the source. One that is only
-/// there to hold other items doesn't count.
+/// there to hold other items doesn't count, and in a synced library, neither does
+/// one without media. `sync` leaves those there, if they hold files of the user.
 pub fn trace(source: &Library, walked: &Walked, item: &Path) -> Result<Trace> {
     if walked.is_hidden(item) {
         return Ok(Trace::Hidden);
@@ -215,6 +216,12 @@ pub fn trace(source: &Library, walked: &Walked, item: &Path) -> Result<Trace> {
     let dir = source.root.join(item);
     let holds = |other: &PathBuf| other != item && other.starts_with(item);
     let read = || {
+        if source.sync_from.is_some() {
+            return Ok(match has_media(source, walked, item)? {
+                true => Trace::Folder,
+                false => Trace::Nothing,
+            });
+        }
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -258,6 +265,35 @@ pub fn trace(source: &Library, walked: &Walked, item: &Path) -> Result<Trace> {
         break;
     }
     Ok(Trace::Nothing)
+}
+
+/// Whether there could be media at any depth in a folder of a synced library, apart
+/// from other items. It can be from an item whose manifest was lost.
+fn has_media(
+    source: &Library,
+    walked: &Walked,
+    dir: &Path,
+) -> io::Result<bool> {
+    let entries = match fs::read_dir(source.root.join(dir)) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(true),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let (name, kind) = (entry.file_name(), entry.file_type()?);
+        let below = dir.join(&name);
+        let found = if kind.is_dir() {
+            let is_item = walked.items.binary_search(&below).is_ok();
+            name == DIR || !is_item && has_media(source, walked, &below)?
+        } else {
+            // A link can lead to anything.
+            kind.is_symlink() || source.kind.is_media(&name.to_string_lossy())
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a folder is at `path`, or `None` if nothing is.

@@ -430,6 +430,9 @@ pub struct SyncSetting {
     /// What `init --from` offers, with a comment that says what it does.
     pub example: &'static str,
     pub help: &'static str,
+    /// Whether a source that is a synced library has to have this set too, since
+    /// it copies something that such a library lacks otherwise.
+    pub needs_source: bool,
 }
 
 pub enum SyncType {

@@ -279,7 +279,7 @@ fn libraries_further_up_are_checked() {
         .jeeves(&["-C", "../dap", "init", "--from", "../ipod"])
         .unwrap();
     let err = refused(&library, &dap);
-    assert!(err.contains("from one isn't built yet"), "{err}");
+    assert!(err.contains("has no items"), "{err}");
 
     // The archive syncs from the last one.
     let from = base.join("dap");
@@ -302,7 +302,7 @@ fn libraries_further_up_are_checked() {
     // Settings that can't be read end the chain, and so does a missing one.
     library.write(path, "?");
     let err = refused(&library, &dap);
-    assert!(err.contains("from one isn't built yet"), "{err}");
+    assert!(err.contains("has no items"), "{err}");
     fs::remove_dir_all(base.join("ipod")).unwrap();
     let err = refused(&library, &dap);
     assert!(err.contains("isn't there"), "{err}");
@@ -448,7 +448,7 @@ fn settings_are_checked() {
 fn only_sync_and_status_work() {
     let library = synced();
     let from = format!("synced from {}, so only", library.root.display());
-    let check = || {
+    let check = |want: &str| {
         for args in [
             &["import", "--yes", "--keep-tags", "../rip"][..],
             &["edit", "A/B"],
@@ -461,10 +461,10 @@ fn only_sync_and_status_work() {
             let err = refused(&library, &args);
             assert!(err.contains(&from), "{args:?}: {err}");
         }
-        let err = refused(&library, &["-C", "../ipod/A", "status"]);
-        assert!(err.contains("`status` isn't built yet"), "{err}");
+        let status = ["-C", "../ipod/A", "status"];
+        assert_eq!(library.jeeves(&status).unwrap(), want);
     };
-    check();
+    check("0 items\n");
     library
         .jeeves(&["-C", "../ipod/A", "sync", "--dry-run"])
         .unwrap();
@@ -484,7 +484,7 @@ fn only_sync_and_status_work() {
     // The source doesn't have to be there.
     fs::rename(&library.root, library.root.join("../moved")).unwrap();
     fs::create_dir(&library.root).unwrap();
-    check();
+    check("0 items\n");
 }
 
 #[test]

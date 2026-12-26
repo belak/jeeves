@@ -286,12 +286,15 @@ pub fn fake(library: &Library, script: &str) -> String {
     format!("{}:{path}", dir.display())
 }
 
-/// Everything but the cache.
+/// Everything but the cache, and the notes of `sync` on what had an error.
 pub fn everything(library: &Library) -> Vec<(PathBuf, Vec<u8>)> {
     let base = library.root.parent().unwrap();
     let files = snapshot(base).into_iter();
     files
-        .filter(|(path, _)| !path.starts_with(&library.cache))
+        .filter(|(path, _)| {
+            !path.starts_with(&library.cache)
+                && !path.ends_with(".jeeves/failed.toml")
+        })
         .collect()
 }
 

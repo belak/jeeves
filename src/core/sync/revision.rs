@@ -5,12 +5,14 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::super::apply::written_fields;
+use super::super::apply::{difference, written_fields};
 use super::super::diff::{Change, diff};
 use super::super::files::{Stat, exists, same};
 use super::super::names::fold;
 use super::super::render::size;
-use super::super::{Data, Error, File, FileHash, Item, Result};
+use super::super::{
+    ContentHash, Data, Error, File, FileHash, Item, Kind, Library, Result,
+};
 use super::doubt::shares;
 use super::manifest::{Added, Made, Manifest};
 use super::replace::{Moved, Replacement};
@@ -73,7 +75,7 @@ impl Found {
     /// Looks at one of the item's files. Only reading it can tell whether one
     /// with another size or time was edited.
     fn file(
-        sync: &Sync,
+        kind: &dyn Kind,
         item: &Item,
         file: &File,
         made: &Made,
@@ -85,9 +87,9 @@ impl Found {
         }
         // One that can't be opened isn't taken for a damaged one.
         fs::File::open(path).map_err(|e| Error::io(path, e))?;
-        found.sound = is_sound(sync, made, path)?;
+        found.sound = is_sound(kind, made, path)?;
         found.edited = !found.sound
-            || sync.differs(item, file, &made.hash, path)?.is_some();
+            || differs(kind, item, file, &made.hash, path)?.is_some();
         Ok(found)
     }
 
@@ -104,8 +106,7 @@ impl Found {
 
 /// Whether a file that was touched can be read and has the content it was made
 /// with, all of which is checked.
-fn is_sound(sync: &Sync, made: &Made, path: &Path) -> Result<bool> {
-    let kind = sync.library.kind;
+fn is_sound(kind: &dyn Kind, made: &Made, path: &Path) -> Result<bool> {
     let hash = match kind.read_synced(path).map(|data| data.hash) {
         // The file only says so, whatever the rest of it is.
         Ok(FileHash::Quick(hash)) => {
@@ -124,6 +125,18 @@ fn is_sound(sync: &Sync, made: &Made, path: &Path) -> Result<bool> {
     Ok(hash.is_ok_and(|hash| hash == made.hash))
 }
 
+/// The first thing in a file here that isn't as in the item.
+pub fn differs(
+    kind: &dyn Kind,
+    item: &Item,
+    file: &File,
+    hash: &ContentHash,
+    path: &Path,
+) -> Result<Option<String>> {
+    let data = kind.read_synced(path)?;
+    difference(kind, item, file, hash, path, data)
+}
+
 /// Returns `None` if nothing is at `path`.
 pub fn mark(path: &Path) -> Result<Option<Mark>> {
     if !exists(path)? {
@@ -140,7 +153,8 @@ impl Revision {
         id: u64,
         old: &Manifest,
     ) -> Result<Self> {
-        let mut revision = Self::gone(sync, id, old)?;
+        let kind = sync.library.kind;
+        let mut revision = Self::gone(sync.library, id, old)?;
         let (dir, found) = (&revision.dir, &mut revision.found);
         // A file keeps its copy, or gets one with the same content that no
         // other needs, as when two of them swapped keys.
@@ -156,8 +170,8 @@ impl Revision {
                     !taken[i]
                         && found[i].sound
                         && (!same_key || old.item.files[i].key == *key)
-                        && old.files[i].source == original.hash
-                        && old.files[i].made == sync.made(original)
+                        && old.files[i].source == original.source
+                        && old.files[i].made == original.made
                 });
                 if let Some(i) = picks[n] {
                     taken[i] = true;
@@ -173,10 +187,8 @@ impl Revision {
             let (before, made) = (&old.item.files[i], &old.files[i]);
             let differs = if found[i].touched {
                 let path = dir.join(&before.name);
-                sync.differs(&wanted.item, file, &made.hash, &path)?
-                    .is_some()
+                differs(kind, &wanted.item, file, &made.hash, &path)?.is_some()
             } else {
-                let kind = sync.library.kind;
                 before.extra != file.extra
                     || written_fields(kind, &old.item, before)
                         != written_fields(kind, &wanted.item, file)
@@ -202,12 +214,18 @@ impl Revision {
 
     /// An item that is gone from the source, so that none of its files are
     /// used.
-    pub fn gone(sync: &Sync, id: u64, old: &Manifest) -> Result<Self> {
-        let dir = sync.library.root.join(&old.item.path);
+    pub fn gone(library: &Library, id: u64, old: &Manifest) -> Result<Self> {
+        let dir = library.root.join(&old.item.path);
         let mut found = Vec::new();
         for (file, made) in old.item.files.iter().zip(&old.files) {
             let path = dir.join(&file.name);
-            found.push(Found::file(sync, &old.item, file, made, &path)?);
+            found.push(Found::file(
+                library.kind,
+                &old.item,
+                file,
+                made,
+                &path,
+            )?);
         }
         let mut beside = Vec::new();
         for added in &old.added {
@@ -294,6 +312,18 @@ impl Revision {
                 steps.edited.push(name);
             }
         }
+    }
+
+    /// The names of the files that were edited, and of those that are gone.
+    pub fn edits(&self) -> (Vec<String>, Vec<String>) {
+        let names = |which: fn(&Found) -> bool| {
+            let all = self.all().filter(|(_, found)| which(found));
+            all.map(|(name, _)| name.to_owned()).collect()
+        };
+        (
+            names(|found| found.edited),
+            names(|found| found.mark.is_none()),
+        )
     }
 
     /// The item's folder in the synced library.

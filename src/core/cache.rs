@@ -11,7 +11,8 @@ use md5::{Digest, Md5};
 use toml_edit::{Array, DocumentMut, value};
 
 use super::ContentHash;
-use super::files::{Stat, inside};
+use super::config::library_path;
+use super::files::{Stat, exists};
 
 pub struct Cache {
     /// `None` when the user has no cache folder.
@@ -39,9 +40,9 @@ impl Cache {
         }
     }
 
-    /// Saves nothing from now on if the cache folder is in `root`, which must
-    /// be resolved.
-    pub fn keep_out_of(&mut self, root: &Path) {
+    /// Saves nothing from now on if the cache folder is in a library, whichever
+    /// that is.
+    pub fn keep_out_of_libraries(&mut self) {
         let Some(dir) = &self.dir else {
             return;
         };
@@ -49,7 +50,11 @@ impl Cache {
         let above = std::path::absolute(dir).ok().and_then(|dir| {
             dir.ancestors().find_map(|dir| fs::canonicalize(dir).ok())
         });
-        self.read_only |= above.is_none_or(|above| inside(&above, root));
+        self.read_only |= above.is_none_or(|above| {
+            let mut above = above.ancestors();
+            // One that can't be told counts too.
+            above.any(|dir| exists(&library_path(dir)).unwrap_or(true))
+        });
     }
 
     fn notes(&self) -> impl DerefMut<Target = BTreeMap<String, String>> {

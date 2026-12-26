@@ -802,13 +802,18 @@ fn edits_after_a_crash_are_kept() {
         }
         let before = media(&library, "ipod");
         let own = library.root.join("../ipod/.jeeves");
-        let pending = snapshot(&own);
+        let state = || {
+            let mut all = snapshot(&own);
+            all.retain(|path, _| !path.ends_with("failed.toml"));
+            all
+        };
+        let pending = state();
         let args = ["-C", "../ipod", "sync"];
         let out = server.type_into(&library, &args, "n\n");
         assert_eq!(media(&library, "ipod"), before, "{at}: {out}");
         if out.contains("changed since an update of it was interrupted") {
             refused += 1;
-            assert_eq!(snapshot(&own), pending, "{at}");
+            assert_eq!(state(), pending, "{at}");
             assert!(out.contains("error: A/X: "), "{out}");
         }
 
@@ -909,6 +914,10 @@ fn finishing_works_without_the_source() {
         assert_eq!(out, "finished interrupted changes: A/X\n", "{at}");
         assert_eq!(sync(&["sync", "--yes"]).0, "", "{at}");
         fs::rename(&away, &library.root).unwrap();
+        // Only with the source is it known that nothing is left to do.
+        assert!(library.exists("../ipod/.jeeves/syncing"));
+        assert_eq!(library.jeeves(&SYNC).unwrap(), "no changes\n");
+        assert!(!library.exists("../ipod/.jeeves/syncing"));
         assert_same_as_new(&library, &[]);
         assert_synced(&library);
     });

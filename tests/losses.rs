@@ -100,9 +100,9 @@ fn a_track_that_could_be_in_an_item_with_an_error() {
     remove(&library, 2);
     renew(&library, "y", "Y", &[2, 3, 4]);
     let text = library.read(&lock("y"));
-    let before = snapshot(&ipod_of(&library));
     for meanwhile in ["echo x > y/.jeeves/lock.toml", "rm y/.jeeves/lock.toml"]
     {
+        let before = snapshot(&ipod_of(&library));
         let args = ["-C", "../ipod", "sync"];
         let out = Server::new().type_after(&library, &args, "y\n", meanwhile);
         assert!(out.contains("A/X: remove 1 file"), "{out}");

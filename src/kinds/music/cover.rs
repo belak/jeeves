@@ -34,12 +34,14 @@ pub const SYNC: &[SyncSetting] = &[
         ty: SyncType::Number(64..=MAX_SIDE as i64),
         example: "500",
         help: "makes larger embedded covers this many pixels",
+        needs_source: false,
     },
     SyncSetting {
         name: COVER_FILE,
         ty: SyncType::Flag,
         example: "true",
         help: "also writes the cover file",
+        needs_source: true,
     },
 ];
 
