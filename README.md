@@ -63,9 +63,11 @@ needs `lame`. Albums with surround sound, which MP3s can't hold, or with sample 
 that `lame` doesn't take, below 8 or above 192 kHz, are skipped with an error. Start with
 an empty folder, since a mirror that turnip made can't be taken over.
 
-Under `[sync]`, `cover_size = 500` scales larger embedded covers down to that many
-pixels, and `cover_file = true` also writes each album's `cover.jpg` or `cover.png`.
-Both work with and without `convert`.
+With `convert`, embedded covers are scaled down to 500 pixels. `cover_size` under
+`[sync]` sets another size, and also works without `convert`, where covers otherwise stay
+as they are. Covers are never scaled up, so a large value keeps their size.
+`cover_file = true` also writes a `cover.jpg` for each album, a baseline JPEG of at most
+`cover_size` pixels, or 500 if that isn't set.
 
 `sync` adds the albums that the synced library doesn't have, with the tags and covers
 that `fix` would give them, and updates the ones it has. Only new audio or another

@@ -13,7 +13,7 @@ use crate::core::{
     SyncType, Unused, Value,
 };
 use crate::kinds::picture::{
-    Info, MAX_SIDE, MAX_SIZE, RULES, describe, embedded, scaled,
+    Info, MAX_JPEG_SIDE, MAX_SIZE, RULES, baseline, describe, embedded, scaled,
 };
 
 pub const COVER: &str = "cover";
@@ -26,21 +26,25 @@ pub const ART_CHOICES: &[&str] = &["album", "track"];
 const COVER_SIZE: &str = "cover_size";
 const COVER_FILE: &str = "cover_file";
 
+/// The `cover_size` of a synced library that doesn't set it. Embedded covers
+/// only have one with `convert`.
+const DEFAULT_SIZE: u32 = 500;
+
 /// What a synced library can ask for.
 pub const SYNC: &[SyncSetting] = &[
     SyncSetting {
         name: COVER_SIZE,
-        // No embedded cover is larger.
-        ty: SyncType::Number(64..=MAX_SIDE as i64),
-        example: "500",
-        help: "makes larger embedded covers this many pixels",
+        // Covers never get larger, so the highest ones keep their size.
+        ty: SyncType::Number(64..=MAX_JPEG_SIDE as i64),
+        example: Value::Int(DEFAULT_SIZE as i64),
+        help: "the most pixels for covers, and the default with convert",
         needs_source: false,
     },
     SyncSetting {
         name: COVER_FILE,
         ty: SyncType::Flag,
-        example: "true",
-        help: "also writes the cover file",
+        example: Value::Bool(true),
+        help: "also writes a cover.jpg of that size at most",
         needs_source: true,
     },
 ];
@@ -168,9 +172,14 @@ pub fn complete(
 pub fn adapt(
     from: &Origin,
     settings: &SyncSettings,
+    converts: bool,
     item: &mut Item,
 ) -> Result<Vec<NewFile>> {
-    if let Some(Value::Int(most)) = settings.get(COVER_SIZE) {
+    let size = match settings.get(COVER_SIZE) {
+        Some(Value::Int(most)) => Some(*most as u32),
+        _ => None,
+    };
+    if let Some(most) = size.or(converts.then_some(DEFAULT_SIZE)) {
         // If only the item has a cover, and not its content, all files hold it.
         let shared = from.files.first().map(|path| (&mut item.fields, path));
         let own = item.files.iter_mut().map(|file| &mut file.fields);
@@ -182,7 +191,7 @@ pub fn adapt(
             let smaller = match done.iter().find(|(known, _)| known == cover) {
                 Some((_, smaller)) => smaller.clone(),
                 None => {
-                    let smaller = shrink(from, cover, path, *most as u32)?;
+                    let smaller = shrink(from, cover, path, most)?;
                     done.push((cover.clone(), smaller.clone()));
                     smaller
                 }
@@ -197,20 +206,47 @@ pub fn adapt(
     if !settings.contains_key(COVER_FILE) || from.settings[ART] == "track" {
         return Ok(Vec::new());
     }
-    if let Some(new) = from.new.iter().find(|new| is_cover(&new.name)) {
-        return Ok(vec![new.clone()]);
-    }
-    let Some(name) = from.others.iter().find(|name| is_cover(name)) else {
-        return Ok(Vec::new());
+    let new = from.new.iter().find(|new| is_cover(&new.name));
+    let (name, bytes) = match new {
+        Some(NewFile { name, data, .. }) => {
+            (name, data.bytes.as_deref().unwrap_or_default().to_vec())
+        }
+        None => match from.others.iter().find(|name| is_cover(name)) {
+            Some(name) => (name, read(from.dir, name)?),
+            None => return Ok(Vec::new()),
+        },
     };
-    let bytes = read(from.dir, name)?;
-    let info = Info::of(&bytes).map_err(|e| unreadable(name, e))?;
+    let file = cover_file(from, bytes, size.unwrap_or(DEFAULT_SIZE));
+    Ok(vec![file.map_err(|e| unreadable(name, e))?])
+}
+
+/// The cover file for a synced library, made from the source's. Its content is
+/// left out if only its hash is needed and that is cached.
+fn cover_file(
+    from: &Origin,
+    original: Vec<u8>,
+    most: u32,
+) -> Result<NewFile, String> {
+    let file = |size, data| NewFile {
+        name: "cover.jpg".into(),
+        size,
+        data,
+    };
+    let hash = Data::hash(&original);
+    let key = format!("{RULES} file {most} {hash}");
+    let known = from.cache.recall(&key).and_then(|text| {
+        let (size, image) = text.split_once(' ')?;
+        Some(file(size.parse().ok()?, parse_note(image)?))
+    });
+    if let Some(known) = known.filter(|_| !from.writing) {
+        return Ok(known);
+    }
+    let bytes = baseline(original, most)?;
     let label = describe(&bytes);
-    Ok(vec![NewFile {
-        // What it is, since players may go by that.
-        name: format!("cover.{}", info.extension()),
-        data: Data::new(bytes, label),
-    }])
+    let made = file(bytes.len() as u64, Data::new(bytes, label));
+    let note = format!("{} {}", made.size, note_of(&made.data));
+    from.cache.note(&key, &note);
+    Ok(made)
 }
 
 /// The copy of a cover with no side over `most`. `None` if it stays as it is,
@@ -458,6 +494,7 @@ fn choose(
                         }
                         out.left_out.push(NewFile {
                             name: name.clone(),
+                            size: bytes.len() as u64,
                             data: described(&bytes),
                         });
                     }
@@ -470,6 +507,7 @@ fn choose(
                     format!("{}, from {}", describe(&bytes), candidate.short);
                 out.files.push(NewFile {
                     name: format!("cover.{}", info.extension()),
+                    size: bytes.len() as u64,
                     data: Data::new(bytes, label),
                 });
                 return Ok(Some(copy));
@@ -546,11 +584,18 @@ fn copy(
 
 /// Remembers which image was made, but not its content.
 fn note(cache: &Cache, key: &str, image: &Data) {
-    cache.note(key, &format!("{} {}", image.hash, image.label));
+    cache.note(key, &note_of(image));
 }
 
 fn recall(cache: &Cache, key: &str) -> Option<Data> {
-    let text = cache.recall(key)?;
+    parse_note(&cache.recall(key)?)
+}
+
+fn note_of(image: &Data) -> String {
+    format!("{} {}", image.hash, image.label)
+}
+
+fn parse_note(text: &str) -> Option<Data> {
     let (hash, label) = text.split_once(' ')?;
     Some(Data {
         hash: ContentHash::parse(hash)?,

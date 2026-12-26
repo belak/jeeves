@@ -554,8 +554,9 @@ when the library is mounted somewhere else.
 - A converted file is tracked by its source's hash and the conversion settings, so
   its own hash may change when it is rebuilt.
 - Files that `convert` doesn't apply to, such as lossy music, and all files when it
-  isn't set, are copied. An item can have both kinds. A copy's tags don't depend on
-  `convert`, so setting it doesn't change files that are copied anyway.
+  isn't set, are copied. An item can have both kinds. Setting `convert` doesn't change
+  files that are copied anyway, except for defaults that depend on it, such as the size of
+  [covers](#music).
 - The encoder version is recorded, but a new version doesn't trigger a rebuild. The
   encoder is only needed if something has to be converted. If it can't be run then,
   `sync` stops before the review.
@@ -935,9 +936,10 @@ music (FLAC) -> music-mp3 (MP3) -> iPod
 - Field values, `[names]` overrides, covers, and ReplayGain come from the manifests of the
   library being read, so the archive doesn't have to be available. Names come from the
   templates here. Only what is in a manifest there is an item.
-- MP3s are copied, and only get other tags if `[sync]` asks for that. FLACs can be
-  converted here. A file that was converted there is never converted again, so if
-  `convert` names something else here, a warning says that it has no effect on those.
+- MP3s are copied, and only get other tags if `[sync]` asks for that, or if `convert` is
+  set, which makes covers over 500 pixels smaller by default. FLACs can be converted here.
+  A file that was converted there is never converted again, so if `convert` names
+  something else here, a warning says that it has no effect on those.
 - The manifest here has the `source`, `made`, and `encoder` of the one there. So a file has
   the same identity as if it was made from the archive, and `source` isn't the content of
   the file that it was copied from. An item is still the same one when the archive renames
@@ -946,8 +948,12 @@ music (FLAC) -> music-mp3 (MP3) -> iPod
   same `convert`, it isn't copied again, although its own hash can be another one. With
   another `convert`, it is.
 - `cover_size` makes covers smaller from those embedded there, which can be small already.
-  They never get larger. `cover_file` copies the cover file that `sync` made there. If it
-  isn't set there, a warning says that there is nothing to copy.
+  They never get larger. `cover_file` uses the cover file that `sync` made there, and
+  copies it as it is if it is small enough. So a picture isn't compressed again if both
+  libraries have the same size. If the library there has a larger one, pictures that are
+  too large here are compressed twice, first there and then here. If it has a smaller one,
+  the device gets the smaller pictures. If `cover_file` isn't set there, a warning says
+  that there is nothing to copy.
 - All rules about items that [move or are gone](#items-that-move-or-are-gone) are the same.
   What an item with an error could hold is what its manifest says. The one difference is an
   item that has no manifest there, but whose folder is still there. If the folder has no media
@@ -1126,8 +1132,8 @@ replaces.
     the album. `lame` makes nonsense from higher rates without failing.
   - Fields are the archive's final values. That includes ReplayGain, so gains and
     peaks are those of the FLAC, not measured again, and nothing is done about a
-    peak that is a little higher in the MP3. The cover is the same bytes, unless
-    `cover_size` is set.
+    peak that is a little higher in the MP3. Covers are made
+    smaller, as described below.
   - Track and disc numbers hold the total, as in `3/12`, instead of having a tag for
     it. Players look for it there. This goes for every MP3 in a synced library, also
     without `convert`, while MP3s in the archive keep separate tags.
@@ -1137,6 +1143,8 @@ replaces.
   16,776,192 bytes, which is about what a FLAC can hold. That goes for MP3s too,
   since all files must hold exactly the same bytes. Other pictures, such as back
   covers, are removed.
+  - A picture that is encoded again is first turned upright, as its EXIF orientation
+    says, since the copy has no EXIF data. One that is embedded as it is keeps both.
   - Without a cover file, the largest of these becomes it, unchanged: images in
     the item folder named `cover`, `front`, `art`, `album`, or `folder` (`.jpg`,
     `.jpeg`, or `.png`, in any letter case), the embedded front covers, and the
@@ -1179,18 +1187,26 @@ replaces.
   - Converting a WAV or AIFF is an error if it has to keep a picture over that
     limit, which is found before the review: its front cover with
     `art = "track"`, or any picture if there is no cover to replace it.
-- **Covers in synced libraries:** without any settings, files embed what `fix` would
-  embed, byte for byte, and there is no cover file.
-  - `cover_size`, from 64 to 1024, is the most pixels that an embedded cover can have
-    on its longer side. A larger one is scaled down and becomes a baseline JPEG. Any
-    other stays as it is. With `art = "track"`, this goes for each file's own cover.
-  - It is made from the cover that `fix` would embed, not from the cover file, so the
-    result is the same before and after `fix` has run. Which cover it gives is cached.
+- **Covers in synced libraries:** without `convert` or any settings, files embed what
+  `fix` would embed, byte for byte, and there is no cover file.
+  - `cover_size`, from 64 to 65535, is the most pixels that a cover can have on its longer
+    side. A larger embedded one is scaled down and becomes a baseline JPEG. Any other stays
+    as it is. With `art = "track"`, this goes for each file's own cover.
+  - With `convert`, it is 500 if it isn't set, also for files that are only copied. Without
+    `convert`, embedded covers only change if it is set.
+  - Covers are never scaled up, so a large value keeps their size. That is up to 1024
+    pixels for embedded ones, since `fix` embeds no larger ones.
+  - An embedded cover is made from the one that `fix` would embed, not from the cover file,
+    so the result is the same before and after `fix` has run. Which cover it gives is cached.
   - One that can't be read, which `fix` leaves alone, is left alone here too.
-  - `cover_file = true` also writes the item's cover file, unchanged, as `cover.jpg` or
-    `cover.png`, whichever it is. If `fix` would add a cover file first, that is the
-    one. An item without one gets none, and neither does one with `art = "track"`,
-    since it doesn't use its cover file.
+  - `cover_file = true` also writes a `cover.jpg`, made from the item's cover file. It is
+    a baseline JPEG, which simple players can show, of at most `cover_size` pixels, or 500
+    if that isn't set, with or without `convert`. A cover file that already is one is
+    copied byte for byte, if it has 8 bits, is gray or in color but not CMYK, and has no
+    EXIF orientation that turns it. The original isn't copied as well. If `fix` would add
+    a cover file first, it is made from that. One that can't be read is an error, as for
+    `fix`. An item without one gets none, and neither does one with `art = "track"`, since
+    it doesn't use its cover file.
 - **File names:** use turnip's replacement rules for characters that Windows and
   SMB don't allow, and its length limits. These are in core, since every kind
   needs them. Like turnip's, they leave spaces outside ASCII alone, such as the
@@ -1230,9 +1246,8 @@ for byte, with the same `lame` and quality.
   manifest. Use an empty folder, which converts everything once.
 - MP3s have no ID3v1 tag, and none of turnip's own tags. What they were made from is in
   the manifests.
-- Covers have up to 1024 pixels unless `cover_size` is set. Turnip's have up to 500.
-- `cover_file` copies the original, which can be a `cover.png`. Turnip always writes a
-  baseline JPEG with the size limit of the embedded ones.
+- Without `convert`, embedded covers have up to 1024 pixels unless `cover_size` is set.
+  Turnip's have up to 500.
 - Pictures are those that `fix` would leave. So an album without any cover keeps its
   other pictures, which turnip drops. With `art = "track"`, a file without its own cover gets
   none, where turnip uses the cover file.
@@ -1354,8 +1369,8 @@ pub trait Kind {
         -> Result<()>;
     fn content_size(&self, path: &Path) -> Result<u64>;
     fn sync_settings(&self) -> &'static [SyncSetting];
-    fn adapt(&self, from: &Origin, settings: &SyncSettings, item: &mut Item)
-        -> Result<Vec<NewFile>>;
+    fn adapt(&self, from: &Origin, settings: &SyncSettings, converts: bool,
+        item: &mut Item) -> Result<Vec<NewFile>>;
     fn read_synced(&self, path: &Path) -> Result<FileData>;
     fn write_synced(&self, from: &Path, path: &Path, fields: &Fields,
         keep: &[(String, Value)]) -> Result<()>;
@@ -1451,8 +1466,9 @@ Core only compares the values as text. Kinds that can only be copied leave both 
 `sync_settings` lists what `[sync]` can hold, each a flag or a number in a range, with
 the line that `init --from` offers. `needs_source` marks one that copies what a synced
 library only has with the same setting. `adapt` then changes the item as `complete` left it
-to what these settings ask for, and returns files to put beside its own. It isn't
-called if none are set. It runs once for the review, where the hash of new content is
+to what these settings ask for, and returns files to put beside its own. It is told
+whether `convert` is set, since defaults can depend on that, and isn't called if neither
+that nor any setting is. It runs once for the review, where the hash of new content is
 enough and can be cached, and again to write it. Kinds without settings leave both out.
 
 `write_synced` and `read_synced` are `write` and `read` for the files of any synced

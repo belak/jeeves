@@ -129,8 +129,6 @@ struct Wanted {
     files: Vec<Original>,
     /// Files to put beside them, in order of name.
     added: Vec<NewFile>,
-    /// How many bytes each of those has.
-    added_sizes: Vec<u64>,
     /// What is here already, unless the item is new.
     old: Option<Revision>,
     /// The folder that it gets here, once that is known.
@@ -985,7 +983,7 @@ impl<'a> Sync<'a> {
             for (k, new) in wanted.added.iter().enumerate() {
                 if wanted.is_fresh(k) {
                     steps.added.push(&new.name);
-                    steps.size += wanted.added_sizes[k];
+                    steps.size += new.size;
                 }
             }
             if let Some(old) = &wanted.old {
@@ -1838,7 +1836,8 @@ impl Wanted {
             settings,
         } = source.read(cache, from)?;
         let mut added = Vec::new();
-        if !library.sync.is_empty() {
+        let converts = library.convert.is_some();
+        if converts || !library.sync.is_empty() {
             let paths = files.iter().map(|file| file.path.clone());
             let origin = Origin {
                 dir: &source.library.root.join(from),
@@ -1851,7 +1850,7 @@ impl Wanted {
             };
             added = library
                 .kind
-                .adapt(&origin, &library.sync, &mut item)
+                .adapt(&origin, &library.sync, converts, &mut item)
                 .map_err(|e| match e {
                     Error::Changed(_) => e,
                     e => e.within(from),
@@ -1883,9 +1882,6 @@ impl Wanted {
                 ),
             )
         })?;
-        let bytes = added.iter().map(|new| new.data.bytes.as_deref());
-        let sizes = bytes.map(|bytes| bytes.map_or(0, <[u8]>::len) as u64);
-        let added_sizes = sizes.collect();
         names.files.retain(|_, fields| !fields.is_empty());
         Ok(Wanted {
             from: from.to_owned(),
@@ -1893,7 +1889,6 @@ impl Wanted {
             names,
             files,
             added,
-            added_sizes,
             old: None,
             to: None,
         })

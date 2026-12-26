@@ -91,9 +91,10 @@ fn init_copies_kind_and_names() {
              # {}\n\
              # convert = \"mp3-v0\"\n\n\
              # [sync]\n\
-             # cover_size = 500   # makes larger embedded covers this many \
-             pixels\n\
-             # cover_file = true   # also writes the cover file\n\n{NAMES}",
+             # cover_size = 500   # the most pixels for covers, and the \
+             default with convert\n\
+             # cover_file = true   # also writes a cover.jpg of that size at \
+             most\n\n{NAMES}",
             formats.join(", ")
         )
     );

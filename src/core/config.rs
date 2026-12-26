@@ -383,7 +383,7 @@ fn offer(kind: &dyn Kind) -> String {
         text += "\n# [sync]\n";
     }
     for setting in settings {
-        let (name, example) = (setting.name, setting.example);
+        let (name, example) = (setting.name, toml_value(&setting.example));
         text += &format!("# {name} = {example}   # {}\n", setting.help);
     }
     text

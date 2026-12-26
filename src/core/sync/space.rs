@@ -41,9 +41,9 @@ impl Need {
                 Way::Convert(size) => add(size, size / 2 * 3),
             }
         }
-        for (k, size) in wanted.added_sizes.iter().enumerate() {
+        for (k, new) in wanted.added.iter().enumerate() {
             if wanted.is_fresh(k) {
-                add(*size, *size);
+                add(new.size, new.size);
             }
         }
         if let Some(old) = &wanted.old {
@@ -86,10 +86,10 @@ fn least(kind: &dyn Kind, wanted: &Wanted, block: u64) -> u64 {
         Way::Copy(path, _) => kind.content_size(&path).unwrap_or(0),
         Way::Convert(size) => size / 4,
     });
-    let added = wanted.added_sizes.iter().enumerate();
+    let added = wanted.added.iter().enumerate();
     let added = added.filter(|(k, _)| wanted.is_fresh(*k));
     files
-        .chain(added.map(|(_, size)| *size))
+        .chain(added.map(|(_, new)| new.size))
         .map(|size| takes(size, block))
         .sum()
 }

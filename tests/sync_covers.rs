@@ -4,9 +4,10 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Cursor;
 use std::os::unix::process::ExitStatusExt;
 
-use image::ImageFormat;
+use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use lofty::file::TaggedFileExt;
 use lofty::picture::PictureType;
 
@@ -115,8 +116,15 @@ fn cover(library: &Library, path: &str) -> Vec<u8> {
     cover.data().to_vec()
 }
 
+/// The size of an image, which has to be a baseline JPEG.
 fn dimensions(image: &[u8]) -> (u32, u32) {
     assert_eq!(image::guess_format(image).unwrap(), ImageFormat::Jpeg);
+    let mut at = 2;
+    // Tables and such come before the frame, whose marker says what it is.
+    while !matches!(image[at + 1], 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcf) {
+        at += 2 + usize::from(image[at + 2]) * 256 + usize::from(image[at + 3]);
+    }
+    assert_eq!(image[at..at + 2], [0xff, 0xc0], "not baseline");
     let image = image::load_from_memory(image).unwrap();
     (image.width(), image.height())
 }
@@ -124,9 +132,10 @@ fn dimensions(image: &[u8]) -> (u32, u32) {
 const FLAC: &str = "A/X/01. T1.flac";
 const CONVERTED: &str = "A/X/01. T1.mp3";
 const MP3: &str = "A/X/02. T2.mp3";
+const FILE: &str = "A/X/cover.jpg";
 
 /// Every file gets the same cover, from the 1024 pixels that `fix` embeds, and
-/// the cover file stays as it is.
+/// the cover file is a JPEG of the same size.
 #[test]
 fn covers_of_every_shape() {
     let library = Library::new(MUSIC);
@@ -149,17 +158,18 @@ fn covers_of_every_shape() {
                 false => "copy 2 files",
                 true => "convert 1 file to mp3-v9, copy 1 file",
             };
-            let line = format!("A/X: {steps}, add {name}\n");
+            let line = format!("A/X: {steps}, add cover.jpg\n");
             assert!(out.starts_with(&line), "{out}");
             let line = "\n[sync] in library.toml: cover_file = true, \
                         cover_size = 500\n";
             assert!(out.contains(line), "{out}");
 
             let made = media(&library);
-            let beside = format!("A/X/{name}");
             let paths: Vec<_> = made.keys().map(String::as_str).collect();
-            assert_eq!(paths, [first, MP3, &beside]);
-            assert!(made[&beside] == original, "the cover file changed");
+            assert_eq!(paths, [first, MP3, FILE]);
+            assert_eq!(dimensions(&made[FILE]), want, "{name}");
+            let same = fits && name == "cover.jpg";
+            assert_eq!(made[FILE] == original, same, "{name}");
             for path in [first, MP3] {
                 let cover = cover(&library, path);
                 assert_eq!(dimensions(&cover), want, "{name}");
@@ -199,7 +209,7 @@ fn a_source_that_is_not_fixed_yet() {
         let out = sync(&library);
         assert!(out.contains(", add cover.jpg\n"), "{out}");
         let early = media(&library);
-        assert!(early["A/X/cover.jpg"] == large);
+        assert_eq!(dimensions(&early[FILE]), (300, 254));
         assert_eq!(early.len(), 3, "front.jpg isn't synced");
         assert_eq!(dimensions(&cover(&library, first)), (300, 254));
 
@@ -257,7 +267,7 @@ fn covers_that_are_missing_or_unreadable() {
     assert_eq!(library.covers(&format!("../ipod/{MP3}")), front(&damaged));
 }
 
-/// The name says what the image is, in lowercase.
+/// The name is always the same, and says what the image is.
 #[test]
 fn cover_files_with_odd_names() {
     let library = Library::new(MUSIC);
@@ -269,7 +279,179 @@ fn cover_files_with_odd_names() {
     sync(&library);
     let made = media(&library);
     assert_eq!(made.len(), 3);
-    assert!(made["A/X/cover.png"] == image);
+    assert_eq!(dimensions(&made[FILE]), (90, 90));
+}
+
+/// Embedded covers only have a limit with `convert` or `cover_size`, and the
+/// cover file always has one.
+#[test]
+fn sizes_that_are_set_or_not() {
+    let library = Library::new(MUSIC);
+    album(&library, "x", "X");
+    let (default, full) = ((500, 400), (1100, 880));
+    let sizes = [
+        // What is embedded without `convert` and with it, and the cover file.
+        ("", (1024, 819), default, default),
+        ("cover_size = 65535", (1024, 819), (1024, 819), full),
+        ("cover_size = 100", (100, 80), (100, 80), (100, 80)),
+        ("cover_size = 750", (750, 600), (750, 600), (750, 600)),
+    ];
+    for (name, original, sizes) in [
+        ("cover.jpg", jpeg(1100, 880, 1), &sizes[..]),
+        ("cover.png", png(1100, 880, 2), &sizes[..2]),
+    ] {
+        library.write(&format!("x/{name}"), &original);
+        for (size, plain, converted, file) in sizes {
+            for (convert, first) in [(false, FLAC), (true, CONVERTED)] {
+                init(&library, convert, &format!("{size}\ncover_file = true"));
+                library.jeeves(&SYNC).unwrap();
+                assert_synced(&library);
+                let want = if convert { converted } else { plain };
+                // Files that are only copied get the same.
+                for path in [first, MP3] {
+                    let got = dimensions(&cover(&library, path));
+                    assert_eq!(got, *want, "{size} {path}");
+                }
+                let made = &media(&library)[FILE];
+                assert_eq!(dimensions(made), *file, "{size}");
+                let same = *file == full && name == "cover.jpg";
+                assert_eq!(*made == original, same, "{size}");
+            }
+        }
+        fs::remove_file(library.root.join("x").join(name)).unwrap();
+    }
+}
+
+/// Copies without any settings are what `fix` embeds, byte for byte.
+#[test]
+fn covers_without_convert_stay_as_they_are() {
+    let library = Library::new(MUSIC);
+    album(&library, "x", "X");
+    let image = jpeg(1000, 900, 1);
+    library.write("x/cover.jpg", &image);
+    init(&library, false, "");
+    sync(&library);
+    assert_eq!(media(&library).len(), 2);
+    for path in [FLAC, MP3] {
+        assert!(cover(&library, path) == image);
+    }
+    // `convert` alone makes them smaller, also in the file that is copied.
+    configure(&library, true, "");
+    sync(&library);
+    for path in [CONVERTED, MP3] {
+        assert_eq!(dimensions(&cover(&library, path)), (500, 450));
+    }
+}
+
+/// Simple players can't show these, so they are encoded again at any size.
+#[test]
+fn cover_files_that_are_not_baseline_jpegs() {
+    let library = Library::new(MUSIC);
+    album(&library, "x", "X");
+    let clear = RgbaImage::from_pixel(80, 80, Rgba([255, 255, 255, 0]));
+    let mut transparent = Cursor::new(Vec::new());
+    clear.write_to(&mut transparent, ImageFormat::Png).unwrap();
+    let progressive = include_bytes!("progressive.jpg").to_vec();
+    // An extended one differs only in its marker if it has 8 bits.
+    let mut extended = jpeg(70, 50, 1);
+    let frame = extended.windows(2).position(|w| w == [0xff, 0xc0]);
+    extended[frame.unwrap() + 1] = 0xc1;
+    for (name, original, want) in [
+        ("cover.jpg", extended.clone(), (70, 50)),
+        ("cover.jpg", progressive, (24, 24)),
+        ("cover.png", transparent.into_inner(), (80, 80)),
+    ] {
+        library.write(&format!("x/{name}"), &original);
+        for convert in [false, true] {
+            init(&library, convert, "cover_file = true");
+            sync(&library);
+            let made = media(&library);
+            assert_eq!(made.len(), 3, "{name} is there too");
+            assert_eq!(dimensions(&made[FILE]), want);
+            // From the same original, without scaling. `fix` embeds an
+            // extended one as it is.
+            let embedded = cover(&library, MP3);
+            assert_eq!(embedded == made[FILE], original != extended);
+            assert_eq!(embedded == original, original == extended);
+        }
+        fs::remove_file(library.root.join("x").join(name)).unwrap();
+    }
+    let made = image::load_from_memory(&media(&library)[FILE]).unwrap();
+    assert_eq!(made.into_rgb8().get_pixel(40, 40).0, [0, 0, 0]);
+}
+
+/// Adds EXIF data which says to turn a JPEG clockwise.
+fn turned(jpeg: &[u8]) -> Vec<u8> {
+    let exif = b"\xff\xd8\xff\xe1\0\x22Exif\0\0MM\0\x2a\0\0\0\x08\
+                 \0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    [&exif[..], &jpeg[2..]].concat()
+}
+
+/// Whether an image is red at the top and blue at the bottom.
+fn is_upright(image: &[u8]) -> bool {
+    let image = image::load_from_memory(image).unwrap().into_rgb8();
+    let red = |x, y| image.get_pixel(x, y).0[0] > 128;
+    let (right, bottom) = (image.width() - 1, image.height() - 1);
+    red(0, 0) && red(right, 0) && !red(0, bottom) && !red(right, bottom)
+}
+
+/// An embedded cover that fits keeps its EXIF data instead.
+#[test]
+fn rotated_covers_are_made_upright() {
+    let library = Library::new(MUSIC);
+    album(&library, "x", "X");
+    let halves = |width, height| {
+        let image = RgbImage::from_fn(width, height, |x, _| {
+            Rgb(if x < width / 2 {
+                [255, 0, 0]
+            } else {
+                [0, 0, 255]
+            })
+        });
+        let mut out = Cursor::new(Vec::new());
+        image.write_to(&mut out, ImageFormat::Jpeg).unwrap();
+        turned(&out.into_inner())
+    };
+    for (original, want, fits) in [
+        (halves(400, 200), (200, 400), true),
+        (halves(800, 400), (250, 500), false),
+        // `fix` makes this one smaller too.
+        (halves(1600, 800), (250, 500), false),
+    ] {
+        library.write("x/cover.jpg", &original);
+        for (convert, first) in [(false, FLAC), (true, CONVERTED)] {
+            init(&library, convert, "cover_size = 500\ncover_file = true");
+            sync(&library);
+            let file = &media(&library)[FILE];
+            assert_eq!(dimensions(file), want);
+            assert!(is_upright(file));
+            for path in [first, MP3] {
+                let cover = cover(&library, path);
+                assert_eq!(cover == original, fits);
+                if !fits {
+                    assert_eq!(dimensions(&cover), want);
+                    assert!(is_upright(&cover));
+                }
+            }
+        }
+    }
+}
+
+/// As in `status` and `fix`, whether its header is damaged or only the rest.
+#[test]
+fn a_cover_file_that_cannot_be_read() {
+    let library = Library::new(MUSIC);
+    album(&library, "x", "X");
+    let mut half = jpeg(600, 600, 1);
+    half.truncate(half.len() / 2);
+    for damaged in [&b"x"[..], &half] {
+        library.write("x/cover.jpg", damaged);
+        for settings in ["", "cover_file = true"] {
+            init(&library, false, settings);
+            let err = refused(&library);
+            assert!(err.contains("can't read the cover cover.jpg"), "{err}");
+        }
+    }
 }
 
 #[test]
@@ -331,19 +513,42 @@ fn settings_that_change() {
             .unwrap()
             .to_owned()
     };
+    assert!(line(&manifests[0]).contains("500x500 JPEG"));
     assert!(line(&manifests[1]).contains("300x300 JPEG"));
     assert_ne!(line(&manifests[0]), line(&manifests[1]));
     assert_eq!(line(&manifests[0]), line(&manifests[2]));
-    let hash = md5(&jpeg(800, 800, 1));
+    let file = &media(&library)[FILE];
+    assert_eq!(dimensions(file), (500, 500));
+    let hash = md5(file);
     let added = format!("\n[added.\"cover.jpg\"]\nhash = \"md5:{hash}\"\n");
     assert!(manifests[2].contains(&added), "{}", manifests[2]);
     assert!(!manifests[0].contains("added") && !manifests[1].contains("added"));
 
-    // Off is the same as not set, and so is a size that all covers fit in.
+    // Off is the same as not set, and so is the default size.
     init(&library, true, "");
     sync(&library);
-    configure(&library, true, "cover_size = 800\ncover_file = false");
+    configure(&library, true, "cover_size = 500\ncover_file = false");
     assert_synced(&library);
+    // All sizes that the cover fits in are the same.
+    configure(&library, true, "cover_size = 800");
+    let out = sync(&library);
+    assert!(out.starts_with("A/X: change tags of 2 files\n"), "{out}");
+    assert!(cover(&library, CONVERTED) == jpeg(800, 800, 1));
+    configure(&library, true, "cover_size = 5000");
+    assert_synced(&library);
+
+    // Another size also replaces the cover file.
+    configure(&library, true, "cover_size = 5000\ncover_file = true");
+    sync(&library);
+    assert!(media(&library)[FILE] == jpeg(800, 800, 1));
+    configure(&library, true, "cover_size = 200\ncover_file = true");
+    let out = sync(&library);
+    let line = "A/X: change tags of 2 files, replace cover.jpg\n";
+    assert!(out.starts_with(line), "{out}");
+    assert_eq!(dimensions(&media(&library)[FILE]), (200, 200));
+    configure(&library, true, "");
+    sync(&library);
+
     // Another cover file only matters if it is synced, or embedded.
     library.write("x/cover.jpg", jpeg(810, 800, 1));
     let out = sync(&library);
@@ -413,21 +618,38 @@ fn scaled_covers_are_remembered() {
     let library = Library::new(MUSIC);
     album(&library, "x", "X");
     library.write("x/cover.jpg", jpeg(600, 600, 1));
-    init(&library, false, "cover_size = 200");
+    init(&library, false, "cover_size = 200\ncover_file = true");
+    // The sizes in the review are the same with the cache.
+    let review = || {
+        let mut command =
+            library.command(&["-C", "../ipod", "sync", "--dry-run"]);
+        let out = command.env("JEEVES_FREE", "1000000").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(review(), review());
     library.jeeves(&SYNC).unwrap();
-    // A wrong note is believed, so nothing was scaled.
-    let mut wrong = 0;
-    for (path, text) in snapshot(&library.cache.join("jeeves/notes")) {
-        if String::from_utf8(text).unwrap().contains(" 200x200 ") {
-            fs::write(path, "md5:00 1x1 JPEG, 1 bytes").unwrap();
-            wrong += 1;
+    // A wrong note is believed, so nothing was scaled. There is one for what is
+    // embedded, and one for the cover file, which starts with its size.
+    for (is_file, note) in [
+        (false, "md5:00 1x1 JPEG, 1 bytes"),
+        (true, "1 md5:00 1x1 JPEG, 1 bytes"),
+    ] {
+        let mut wrong = 0;
+        for (path, text) in snapshot(&library.cache.join("jeeves/notes")) {
+            let text = String::from_utf8(text).unwrap();
+            let is_other = text.starts_with("md5:") == is_file;
+            if text.contains(" 200x200 ") && !is_other {
+                fs::write(path, note).unwrap();
+                wrong += 1;
+            }
         }
+        assert_eq!(wrong, 1);
+        let err = library.jeeves(&SYNC).unwrap_err();
+        assert!(err.contains("x: changed since it was read"), "{err}");
+        fs::remove_dir_all(&library.cache).unwrap();
+        assert_synced(&library);
     }
-    assert_eq!(wrong, 1);
-    let err = library.jeeves(&SYNC).unwrap_err();
-    assert!(err.contains("x: changed since it was read"), "{err}");
-    fs::remove_dir_all(&library.cache).unwrap();
-    assert_synced(&library);
 }
 
 #[test]
@@ -465,11 +687,11 @@ fn bad_settings() {
     let library = Library::new(MUSIC);
     album(&library, "x", "X");
     init(&library, false, "");
-    let size = "[sync] cover_size must be a whole number from 64 to 1024";
+    let size = "[sync] cover_size must be a whole number from 64 to 65535";
     let flag = "[sync] cover_file must be true or false";
     for (setting, problem) in [
         ("cover_size = 63", size),
-        ("cover_size = 1025", size),
+        ("cover_size = 65536", size),
         ("cover_size = -500", size),
         ("cover_size = \"500\"", size),
         ("cover_size = 500.0", size),
@@ -490,7 +712,7 @@ fn bad_settings() {
     library.write(CONFIG, good.replace("[sync]", "sync = 1"));
     let err = refused(&library);
     assert!(err.contains("sync must be a table"), "{err}");
-    for size in [64, 1024] {
+    for size in [64, 65535] {
         configure(&library, false, &format!("cover_size = {size}"));
         library
             .jeeves(&["-C", "../ipod", "sync", "--dry-run"])

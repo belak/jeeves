@@ -65,12 +65,15 @@ pub trait Kind: Sync {
     }
 
     /// Changes an item to what `[sync]` asks for in a synced library, and
-    /// returns the files to put beside its own. Only runs if anything is set.
-    /// The same source and settings must always give the same result.
+    /// returns the files to put beside its own. `converts` says whether it has
+    /// `convert`, which settings can have other defaults with. Only runs if
+    /// that or any setting is set. The same source and settings must always
+    /// give the same result.
     fn adapt(
         &self,
         _from: &Origin,
         _settings: &SyncSettings,
+        _converts: bool,
         _item: &mut Item,
     ) -> Result<Vec<NewFile>> {
         Ok(Vec::new())
@@ -293,6 +296,8 @@ pub struct Unused {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewFile {
     pub name: String,
+    /// How many bytes it has, since `data` can come without them.
+    pub size: u64,
     pub data: Data,
 }
 
@@ -436,7 +441,7 @@ pub struct SyncSetting {
     pub name: &'static str,
     pub ty: SyncType,
     /// What `init --from` offers, with a comment that says what it does.
-    pub example: &'static str,
+    pub example: Value,
     pub help: &'static str,
     /// Whether a source that is a synced library has to have this set too, since
     /// it copies something that such a library lacks otherwise.

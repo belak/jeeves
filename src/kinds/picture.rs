@@ -7,19 +7,24 @@ use std::io::Cursor;
 
 use ::image::codecs::jpeg::JpegEncoder;
 use ::image::imageops::{self, FilterType};
+use ::image::metadata::Orientation;
 use ::image::{
-    DynamicImage, ImageError, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
+    DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader,
+    ImageResult, Limits, Rgb, RgbImage,
 };
 
 use crate::core::Thumbnail;
 
 /// Names the rules below. Has to change whenever they give other bytes, which
 /// `copies_have_not_changed` notices, since results are cached.
-pub const RULES: &str = "cover-2";
+pub const RULES: &str = "cover-3";
 
 /// The longest side of an embedded copy.
 pub const MAX_SIDE: u32 = 1024;
 const QUALITY: u8 = 90;
+
+/// The longest side that a JPEG can have.
+pub const MAX_JPEG_SIDE: u32 = u16::MAX as u32;
 
 /// The most bytes an embedded picture can take. A FLAC has 24 bits for the size
 /// of one, with its type and description, and every file gets the same.
@@ -92,18 +97,29 @@ pub fn describe(data: &[u8]) -> String {
     format!("{}x{} {format}, {size} bytes", info.width, info.height)
 }
 
-/// The copy of an image to embed: a baseline JPEG with no side over the
-/// limit. One that already is that, and isn't too many bytes, is returned as
-/// it is. Any other copy is far smaller than `MAX_SIZE`.
+/// The copy of an image to embed, a JPEG that isn't progressive. One that
+/// already is that and fits is returned as it is.
 pub fn embedded(data: Vec<u8>) -> Result<Vec<u8>, String> {
     let info = Info::of(&data)?;
     // Decoded even if it is used as it is, to find damage.
-    let image = decode_whole(&data, &info)?;
-    let baseline = info.format == ImageFormat::Jpeg && !info.progressive;
-    if baseline && info.fits(MAX_SIDE) && data.len() <= MAX_SIZE {
+    let (image, _) = decode_whole(&data, &info)?;
+    let usable = info.format == ImageFormat::Jpeg && !info.progressive;
+    if usable && info.fits(MAX_SIDE) && data.len() <= MAX_SIZE {
         return Ok(data);
     }
-    encode(image, &info, MAX_SIDE)
+    encode(image, MAX_SIDE)
+}
+
+/// A JPEG of an image that simple players can show, with no side over `most`.
+/// One that already is that is returned as it is.
+pub fn baseline(data: Vec<u8>, most: u32) -> Result<Vec<u8>, String> {
+    let info = Info::of(&data)?;
+    let (image, turned) = decode_whole(&data, &info)?;
+    let usable = info.format == ImageFormat::Jpeg && simple(&data) && !turned;
+    if usable && info.fits(most) {
+        return Ok(data);
+    }
+    encode(image, most)
 }
 
 /// An image with no side over `most`. One that already fits is returned as it
@@ -113,18 +129,15 @@ pub fn scaled(data: Vec<u8>, most: u32) -> Result<Vec<u8>, String> {
     if info.fits(most) {
         return Ok(data);
     }
-    encode(decode_whole(&data, &info)?, &info, most)
+    encode(decode_whole(&data, &info)?.0, most)
 }
 
 /// Makes a baseline JPEG with no side over `most`.
-fn encode(
-    image: DynamicImage,
-    info: &Info,
-    most: u32,
-) -> Result<Vec<u8>, String> {
+fn encode(image: DynamicImage, most: u32) -> Result<Vec<u8>, String> {
     let mut image = on_black(image);
-    if !info.fits(most) {
-        let (width, height) = fit(info.width, info.height, most);
+    let (width, height) = image.dimensions();
+    if width.max(height) > most {
+        let (width, height) = fit(width, height, most);
         let filter = FilterType::CatmullRom;
         image = imageops::resize(&image, width, height, filter);
     }
@@ -140,7 +153,7 @@ const MAX_SHOWN: u32 = 480;
 
 /// A small copy of an image to show, if it can be read.
 pub fn thumbnail(data: &[u8]) -> Option<Thumbnail> {
-    let mut image = on_black(decode(data, &Info::of(data).ok()?).ok()?);
+    let mut image = on_black(decode(data, &Info::of(data).ok()?).ok()?.0);
     if image.width().max(image.height()) > MAX_SHOWN {
         let (width, height) = fit(image.width(), image.height(), MAX_SHOWN);
         image = imageops::thumbnail(&image, width, height);
@@ -156,19 +169,35 @@ pub fn thumbnail(data: &[u8]) -> Option<Thumbnail> {
 }
 
 /// Like `decode`, but fails if the end is missing.
-fn decode_whole(data: &[u8], info: &Info) -> Result<DynamicImage, String> {
+fn decode_whole(
+    data: &[u8],
+    info: &Info,
+) -> Result<(DynamicImage, bool), String> {
     if info.format == ImageFormat::Jpeg && cut_short(data) {
         return Err("the image is cut short".into());
     }
     decode(data, info)
 }
 
-fn decode(data: &[u8], info: &Info) -> Result<DynamicImage, String> {
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_DECODED);
-    let mut reader = ImageReader::with_format(Cursor::new(data), info.format);
-    reader.limits(limits);
-    reader.decode().map_err(|e| match e {
+/// The pixels of an image as they are meant to be shown, and whether they had
+/// to be turned or mirrored for that, as its EXIF data says.
+fn decode(data: &[u8], info: &Info) -> Result<(DynamicImage, bool), String> {
+    let pixels = || -> ImageResult<_> {
+        let mut limits = Limits::default();
+        limits.max_alloc = Some(MAX_DECODED);
+        let mut reader =
+            ImageReader::with_format(Cursor::new(data), info.format);
+        reader.limits(limits.clone());
+        let mut decoder = reader.into_decoder()?;
+        limits.reserve(decoder.total_bytes())?;
+        decoder.set_limits(limits)?;
+        // Damaged EXIF data doesn't matter.
+        let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let mut image = DynamicImage::from_decoder(decoder)?;
+        image.apply_orientation(turn);
+        Ok((image, turn != Orientation::NoTransforms))
+    };
+    pixels().map_err(|e| match e {
         ImageError::Limits(_) => format!(
             "{}x{} pixels are too many to decode",
             info.width, info.height
@@ -206,6 +235,16 @@ fn on_black(image: DynamicImage) -> RgbImage {
 
 fn progressive(jpeg: &[u8]) -> bool {
     markers(jpeg).any(|(marker, _)| matches!(marker, 0xc2 | 0xc6 | 0xca | 0xce))
+}
+
+/// Whether a JPEG is a baseline one in gray or color with 8 bits, and not, for
+/// example, extended or CMYK.
+fn simple(jpeg: &[u8]) -> bool {
+    let frame = markers(jpeg).find(|(marker, _)| *marker == 0xc0);
+    // The marker, length, bits, height, width, and number of components.
+    frame.is_some_and(|(_, at)| {
+        jpeg.get(at + 4) == Some(&8) && matches!(jpeg.get(at + 9), Some(1 | 3))
+    })
 }
 
 /// Whether the end of a JPEG is missing, which decoders fill with gray.
@@ -261,7 +300,7 @@ mod tests {
     fn size(data: &[u8]) -> (u32, u32) {
         let info = Info::of(data).unwrap();
         assert_eq!(info.format, ImageFormat::Jpeg);
-        assert!(!info.progressive);
+        assert!(markers(data).any(|(marker, _)| marker == 0xc0));
         (info.width, info.height)
     }
 
@@ -325,6 +364,111 @@ mod tests {
         let copy = scaled(data, 500).unwrap();
         // See `copies_have_not_changed`.
         assert_eq!(Data::hash(&copy).hex(), "2fdbe870fc488dfabbee9cc4e2091a55");
+    }
+
+    #[test]
+    fn baseline_jpegs_have_any_limit() {
+        let mut small = encode(gradient(500, 300), ImageFormat::Jpeg);
+        // The limit on bytes is only for embedding.
+        small.resize(MAX_SIZE + 1, 0);
+        assert!(baseline(small.clone(), 500).unwrap() == small);
+        assert_eq!(size(&baseline(small, 499).unwrap()), (499, 299));
+        // Larger than what is embedded, and never scaled up.
+        for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+            let large = encode(gradient(1500, 1100), format);
+            let copy = baseline(large.clone(), MAX_JPEG_SIDE).unwrap();
+            assert_eq!(size(&copy), (1500, 1100));
+            assert_eq!(copy == large, format == ImageFormat::Jpeg);
+        }
+        let copy = baseline(PROGRESSIVE.to_vec(), 500).unwrap();
+        assert_eq!(size(&copy), (24, 24));
+    }
+
+    /// Adds EXIF data with only an orientation.
+    fn oriented(jpeg: &[u8], orientation: u8) -> Vec<u8> {
+        let mut out = b"\xff\xd8\xff\xe1\0\x22Exif\0\0MM\0\x2a\0\0\0\x08\
+                        \0\x01\x01\x12\0\x03\0\0\0\x01\0"
+            .to_vec();
+        out.extend([orientation, 0, 0, 0, 0, 0, 0]);
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    /// Red on the left and blue on the right.
+    fn halves(width: u32, height: u32) -> RgbImage {
+        RgbImage::from_fn(width, height, |x, _| match x < width / 2 {
+            true => Rgb([255, 0, 0]),
+            false => Rgb([0, 0, 255]),
+        })
+    }
+
+    /// Whether the corner at the top left and the one opposite are red.
+    fn red_corners(image: &[u8]) -> (bool, bool) {
+        let image = ::image::load_from_memory(image).unwrap().into_rgb8();
+        let red = |x, y| image.get_pixel(x, y).0[0] > 128;
+        (red(0, 0), red(image.width() - 1, image.height() - 1))
+    }
+
+    #[test]
+    fn only_simple_jpegs_are_kept_as_baseline() {
+        let plain = encode(gradient(60, 40), ImageFormat::Jpeg);
+        let gray = GrayImage::from_pixel(60, 40, ::image::Luma([90]));
+        for data in [
+            plain.clone(),
+            encode(gray, ImageFormat::Jpeg),
+            oriented(&plain, 1),
+        ] {
+            assert!(baseline(data.clone(), 500).unwrap() == data);
+        }
+        // An extended one differs only in its marker if it has 8 bits.
+        let (_, at) = markers(&plain).find(|(m, _)| *m == 0xc0).unwrap();
+        let mut extended = plain.clone();
+        extended[at + 1] = 0xc1;
+        let copy = baseline(extended.clone(), 500).unwrap();
+        assert_eq!(size(&copy), (60, 40));
+        // Embedded ones aren't replaced.
+        assert!(embedded(extended.clone()).unwrap() == extended);
+
+        assert!(simple(&plain) && !simple(&extended));
+        let (mut cmyk, mut deep) = (plain.clone(), plain);
+        cmyk[at + 9] = 4;
+        deep[at + 4] = 12;
+        assert!(!simple(&cmyk) && !simple(&deep));
+    }
+
+    #[test]
+    fn encoded_images_are_upright() {
+        let small = encode(halves(600, 300), ImageFormat::Jpeg);
+        let large = encode(halves(1500, 900), ImageFormat::Jpeg);
+        for (orientation, corners) in [
+            (2, (false, true)),
+            (3, (false, true)),
+            (4, (true, false)),
+            (5, (true, false)),
+            (6, (true, false)),
+            (7, (false, true)),
+            (8, (false, true)),
+        ] {
+            let upright = |copy: &[u8], (long, short)| {
+                let want = match orientation {
+                    2..5 => (long, short),
+                    _ => (short, long),
+                };
+                assert_eq!(size(copy), want, "{orientation}");
+                assert_eq!(red_corners(copy), corners, "{orientation}");
+            };
+            let small = oriented(&small, orientation);
+            assert!(embedded(small.clone()).unwrap() == small);
+            assert!(scaled(small.clone(), 600).unwrap() == small);
+            upright(&baseline(small.clone(), 600).unwrap(), (600, 300));
+            upright(&baseline(small.clone(), 400).unwrap(), (400, 200));
+            upright(&scaled(small.clone(), 400).unwrap(), (400, 200));
+            let large = oriented(&large, orientation);
+            upright(&embedded(large).unwrap(), (1024, 614));
+            let shown = thumbnail(&small).unwrap();
+            assert_eq!(shown.width > shown.height, orientation < 5);
+            assert_eq!(red_corners(&shown.png), corners);
+        }
     }
 
     #[test]

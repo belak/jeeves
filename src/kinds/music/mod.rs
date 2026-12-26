@@ -210,9 +210,10 @@ impl Kind for Music {
         &self,
         from: &Origin,
         settings: &SyncSettings,
+        converts: bool,
         item: &mut Item,
     ) -> Result<Vec<NewFile>> {
-        cover::adapt(from, settings, item)
+        cover::adapt(from, settings, converts, item)
     }
 
     fn read_synced(&self, path: &Path) -> Result<FileData> {

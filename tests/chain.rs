@@ -8,6 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
+use lofty::file::TaggedFileExt;
+
 use common::musicbrainz::Server;
 use common::synced::*;
 use common::{Library, MUSIC, everything, jpeg, snapshot};
@@ -345,6 +347,102 @@ fn settings_that_the_source_decides() {
     library.write("../ipod/A/Y/cover.jpg", jpeg(50, 50, 1));
     let (_, out, _, _) = dap(&library, &DAP);
     assert_eq!(out, "no changes\n");
+}
+
+/// A picture is only compressed again if it has to be smaller here.
+#[test]
+fn covers_that_are_small_already() {
+    let library = synced(MP3);
+    library.write("x/cover.jpg", jpeg(900, 700, 1));
+    library.jeeves(&SYNC).unwrap();
+    let file = |dir: &str| media(&library, dir).remove("A/X/cover.jpg");
+    let track = |dir: &str| {
+        let name = if dir == "ipod" { "T1" } else { "1 T1" };
+        library.covers(&format!("../{dir}/A/X/{name}.mp3"))
+    };
+    let size = |dir: &str| {
+        let image = image::load_from_memory(&file(dir).unwrap()).unwrap();
+        (image.width(), image.height())
+    };
+    assert_eq!(size("ipod"), (500, 389));
+    // Also if it would be larger from the archive.
+    for (convert, size) in [
+        (MP3, ""),
+        ("", ""),
+        ("", "cover_size = 500"),
+        (MP3, "cover_size = 800"),
+    ] {
+        let settings = format!("{size}\n{COVER_FILE}");
+        link(&library, "dap", "ipod", convert, &settings);
+        follow(&library);
+        assert!(file("dap") == file("ipod"), "{convert} {size}");
+        assert_eq!(track("dap"), track("ipod"), "{convert} {size}");
+    }
+    link(&library, "dap", "ipod", MP3, COVER_FILE);
+    link(&library, "direct", "library", MP3, COVER_FILE);
+    let args = ["-C", "../direct", "sync", "--yes"];
+    library.jeeves(&args).unwrap();
+    follow(&library);
+    assert_eq!(content(&library, "dap"), content(&library, "direct"));
+
+    let settings = format!("cover_size = 90\n{COVER_FILE}");
+    link(&library, "dap", "ipod", MP3, &settings);
+    let lines = follow(&library);
+    assert_eq!(lines, ["A/X: change tags of 4 files, replace cover.jpg"]);
+    assert_eq!(size("dap"), (90, 70));
+}
+
+/// Covers are then made smaller twice, once in each library.
+#[test]
+fn a_middle_library_with_larger_covers() {
+    let library = synced(MP3);
+    library.write("x/cover.jpg", jpeg(1200, 900, 1));
+    let path = "../ipod/.jeeves/library.toml";
+    let larger = format!("cover_size = 800\n{COVER_FILE}");
+    replace(&library, path, COVER_FILE, &larger);
+    library.jeeves(&SYNC).unwrap();
+    let sizes = |dir: &str, track: &str| {
+        let size = |image: &[u8]| {
+            let image = image::load_from_memory(image).unwrap();
+            (image.width(), image.height())
+        };
+        let track = ipod_of(&library).with_file_name(dir).join(track);
+        let track = lofty::read_from_path(track).unwrap();
+        let embedded = track.primary_tag().unwrap().pictures()[0].data();
+        let file = &media(&library, dir)["A/X/cover.jpg"];
+        (size(embedded), size(file))
+    };
+    assert_eq!(sizes("ipod", "A/X/T1.mp3"), ((800, 600), (800, 600)));
+    for (size, want) in [
+        ("", (500, 375)),
+        ("cover_size = 300", (300, 225)),
+        // The middle library has no larger ones.
+        ("cover_size = 1000", (800, 600)),
+    ] {
+        let settings = format!("{size}\n{COVER_FILE}");
+        link(&library, "dap", "ipod", MP3, &settings);
+        follow(&library);
+        assert_eq!(sizes("dap", "A/X/1 T1.mp3"), (want, want), "{size}");
+    }
+}
+
+/// Its size and time are right, so `sync` doesn't notice in the middle one.
+#[test]
+fn a_damaged_cover_file_in_the_middle() {
+    let library = synced(MP3);
+    let path = ipod_of(&library).join("A/X/cover.jpg");
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut data = fs::read(&path).unwrap();
+    let half = data.len() / 2;
+    data[half..].fill(0);
+    fs::write(&path, data).unwrap();
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_modified(time).unwrap();
+    link(&library, "dap", "ipod", MP3, COVER_FILE);
+    let (ok, out, err, _) = dap(&library, &DAP);
+    assert!(!ok && out.contains("synced 1 item"), "{out}");
+    assert!(err.contains("A/X: can't read the cover cover.jpg"), "{err}");
+    assert!(!library.exists("../dap/A/X"));
 }
 
 /// Runs a sync of the device that must not change anything, and returns its
