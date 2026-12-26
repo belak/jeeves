@@ -4,7 +4,7 @@ Jeeves is a command-line tool that keeps folders of media matching their
 metadata. It imports music, books, and eventually video into a tidy archive,
 and builds smaller converted copies for players and e-readers.
 
-Status: the first four milestones are built. Anything marked *(proposed)* fills
+Status: the first five milestones are built. Anything marked *(proposed)* fills
 a gap and hasn't been discussed in detail.
 
 The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
@@ -1222,6 +1222,30 @@ changes. After that it stays settled.
 - `import` copies `.m3u` files but not hidden ones, and never removes the input.
 - Disc folders need no option, but have to be named like one.
 - `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` is kept.
+
+`sync` differs from turnip's `mirror` in these ways. The MP3 audio is the same, byte
+for byte, with the same `lame` and quality.
+
+- A mirror that turnip made can't be taken over, since its files aren't in any
+  manifest. Use an empty folder, which converts everything once.
+- MP3s have no ID3v1 tag, and none of turnip's own tags. What they were made from is in
+  the manifests.
+- Covers have up to 1024 pixels unless `cover_size` is set. Turnip's have up to 500.
+- `cover_file` copies the original, which can be a `cover.png`. Turnip always writes a
+  baseline JPEG with the size limit of the embedded ones.
+- Pictures are those that `fix` would leave. So an album without any cover keeps its
+  other pictures, which turnip drops. With `art = "track"`, a file without its own cover gets
+  none, where turnip uses the cover file.
+- Fields are the archive's, also if an override clears one. Turnip marks everything by
+  Various Artists as a compilation, and leaves out a disc total without a disc number.
+- FLACs with any bit depth are converted. Turnip only takes 16, 24, and 32 bits.
+- Names come from the templates here, and their length limits are checked. Turnip uses
+  the names in its library, and only checks what FAT allows.
+- Two albums that swap folders are moved. Turnip converts both again.
+- Each run reads the tags of the whole archive. Turnip skips albums whose files have the
+  same size and times as before.
+- There is no way to give `lame` other options, leave out covers, set the number of
+  jobs, or convert everything again. For the last, delete the copies.
 
 ## Books
 

@@ -60,7 +60,8 @@ A synced library is a copy of another library, for a device such as an iPod.
 `init --from` copies the kind and the name templates of the other one. Set `convert`
 in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest). This
 needs `lame`. Albums with surround sound, which MP3s can't hold, or with sample rates
-that `lame` doesn't take, below 8 or above 192 kHz, are skipped with an error.
+that `lame` doesn't take, below 8 or above 192 kHz, are skipped with an error. Start with
+an empty folder, since a mirror that turnip made can't be taken over.
 
 Under `[sync]`, `cover_size = 500` scales larger embedded covers down to that many
 pixels, and `cover_file = true` also writes each album's `cover.jpg` or `cover.png`.
@@ -77,8 +78,9 @@ edit or a track, come first in the review.
 An album that moves to another folder in either library also moves in the synced one, with
 your own files in its folder. One that is gone from the library is removed, after the
 review has named it, but your own files stay. If it could still be there, as an album with
-an error or in a folder that can't be read, it is kept with a warning. `--yes` doesn't
-remove more than half of the albums at once, or replace all of their tracks.
+an error or in a folder that can't be read, it is kept with a warning. If more than half of
+the albums would be removed, or have all of their tracks replaced, `sync --yes` stops and
+changes nothing. Run it without `--yes` to answer the question yourself.
 
 SD cards and players with FAT32 or exFAT work too. The review says about how much space is
 needed and how much is free. If the disk gets full or is unplugged, `sync` stops, albums

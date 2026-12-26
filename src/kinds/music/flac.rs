@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -473,7 +473,9 @@ fn open(path: &Path, pictures: bool) -> Result<FlacFile> {
         .parsing_mode(ParsingMode::Strict)
         .implicit_conversions(false)
         .read_cover_art(pictures);
-    let mut file = File::open(path).map_err(|e| Error::io(path, e))?;
+    let file = File::open(path).map_err(|e| Error::io(path, e))?;
+    // Lofty looks for an ID3v2 tag byte by byte.
+    let mut file = BufReader::new(file);
     FlacFile::read_from(&mut file, options).map_err(|e| Error::invalid(path, e))
 }
 

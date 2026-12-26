@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Take, Write};
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Take, Write};
 use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
@@ -245,7 +245,7 @@ fn open(path: &Path) -> Result<MpegFile> {
             content[at..at + 4].copy_from_slice(b"0000");
             MpegFile::read_from(&mut Cursor::new(content), options)
         }
-        _ => MpegFile::read_from(&mut file, options),
+        _ => MpegFile::read_from(&mut BufReader::new(file), options),
     };
     parsed.map_err(|e| Error::invalid(path, e))
 }
