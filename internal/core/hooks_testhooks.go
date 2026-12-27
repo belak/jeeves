@@ -14,8 +14,12 @@ import (
 
 var crashes, flushes atomic.Int64
 
-// atCrashPoint is what a test in this process does at each crash point.
-var atCrashPoint = func() {}
+// atCrashPoint is what a test in this process does at each crash point, and
+// atFlush what it makes of each flush.
+var (
+	atCrashPoint = func() {}
+	atFlush      = func() error { return nil }
+)
 
 // crashPoint kills the process at the nth call, for JEEVES_CRASH_AT=n.
 func crashPoint() {
@@ -46,6 +50,9 @@ func runPoint(point, path string) {
 
 // failPoint fails from the nth call on, for JEEVES_FAIL_AT=n:errno.
 func failPoint() error {
+	if err := atFlush(); err != nil {
+		return err
+	}
 	flushed := flushes.Add(1)
 	at, number, ok := strings.Cut(os.Getenv("JEEVES_FAIL_AT"), ":")
 	n, err := strconv.Atoi(at)

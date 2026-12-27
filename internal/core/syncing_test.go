@@ -28,7 +28,7 @@ type shelves struct {
 }
 
 func (s *shelves) kinds() map[string]core.Kind {
-	return map[string]core.Kind{"notes": s.kind}
+	return map[string]core.Kind{"notes": s.kind, "other": &notes{}}
 }
 
 // newShelves has the books W, X, Y, and Z, synced with these settings.
@@ -45,11 +45,17 @@ func newShelves(t *testing.T, settings string) *shelves {
 	for _, name := range []string{"W", "X", "Y", "Z"} {
 		s.book(name, "about "+name, "more about "+name)
 	}
-	_, _, err = core.InitFrom(s.dst, s.src, s.kinds())
-	assert.NoError(t, err)
+	s.start(settings)
+	return s
+}
+
+// start makes the synced library, with these settings, and syncs it.
+func (s *shelves) start(settings string) {
+	s.t.Helper()
+	_, _, err := core.InitFrom(s.dst, s.src, s.kinds())
+	assert.NoError(s.t, err)
 	s.configure("[names]", settings+"\n[names]")
 	s.sync()
-	return s
 }
 
 func write(t *testing.T, path, content string) {
@@ -145,7 +151,17 @@ func (s *shelves) plan() (*core.Sync, error) {
 	if err != nil {
 		return nil, err
 	}
-	return library.PlanSync("", s.kinds())
+	return library.PlanSync(s.src, s.kinds())
+}
+
+// carryOut runs a plan, and returns everything that went wrong.
+func carryOut(plan *core.Sync) []error {
+	problems := plan.Errors
+	_, _, err := plan.Run(func(err error) { problems = append(problems, err) })
+	if err != nil {
+		problems = append(problems, err)
+	}
+	return problems
 }
 
 // try syncs, and returns everything that went wrong.
@@ -157,9 +173,7 @@ func (s *shelves) try() (review string, err error) {
 	}
 	defer plan.Close()
 	review = plan.Review(false)
-	problems := plan.Errors
-	_, _, err = plan.Run(func(err error) { problems = append(problems, err) })
-	return review, errors.Join(append(problems, err)...)
+	return review, errors.Join(carryOut(plan)...)
 }
 
 func (s *shelves) sync() string {
@@ -172,6 +186,17 @@ func (s *shelves) sync() string {
 // at is the same synced library in another folder.
 func (s *shelves) at(t *testing.T, dst string) *shelves {
 	return &shelves{t: t, kind: &notes{}, src: s.src, dst: dst, own: s.own}
+}
+
+// everythingAtOnce is a change with a bit of everything.
+func (s *shelves) everythingAtOnce() {
+	s.t.Helper()
+	s.rename("X", "X", "Y")
+	s.rename("Y", "Y", "X")
+	s.remove("W")
+	s.rename("Z", "Z", "Q")
+	s.override("Z", "[item]\ngenre = \"Jazz\"\n")
+	s.book("N", "new", "newer")
 }
 
 // want is what the synced library has to hold: what a new one with its
@@ -318,6 +343,10 @@ func TestSyncRemovesNothingWhenTheSourceIsInDoubt(t *testing.T) {
 		"not a library": {func(s *shelves) {
 			assert.NoError(s.t, os.RemoveAll(filepath.Join(s.src, ".jeeves")))
 		}, "not the root of a library"},
+		"another kind": {func(s *shelves) {
+			replace(s.t, filepath.Join(s.src, ".jeeves/library.toml"),
+				`"notes"`, `"other"`)
+		}, "not a notes one"},
 		"without items": {func(s *shelves) {
 			for _, name := range []string{"W", "X", "Y", "Z"} {
 				s.remove(name)
@@ -485,11 +514,7 @@ func TestASourceThatChangesAfterTheReviewIsNotSynced(t *testing.T) {
 			assert.NoError(t, err)
 			defer plan.Close()
 			change(s)
-			var problems []error
-			_, _, err = plan.Run(func(err error) {
-				problems = append(problems, err)
-			})
-			assert.Error(t, errors.Join(append(problems, err)...))
+			assert.NotZero(t, carryOut(plan))
 			assert.Equal(t, before, tree(t, s.dst))
 		})
 	}

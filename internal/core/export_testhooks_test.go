@@ -9,3 +9,11 @@ func AtEveryCrashPoint(do, run func()) {
 	defer func() { atCrashPoint = func() {} }()
 	run()
 }
+
+// WithFlush makes flushes fail with what flush returns while run runs. Tests
+// that use it can't be parallel.
+func WithFlush(flush func() error, run func()) {
+	atFlush = flush
+	defer func() { atFlush = func() error { return nil } }()
+	run()
+}
