@@ -318,9 +318,9 @@ func TestID3v2TagInFrontOfAFlac(t *testing.T) {
 	path := album + "/01. So What.flac"
 	l.write(path, id3v2()+l.read(path))
 	screen := l.ok(album)
-	assert.Contains(t, screen, "  1-01 ID3v2 tag:\n    - ")
+	assert.Contains(t, screen, "  1-01 ID3v2 TITLE:\n    - Other\n")
 	assert.Contains(t, screen, "\n1 change\n")
-	assert.NotContains(t, screen, "title")
+	assert.NotContains(t, screen, " title:")
 }
 
 func TestChannelMaskIsNotReported(t *testing.T) {
@@ -329,31 +329,6 @@ func TestChannelMaskIsNotReported(t *testing.T) {
 	path := l.path(album + "/01. So What.flac")
 	run(t, "metaflac", "--set-tag=WaveFormatExtensible_Channel_Mask=0x4", path)
 	assert.Equal(t, "no changes\n", l.ok(album))
-}
-
-func TestFlacWithoutAnMD5IsAnError(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	path := album + "/01. So What.flac"
-	flac := []byte(l.read(path))
-	// STREAMINFO's MD5 follows the marker, the block header, and 18 bytes.
-	copy(flac[4+4+18:], make([]byte, 16))
-	l.write(path, string(flac))
-	assert.Contains(t, l.fails(album), "no audio MD5")
-}
-
-func TestMP3IsNotSupportedYet(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(album+"/03.mp3", "x")
-	l.write(lockPath, l.read(lockPath)+`
-[file."1-03"]
-name = "03.mp3"
-hash = "mpeg-md5:00"
-title = "X"
-number = 3
-`)
-	assert.Contains(t, l.fails(album), "MP3s aren't supported yet")
 }
 
 func TestTemplatesSeeMissingFieldsAsEmpty(t *testing.T) {

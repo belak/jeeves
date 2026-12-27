@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"path/filepath"
 	"reflect"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Apply makes the changes in an approved plan, if they are still the ones
@@ -63,8 +65,8 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 		if !written[now.desired.Files[i].Key] {
 			continue
 		}
-		err := l.write(&now.desired, &now.desired.Files[i], now.files[i],
-			stagingDir(folder))
+		now.files[i].stat, err = l.write(&now.desired, &now.desired.Files[i],
+			now.files[i], stagingDir(folder))
 		if err != nil {
 			return "", err
 		}
@@ -98,11 +100,42 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 			return "", err
 		}
 	}
+	l.remember(item, now)
 	return item, clearStaging(filepath.Join(l.Root, item))
 }
 
-// write writes one file's fields to a copy, checks it, and swaps it in.
+// remember saves hashing the files again just because they were written or
+// renamed.
+func (l *Library) remember(item string, plan *Plan) {
+	folder := filepath.Join(l.Root, item)
+	hashed := entries{}
+	for i, file := range plan.desired.Files {
+		found := plan.files[i]
+		if !found.slow {
+			continue
+		}
+		stat, err := statFile(filepath.Join(folder, file.Name))
+		// Anything else means that someone changed it since.
+		if err == nil && found.stat.movedTo(stat) {
+			name := norm.NFC.String(file.Name)
+			hashed.set(name, stat, found.hash)
+		}
+	}
+	l.cache.save(folder, hashed)
+}
+
+// write writes one file's fields to a copy, checks it, and swaps it in. It
+// returns the stat of what is then there.
 func (l *Library) write(
+	item *Item, file *File, found foundFile, staging string,
+) (fileStat, error) {
+	if err := l.replace(item, file, found, staging); err != nil {
+		return fileStat{}, err
+	}
+	return statFile(found.path)
+}
+
+func (l *Library) replace(
 	item *Item, file *File, found foundFile, staging string,
 ) error {
 	writer, ok := l.Kind.(Writer)
@@ -126,6 +159,9 @@ func (l *Library) write(
 	}
 	crashPoint()
 	if err := l.verify(staged, found, fields); err != nil {
+		if stale := l.stale(found); stale != nil {
+			return stale
+		}
 		return invalid(found.path, err)
 	}
 
@@ -148,6 +184,26 @@ func (l *Library) write(
 		return &ChangedError{Path: path}
 	}
 	return publish(staged, found.path)
+}
+
+// stale returns the error for a file whose cached hash is no longer true, and
+// forgets the item.
+func (l *Library) stale(found foundFile) error {
+	if !found.recalled {
+		return nil
+	}
+	hash, err := l.Kind.Hash(found.path)
+	if err != nil || hash == found.hash {
+		return nil
+	}
+	l.cache.drop(filepath.Dir(found.path))
+	path, err := filepath.Rel(l.Root, found.path)
+	if err != nil {
+		return invalid(found.path, err)
+	}
+	return &WrongContentError{
+		Path: path, Key: found.key, Expected: found.hash, Found: hash,
+	}
 }
 
 // verify reads a written copy back, and compares it with what it should hold.

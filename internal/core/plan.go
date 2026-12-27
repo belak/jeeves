@@ -32,9 +32,13 @@ type texts struct {
 
 // foundFile is a managed file as it was when read.
 type foundFile struct {
+	key  FileKey
 	path string
 	stat fileStat
 	hash ContentHash // the lockfile's
+	slow bool        // whether the hash is worth caching
+	// recalled is set if the hash came from the cache.
+	recalled bool
 }
 
 func readTexts(folder string) (texts, error) {
@@ -53,7 +57,7 @@ func readTexts(folder string) (texts, error) {
 	return out, nil
 }
 
-// Plan works out the changes to an item. It writes nothing.
+// Plan works out the changes to an item. It only writes to the cache.
 func (l *Library) Plan(item string) (*Plan, error) {
 	g, err := shareItem(filepath.Join(l.Root, item))
 	if err != nil {
@@ -168,18 +172,42 @@ func (l *Library) read(
 
 	current := Item{Path: norm.NFC.String(item.Path), Fields: Fields{}}
 	var files []foundFile
+	folder := filepath.Join(l.Root, item.Path)
+	known := l.cache.load(folder)
+	// Kept even if a later file fails, since they were slow to calculate.
+	calculated := false
+	defer func() {
+		if calculated {
+			l.cache.save(folder, known)
+		}
+	}()
 	for i, file := range item.Files {
 		// Taken first, so that a change while reading is noticed.
 		stat, err := statFile(paths[i])
 		if err != nil {
 			return Item{}, nil, nil, err
 		}
-		data, err := l.readFile(paths[i])
+		data, err := l.Kind.Read(paths[i])
 		if err != nil {
-			return Item{}, nil, nil, err
+			return Item{}, nil, nil, invalid(paths[i], err)
 		}
 		expected := locked.hashes[file.Key]
-		files = append(files, foundFile{paths[i], stat, expected})
+		slow := data.HashType == HashSlow
+		recalled := false
+		if slow {
+			name := norm.NFC.String(filepath.Base(paths[i]))
+			// One that would be an error is calculated again.
+			data.Hash, recalled = known.get(name, stat)
+			if recalled = recalled && data.Hash == expected; !recalled {
+				if data.Hash, err = l.Kind.Hash(paths[i]); err != nil {
+					return Item{}, nil, nil, invalid(paths[i], err)
+				}
+				known.set(name, stat, data.Hash)
+				calculated = true
+			}
+		}
+		files = append(files,
+			foundFile{file.Key, paths[i], stat, expected, slow, recalled})
 		if data.HashType != HashUnstable && data.Hash != expected {
 			return Item{}, nil, nil, &WrongContentError{
 				Path:     filepath.Join(item.Path, file.Name),
@@ -198,7 +226,7 @@ func (l *Library) read(
 	return current, files, unmanaged, nil
 }
 
-// readFile reads a regular file, with its hash unless that is unstable.
+// readFile reads a file, with its hash unless that is unstable.
 func (l *Library) readFile(path string) (FileData, error) {
 	data, err := l.Kind.Read(path)
 	if err == nil && data.HashType == HashSlow {

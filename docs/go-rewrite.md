@@ -36,9 +36,17 @@ its code, and tick it here with anything the next session has to know.
   - TagLib leaves out empty tags and cuts values at a NUL, so the FLAC reader compares its
     result with the raw comments. The channel mask is skipped there, so writing has to
     keep it.
-- [ ] **2. `init`, `status`, `fix`.** MP3 tags, safe writes, renames, crash recovery.
+- [x] **2. `init`, `status`, `fix`.** MP3 tags, safe writes, renames, crash recovery.
   Done when a second `fix` changes nothing, and killing it anywhere loses nothing.
   Tests: `fix`, `status`.
+  - Embedded pictures are kept as they are, and not shown, until step 4.
+  - MP3s with anything between the tags and the first frame are refused, as in turnip. So
+    are damaged ID3v2 tags, including the wrong frame sizes that old iTunes versions wrote.
+  - TagLib can't read an ID3v2.3 tag with an extended header. Its values are listed as
+    lost, and those of the lockfile are written.
+  - A read-only parent folder leaves an item interrupted until that is solved. Rewritten
+    files lose extended attributes, their owner, and hard links.
+  - `status` tests about synced libraries are left for step 5.
 - [ ] **3. `import`, `edit`, `update`, `rm`.** MusicBrainz, with a local fake server in
   tests. Done when a rip becomes a settled item. Tests: `import`, `edit`, `review`.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
@@ -88,9 +96,9 @@ template, and `strip`, which cuts an MP3 down to its audio before writing tags.
 - gonja's own tree walker stops at `if`, so the check for unknown fields has to walk the
   nodes itself.
 
-Not tried yet: running on Linux, FAT and exFAT, `bogem/id3v2` on ID3v2.2 and 2.4 tags, and
-`flac --warnings-as-errors` on WAVs that are fine but have unusual chunks. If that refuses
-real files, compare the length in the header with the result instead.
+Not tried yet: running on Linux, FAT and exFAT, and `flac --warnings-as-errors` on WAVs
+that are fine but have unusual chunks. If that refuses real files, compare the length in
+the header with the result instead.
 
 ## Working on it
 

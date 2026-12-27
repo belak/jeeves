@@ -17,15 +17,22 @@ import (
 
 // header is what the metadata in front of a FLAC's audio says.
 type header struct {
-	id3v2 int64 // the size of an ID3v2 tag in front, or 0
-	md5   [16]byte
-	tags  map[string][]string // the Vorbis comments, by name in upper case
+	id3v2 int64    // the size of an ID3v2 tag in front, or 0
+	id3v1 [][]byte // ID3v1 tags at the end
+	end   int64    // where those start, or the size of the file
+
+	md5      [16]byte
+	channels int
+	depth    int
+	samples  uint64              // in each channel, or 0 if not known
+	tags     map[string][]string // the Vorbis comments, by name in upper case
 }
 
 // The types of metadata block that matter here.
 const (
 	streamInfoBlock = 0
 	commentBlock    = 4
+	pictureBlock    = 6
 )
 
 // readFLAC reads a file's tags through TagLib, and checks that they are what
@@ -35,27 +42,95 @@ func readFLAC(path string) (core.FileData, error) {
 	if err != nil {
 		return core.FileData{}, err
 	}
-	if head.md5 == [16]byte{} {
-		return core.FileData{}, errors.New(
-			"it has no audio MD5 in its header, which can't be calculated yet")
-	}
 	tags, err := readTags(path, head.tags)
 	if err != nil {
 		return core.FileData{}, err
 	}
 	fields, extra := split(tags, schema)
 	if head.id3v2 > 0 {
-		extra = append(extra, core.Extra{
-			Name:  "ID3v2 tag",
-			Value: core.Text(fmt.Sprintf("%d bytes", head.id3v2)),
-		})
+		dropped, err := frontExtra(path, head.id3v2)
+		if err != nil {
+			return core.FileData{}, err
+		}
+		extra = append(extra, dropped...)
 	}
-	return core.FileData{
-		Fields:   fields,
-		Extra:    extra,
-		HashType: core.HashQuick,
-		Hash:     core.ContentHash(fmt.Sprintf("flac-md5:%x", head.md5)),
-	}, nil
+	old := named{}
+	for _, tag := range head.id3v1 {
+		for _, field := range id3v1Extra(tag) {
+			old.add(field[0], field[1])
+		}
+	}
+	extra = append(extra, old.extra()...)
+	data := core.FileData{Fields: fields, Extra: extra}
+	if head.md5 == [16]byte{} {
+		data.HashType = core.HashSlow
+	} else {
+		data.Hash = headerHash(head)
+	}
+	return data, nil
+}
+
+func headerHash(head header) core.ContentHash {
+	return core.ContentHash(fmt.Sprintf("flac-md5:%x", head.md5))
+}
+
+// hashFLAC returns the audio MD5, which is calculated if the header has none.
+func hashFLAC(path string) (core.ContentHash, error) {
+	head, err := readHeader(path)
+	if err != nil {
+		return "", err
+	}
+	if head.md5 != [16]byte{} {
+		return headerHash(head), nil
+	}
+	return hashSamples(path, head)
+}
+
+// frontExtra lists what the ID3v2 tags in front of a FLAC hold.
+func frontExtra(path string, size int64) ([]core.Extra, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data := make([]byte, size)
+	if _, err := io.ReadFull(file, data); err != nil {
+		return nil, errors.New("its ID3v2 tag is cut off")
+	}
+	var tags []id3Tag
+	for len(data) > 0 {
+		tag, length, err := parseID3v2(data)
+		if err != nil {
+			return nil, err
+		}
+		tags, data = append(tags, tag), data[length:]
+	}
+	dropped := named{}
+	several := countComments(tags)
+	for _, tag := range tags {
+		for _, frame := range tag.frames {
+			if frame.id == "APIC" {
+				dropped.add("ID3v2 picture",
+					fmt.Sprintf("%d bytes", len(frame.body)))
+				continue
+			}
+			label, name, values, ok := frame.decode()
+			if name == "" {
+				name = label
+			}
+			if !ok {
+				values = []string{dataValue}
+			}
+			if len(values) > 0 {
+				dropped.add("ID3v2 "+name+several.language(frame), values...)
+			}
+		}
+	}
+	// A tag that holds nothing still goes.
+	if len(dropped) == 0 {
+		dropped.add("ID3v2 tag", fmt.Sprintf("%d bytes", size))
+	}
+	return dropped.extra(), nil
 }
 
 // readTags returns TagLib's values for the comments of a file. TagLib leaves
@@ -100,11 +175,17 @@ func readHeader(path string) (header, error) {
 	defer file.Close()
 
 	var head header
-	var start [10]byte
-	if _, err := io.ReadFull(file, start[:]); err != nil {
-		return header{}, errors.New("not a FLAC file")
+	for {
+		var start [10]byte
+		if _, err := file.ReadAt(start[:], head.id3v2); err != nil {
+			return header{}, errors.New("not a FLAC file")
+		}
+		size := id3v2Size(start[:])
+		if size == 0 {
+			break
+		}
+		head.id3v2 += size
 	}
-	head.id3v2 = id3v2Size(start[:])
 	if _, err := file.Seek(head.id3v2, io.SeekStart); err != nil {
 		return header{}, err
 	}
@@ -127,7 +208,7 @@ func readHeader(path string) (header, error) {
 		if !described && (kind != streamInfoBlock || size != 34) {
 			return header{}, errors.New("the audio isn't described")
 		}
-		if described && kind != commentBlock {
+		if described && kind != commentBlock && kind != pictureBlock {
 			if _, err := file.Seek(size, io.SeekCurrent); err != nil {
 				return header{}, err
 			}
@@ -140,6 +221,18 @@ func readHeader(path string) (header, error) {
 		if !described {
 			described = true
 			copy(head.md5[:], content[18:])
+			// The channels, bit depth, and length take 3, 5, and 36 bits.
+			info := binary.BigEndian.Uint64(content[10:])
+			head.channels = int(info>>41&7) + 1
+			head.depth = int(info>>36&31) + 1
+			head.samples = info & (1<<36 - 1)
+			continue
+		}
+		if kind == pictureBlock {
+			if !isPicture(content) {
+				return header{}, errors.New(
+					"it has a picture that can't be kept")
+			}
 			continue
 		}
 		if commented {
@@ -150,7 +243,54 @@ func readHeader(path string) (header, error) {
 			return header{}, err
 		}
 	}
-	return head, nil
+	return head, head.findID3v1(file)
+}
+
+// findID3v1 looks for ID3v1 tags at the end of the file.
+func (h *header) findID3v1(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	h.end = info.Size()
+	for h.end >= 128 {
+		tag := make([]byte, 128)
+		if _, err := file.ReadAt(tag, h.end-128); err != nil {
+			return err
+		}
+		if _, found := cutID3v1(tag); found == nil {
+			break
+		}
+		h.id3v1 = append(h.id3v1, tag)
+		h.end -= 128
+	}
+	return nil
+}
+
+// isPicture says whether a picture block holds what its lengths say, which
+// TagLib would otherwise drop.
+func isPicture(data []byte) bool {
+	ok := true
+	skip := func(n int) {
+		if ok = ok && n >= 0 && n <= len(data); ok {
+			data = data[n:]
+		}
+	}
+	length := func() int {
+		if len(data) < 4 {
+			ok = false
+			return 0
+		}
+		n := int(binary.BigEndian.Uint32(data))
+		data = data[4:]
+		return n
+	}
+	skip(4)        // the type
+	skip(length()) // the MIME type
+	skip(length()) // the description
+	skip(16)       // the size and colors
+	n := length()
+	return ok && n == len(data)
 }
 
 // id3v2Size returns the size of an ID3v2 tag at the start of a file, or 0.

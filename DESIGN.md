@@ -1016,7 +1016,7 @@ one function, so it can be replaced.
 | Job | Use |
 |---|---|
 | Tags | `go.senan.xyz/taglib`, which is TagLib as WebAssembly |
-| Listing what an MP3 would lose | `bogem/id3v2` |
+| Listing what an ID3v2 tag would lose | Go, in the music kind, since `bogem/id3v2` can't read ID3v2.2 and drops frames without saying so |
 | Decoding, checking, and encoding FLAC | `flac` |
 | MP3 encoding, and decoding to check it | `lame` |
 | Loudness | `rsgain` |

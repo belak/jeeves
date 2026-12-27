@@ -1,5 +1,4 @@
-// Package music is the kind for albums of FLAC files. MP3s are recognized, but
-// can't be read yet.
+// Package music is the kind for albums of FLAC and MP3 files.
 package music
 
 import (
@@ -91,19 +90,24 @@ func (Kind) IsMedia(name string) bool {
 	return ext == ".flac" || ext == ".mp3"
 }
 
-// Read reads a FLAC's tags and audio MD5.
+// Read reads a file's tags, and the audio MD5 if a FLAC's header has it.
 func (Kind) Read(path string) (core.FileData, error) {
 	switch extension(path) {
 	case ".flac":
 		return readFLAC(path)
 	case ".mp3":
-		return core.FileData{}, errors.New("MP3s aren't supported yet")
+		return readMP3(path)
 	}
 	return core.FileData{}, errors.New("not a FLAC or MP3 file")
 }
 
-// Hash returns a FLAC's audio MD5, which Read already gives.
-func (k Kind) Hash(path string) (core.ContentHash, error) {
-	data, err := k.Read(path)
-	return data.Hash, err
+// Hash returns the MD5 of a FLAC's samples or an MP3's audio frames.
+func (Kind) Hash(path string) (core.ContentHash, error) {
+	switch extension(path) {
+	case ".flac":
+		return hashFLAC(path)
+	case ".mp3":
+		return hashMP3(path)
+	}
+	return "", errors.New("not a FLAC or MP3 file")
 }

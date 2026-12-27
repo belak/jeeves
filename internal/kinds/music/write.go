@@ -28,7 +28,8 @@ type block struct {
 // flacFile is a FLAC taken apart, without any ID3v2 tag in front.
 type flacFile struct {
 	blocks []block
-	audio  []byte // everything after the metadata
+	audio  []byte // everything after the metadata, without ID3v1 tags
+	id3v1  bool   // whether there were any
 }
 
 func readBlocks(path string) (flacFile, error) {
@@ -40,8 +41,10 @@ func readBlocks(path string) (flacFile, error) {
 	if len(data) < 10 {
 		return flacFile{}, errors.New("not a FLAC file")
 	}
-	data, ok := bytes.CutPrefix(
-		data[min(id3v2Size(data), int64(len(data))):], []byte("fLaC"))
+	for len(data) >= 10 && id3v2Size(data) > 0 {
+		data = data[min(id3v2Size(data), int64(len(data))):]
+	}
+	data, ok := bytes.CutPrefix(data, []byte("fLaC"))
 	if !ok {
 		return flacFile{}, errors.New("not a FLAC file")
 	}
@@ -57,6 +60,13 @@ func readBlocks(path string) (flacFile, error) {
 		}
 		out.blocks = append(out.blocks, block{data[0] & 0x7f, data[4 : 4+size]})
 		data = data[4+size:]
+	}
+	for {
+		rest, tag := cutID3v1(data)
+		if tag == nil {
+			break
+		}
+		data, out.id3v1 = rest, true
 	}
 	out.audio = data
 	return out, nil
@@ -108,16 +118,24 @@ func keptAsStored(comment string) bool {
 	return false
 }
 
-// Write replaces a FLAC's tags with these fields. Everything else stays, apart
-// from an ID3v2 tag in front.
+// Write replaces a file's tags with these fields. The audio and pictures stay.
 func (Kind) Write(path string, fields core.Fields) error {
-	if extension(path) != ".flac" {
-		return errors.New("only FLACs can be written")
-	}
 	tags, err := tagsFor(fields)
 	if err != nil {
 		return err
 	}
+	switch extension(path) {
+	case ".flac":
+		return writeFLAC(path, tags)
+	case ".mp3":
+		return writeMP3(path, tags)
+	}
+	return errors.New("not a FLAC or MP3 file")
+}
+
+// writeFLAC replaces a FLAC's tags. Everything else stays, apart from ID3
+// tags.
+func writeFLAC(path string, tags map[string][]string) error {
 	original, err := readBlocks(path)
 	if err != nil {
 		return err
@@ -163,7 +181,14 @@ func (Kind) Write(path string, fields core.Fields) error {
 	if err := written.write(path); err != nil {
 		return err
 	}
-	return checkKept(path, original)
+	if err := checkKept(path, original); err != nil {
+		return err
+	}
+	// The end of the audio can look like an ID3v1 tag, which flac would find.
+	if original.id3v1 {
+		return runProgram(nil, nil, "flac", "--test", "--silent", "--", path)
+	}
+	return nil
 }
 
 func sameBlock(a, b block) bool {

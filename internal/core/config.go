@@ -29,6 +29,7 @@ type Library struct {
 	Kind      Kind
 	normalize map[string]string
 	names     *names
+	cache     cache
 }
 
 // Open finds the library holding the folder start, looking upward from it.
@@ -131,6 +132,7 @@ func load(root string, kinds map[string]Kind) (*Library, error) {
 	}
 	return &Library{
 		Root: root, Kind: kind, normalize: normalize, names: compiled,
+		cache: userCache(),
 	}, nil
 }
 

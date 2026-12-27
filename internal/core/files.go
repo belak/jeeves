@@ -21,6 +21,29 @@ type fileStat struct {
 	inode             uint64
 }
 
+// newFileStat leaves out what FAT and exFAT make up, and keeps the time in the
+// steps of 2 seconds that they have.
+func newFileStat(stat unix.Stat_t, fat bool) fileStat {
+	if fat {
+		seconds := stat.Mtim.Sec
+		return fileStat{size: stat.Size,
+			modified: unix.Timespec{Sec: seconds - seconds&1}}
+	}
+	return fileStat{stat.Size, stat.Mtim, stat.Ctim, stat.Ino}
+}
+
+func (s fileStat) numbers() []int64 {
+	return []int64{s.size, int64(s.modified.Sec), int64(s.modified.Nsec),
+		int64(s.changed.Sec), int64(s.changed.Nsec), int64(s.inode)}
+}
+
+// movedTo says whether after can be the same file under another name, which
+// changes the time of its inode.
+func (s fileStat) movedTo(after fileStat) bool {
+	after.changed = s.changed
+	return s == after
+}
+
 // statFile refuses anything but a regular file, so that a link is never
 // replaced by a copy of what it points to.
 func statFile(path string) (fileStat, error) {
@@ -31,7 +54,7 @@ func statFile(path string) (fileStat, error) {
 	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
 		return fileStat{}, invalid(path, errors.New("not a regular file"))
 	}
-	return fileStat{stat.Size, stat.Mtim, stat.Ctim, stat.Ino}, nil
+	return newFileStat(stat, onFAT(path)), nil
 }
 
 // unsupported says whether an error means that a filesystem can't do something

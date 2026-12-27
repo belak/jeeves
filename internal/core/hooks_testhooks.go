@@ -31,3 +31,9 @@ func failPoint() error {
 	}
 	return nil
 }
+
+// pretendFAT says whether JEEVES_FAT names a folder holding path.
+func pretendFAT(path string) bool {
+	folder := os.Getenv("JEEVES_FAT")
+	return folder != "" && strings.HasPrefix(path, folder+"/")
+}

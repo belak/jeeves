@@ -524,11 +524,13 @@ func TestPicturesTheChannelMaskAndOtherBlocksSurvive(t *testing.T) {
 	blocks, frames := audio(t, l.path(first))
 	assert.True(t, len(blocks) >= 4)
 	assert.HasSuffix(t, frames, id3v1)
+	assert.Contains(t, l.ok(album), "1-01 ID3v1 genre:\n    - 8\n")
 	l.fix(".")
 
 	after, framesAfter := audio(t, l.path(first))
 	assert.Equal(t, blocks, after)
-	assert.True(t, frames == framesAfter, "the audio changed")
+	assert.True(t, frames == framesAfter+id3v1, "the audio changed")
+	run(t, "flac", "--test", "--silent", l.path(first))
 	got := comments(t, l, first)
 	for _, comment := range kept {
 		assert.SliceContains(t, got, comment)

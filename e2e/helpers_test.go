@@ -29,6 +29,10 @@ func runMain(m *testing.M) int {
 		panic(err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
+	// The tests must not touch the user's cache.
+	if err := os.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache")); err != nil {
+		panic(err)
+	}
 
 	jeeves = filepath.Join(dir, "jeeves")
 	build := exec.Command(
@@ -181,16 +185,7 @@ func (l library) flac(path string, tone int, tags []tag) string {
 	full := l.path(path)
 	pcm := full + ".pcm"
 
-	// Only the first sample differs, so all have the same loudness.
-	var samples []byte
-	for i := range 19_000 {
-		sample := int16(i % 100 * 100)
-		if i == 0 {
-			sample = int16(tone)
-		}
-		samples = binary.LittleEndian.AppendUint16(samples, uint16(sample))
-	}
-	assert.NoError(l.t, os.WriteFile(pcm, samples, 0o644))
+	assert.NoError(l.t, os.WriteFile(pcm, samples(tone), 0o644))
 
 	args := []string{
 		"--silent", "--force", "--force-raw-format", "--sign=signed",
@@ -202,6 +197,20 @@ func (l library) flac(path string, tone int, tags []tag) string {
 	run(l.t, "flac", append(args, "-o", full, pcm)...)
 	assert.NoError(l.t, os.Remove(pcm))
 	return strings.TrimSpace(run(l.t, "metaflac", "--show-md5sum", full))
+}
+
+// samples are 16-bit mono. Only the first one differs, so all have the same
+// loudness.
+func samples(tone int) []byte {
+	var out []byte
+	for i := range 19_000 {
+		sample := int16(i % 100 * 100)
+		if i == 0 {
+			sample = int16(tone)
+		}
+		out = binary.LittleEndian.AppendUint16(out, uint16(sample))
+	}
+	return out
 }
 
 func run(t *testing.T, program string, args ...string) string {

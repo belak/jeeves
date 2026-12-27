@@ -9,12 +9,14 @@ import (
 	"github.com/belak/jeeves/internal/core"
 )
 
-// tagFields lists the tags that hold each field. The first is the one to
-// write, and the rest are spellings other programs use.
-var tagFields = []struct {
+type tagField struct {
 	name      string
 	spellings []string
-}{
+}
+
+// tagFields lists the tags that hold each field. The first is the one to
+// write, and the rest are spellings other programs use.
+var tagFields = []tagField{
 	{"album", []string{"ALBUM"}},
 	{"albumartist", []string{"ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST"}},
 	{"albumartist_sort", []string{"ALBUMARTISTSORT"}},
@@ -56,6 +58,9 @@ func split(
 				delete(tags, tag)
 			}
 		}
+	}
+	extra := unfold(tags)
+	for _, field := range tagFields {
 		for _, tag := range field.spellings {
 			values, ok := tags[tag]
 			if !ok {
@@ -66,7 +71,6 @@ func split(
 			break
 		}
 	}
-	var extra []core.Extra
 	for _, name := range slices.Sorted(maps.Keys(tags)) {
 		value := textOrList(tags[name])
 		extra = append(extra, core.Extra{Name: name, Value: value})
@@ -107,7 +111,66 @@ func textOrList(values []string) core.Value {
 
 // number reads "N" or "N/TOTAL" as N.
 func number(s string) (int64, bool) {
-	s, _, _ = strings.Cut(s, "/")
+	s, total, folded := strings.Cut(s, "/")
+	if _, ok := whole(total); folded && !ok {
+		return 0, false
+	}
+	return whole(s)
+}
+
+func whole(s string) (int64, bool) {
 	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 	return n, err == nil && n >= 0
+}
+
+// unfold takes totals out of tags such as "3/12". A total becomes the tag for
+// it, unless there is one, and is returned if that one says something else.
+func unfold(tags map[string][]string) []core.Extra {
+	var out []core.Extra
+	for _, pair := range [][2]string{{"disc", "discs"}, {"number", "disc_tracks"}} {
+		name, values := firstTag(tags, pair[0])
+		if len(values) != 1 || !strings.Contains(values[0], "/") {
+			continue
+		}
+		if _, ok := number(values[0]); !ok {
+			continue
+		}
+		n, of, _ := strings.Cut(values[0], "/")
+		total, stated := firstTag(tags, pair[1])
+		switch {
+		case total == "":
+			tags[spellings(pair[1])[0]] = []string{of}
+		case len(stated) != 1 || !sameNumber(stated[0], of):
+			out = append(out,
+				core.Extra{Name: name, Value: core.Text(values[0])})
+		}
+		tags[name] = []string{n}
+	}
+	return out
+}
+
+func sameNumber(a, b string) bool {
+	first, ok := whole(a)
+	second, also := whole(b)
+	return ok && also && first == second
+}
+
+// spellings are those of a field's tag.
+func spellings(field string) []string {
+	i := slices.IndexFunc(tagFields, func(f tagField) bool {
+		return f.name == field
+	})
+	return tagFields[i].spellings
+}
+
+// firstTag returns the tag that split reads a field from, if there is one.
+func firstTag(
+	tags map[string][]string, field string,
+) (string, []string) {
+	for _, tag := range spellings(field) {
+		if values, ok := tags[tag]; ok {
+			return tag, values
+		}
+	}
+	return "", nil
 }

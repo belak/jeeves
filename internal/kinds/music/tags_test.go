@@ -36,6 +36,7 @@ func TestSplitsTagsIntoFieldsAndExtra(t *testing.T) {
 
 	assert.Equal(t, core.Fields{
 		"number":      core.Int(1),
+		"disc_tracks": core.Int(5),
 		"disc":        core.Text("A"),
 		"genre":       core.List{"Jazz", "Modal"},
 		"compilation": core.Bool(false),
