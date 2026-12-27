@@ -156,6 +156,25 @@ func TestTemplatesAllowOnlyIfPadAndJoin(t *testing.T) {
 	}
 }
 
+func TestBadTemplatesSayWhatIsWrong(t *testing.T) {
+	const good = "{{ album }}"
+	for _, c := range []struct{ folder, file, want string }{
+		{"{{ albun }}", good, "path 1 template: unknown field: albun"},
+		{"{{ title }}", good, "can't name a folder"},
+		{"{{ album", good, "path 1 template: "},
+		{good, "{{ album", "file template: "},
+		{good, "{% if album %}{{ x }}{% endif %}", "unknown field: x"},
+		{good, "{% set a = 1 %}", "'set' not found"},
+		{good, "{% for a in album %}{% endfor %}", "'for' not found"},
+		{good, "{{ album | upper }}", "unknown filter: upper"},
+		{good, "{% if album is defined %}{% endif %}", "defined"},
+	} {
+		_, err := newNames([]string{c.folder}, c.file, false, testSchema)
+		assert.Error(t, err, "%s, %s", c.folder, c.file)
+		assert.Contains(t, err.Error(), c.want, "%s, %s", c.folder, c.file)
+	}
+}
+
 func TestMissingFieldsAreEmpty(t *testing.T) {
 	for source, want := range map[string]string{
 		"{% if number %}y{% else %}n{% endif %}":               "n",

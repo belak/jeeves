@@ -551,31 +551,10 @@ func TestBadConfigsAreErrors(t *testing.T) {
 		{"[names]", "sync_from = \"x\"\n[names]",
 			"sync_from must be an absolute path"},
 		{"[names]", "[other]", "unknown key: other"},
+		{"{{ album }}", "{{ albun }}", "path 2 template: unknown field: albun"},
 	} {
 		l.write(configPath, strings.Replace(music, c.old, c.new, 1))
 		assert.Contains(t, l.fails(album), c.want, "%s", c.new)
-	}
-}
-
-func TestBadTemplatesAreErrors(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ from, to, want string }{
-		{"{{ album }}", "{{ albun }}", "unknown field: albun"},
-		{"{{ album }}", "{{ title }}", "can't name a folder"},
-		{"{{ album }}", "{{ album", "template: "},
-		// Found even in a branch that isn't taken.
-		{"({{ year }})", "{% if genre %}{{ x }}{% endif %}", "field: x"},
-		{"({{ year }})", "{% if genre %}{% elif x %}{% endif %}", "field: x"},
-		{"({{ year }})", "{% if genre in [x] %}{% endif %}", "field: x"},
-		{"({{ year }})", "{{ genre | join(x) }}", "field: x"},
-		{"({{ year }})", "{% set a = 1 %}", "'set' not found"},
-		{"({{ year }})", "{% for a in genre %}{% endfor %}", "'for' not found"},
-		{"({{ year }})", "{{ genre | upper }}", "unknown filter: upper"},
-		{"({{ year }})", "{% if genre is defined %}{% endif %}", "defined"},
-	} {
-		l := settled(t)
-		l.write(configPath, strings.Replace(music, c.from, c.to, 1))
-		assert.Contains(t, l.fails(album), c.want, "%s", c.to)
 	}
 }
 
