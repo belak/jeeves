@@ -14,7 +14,7 @@ import (
 )
 
 // wave is a WAV of random samples, which are at the top of their bytes.
-func wave(depth, channels, samples int) []byte {
+func wave(rate, depth, channels, samples int) []byte {
 	le := binary.LittleEndian
 	width := (depth + 7) / 8
 	data := samples * channels * width
@@ -25,8 +25,8 @@ func wave(depth, channels, samples int) []byte {
 	out = le.AppendUint32(out, 40)
 	out = le.AppendUint16(out, 0xfffe) // the extensible format
 	out = le.AppendUint16(out, uint16(channels))
-	out = le.AppendUint32(out, 44100)
-	out = le.AppendUint32(out, uint32(44100*channels*width))
+	out = le.AppendUint32(out, uint32(rate))
+	out = le.AppendUint32(out, uint32(rate*channels*width))
 	out = le.AppendUint16(out, uint16(channels*width))
 	out = le.AppendUint16(out, uint16(8*width))
 	out = le.AppendUint16(out, 22)
@@ -55,7 +55,7 @@ func TestHashesWithoutAnMD5(t *testing.T) {
 				in := filepath.Join(folder, "in.wav")
 				// An odd size gets a byte of padding.
 				assert.NoError(t, os.WriteFile(
-					in, wave(depth, channels, 10_001), 0o600))
+					in, wave(44_100, depth, channels, 10_001), 0o600))
 				path := filepath.Join(folder, "a.flac")
 				flac := exec.Command("flac", "--silent", "-o", path, in)
 				out, err := flac.CombinedOutput()

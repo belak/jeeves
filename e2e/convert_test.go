@@ -31,29 +31,24 @@ func (l library) assertHolds(path string, s sound, seed int) {
 	run(l.t, "flac", "--test", "--silent", l.path(path))
 }
 
-// shapes are every depth with every number of channels, and every rate.
+// shapes are a few that differ in everything. The music package tests every
+// depth with every number of channels.
 func shapes() []sound {
-	var out []sound
-	rates := []int{44_100, 96_000, 192_000}
-	for i, bits := range []int{8, 12, 16, 20, 24, 32} {
-		for j, channels := range []int{1, 2, 6} {
-			out = append(out, sound{rate: rates[(i+j)%3], bits: bits,
-				channels: channels, seconds: 0.45, level: 0.5})
-		}
+	return []sound{
+		{rate: 44_100, bits: 8, channels: 1, seconds: 0.45, level: 0.5},
+		{rate: 96_000, bits: 24, channels: 2, seconds: 0.45, level: 0.5},
+		{rate: 192_000, bits: 32, channels: 6, seconds: 0.45, level: 0.5},
 	}
-	return out
 }
 
-func TestEveryShapeIsKeptExactly(t *testing.T) {
+func TestShapesAreKeptExactly(t *testing.T) {
 	t.Parallel()
 	l := newLibrary(t, music)
 	all := shapes()
 	extensions := []string{"wav", "aiff", "flac"}
 	n := 0
 	for i, s := range all {
-		// Each format gets every depth and number of channels.
-		ext := extensions[(i+i/3)%3]
-		for _, extra := range []string{ext, extensions[(i+i/3+1)%3]} {
+		for _, extra := range []string{extensions[i], extensions[(i+1)%3]} {
 			// flac can't tell which speakers more than two are for.
 			if extra == "aiff" && s.channels > 2 {
 				extra = "wav"
