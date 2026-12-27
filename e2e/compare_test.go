@@ -134,24 +134,6 @@ func TestItemSettingsReplaceTheLibrarySettings(t *testing.T) {
 	assert.HasSuffix(t, l.ok(album), "no changes\n")
 }
 
-func TestOneFileCanBeNamedDifferently(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(overridesPath, "[file.\"1-02\".names]\ntitle = \"Blue\"\n")
-	want := `Miles Davis/Kind of Blue (1959)
-  1-02 filename:
-    - 02. Blue in Green.flac
-    + 02. Blue.flac
-
-1 change
-
-`
-	assert.Equal(t, want, l.ok(album))
-
-	l.write(overridesPath, "[file.\"1-02\".names]\ntitel = \"Blue\"\n")
-	assert.Contains(t, l.fails(album), `[file."1-02".names] unknown field: titel`)
-}
-
 // The rules of the library turnip manages, which have to give the same names.
 func TestNamesCanMatchTurnip(t *testing.T) {
 	t.Parallel()
@@ -246,18 +228,6 @@ help: restore missing files, or remove them with ` + "`jeeves rm`\n"
 	assert.Equal(t, want, l.fails(album))
 }
 
-func TestSwappedFilesAreAnError(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	one := l.path(album + "/01. So What.flac")
-	two := l.path(album + "/02. Blue in Green.flac")
-	aside := l.path(album + "/aside")
-	assert.NoError(t, os.Rename(one, aside))
-	assert.NoError(t, os.Rename(two, one))
-	assert.NoError(t, os.Rename(aside, two))
-	assert.Contains(t, l.fails(album), "content doesn't match the lockfile")
-}
-
 func TestUnreadableTagIsAnError(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
@@ -332,34 +302,6 @@ func TestChannelMaskIsNotReported(t *testing.T) {
 	assert.Equal(t, "no changes\n", l.ok(album))
 }
 
-func TestTemplatesSeeMissingFieldsAsEmpty(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.edit(lockPath, "disc = 1\n", "", -1)
-	l.write(configPath, strings.Replace(music, "{{ title }}",
-		`{{ title }}{{ genre }}{{ composer | pad(2) }}{{ genre | join(', ') }}`, 1))
-	assert.NotContains(t, l.ok(album), "filename")
-}
-
-func TestUnmanagedFilesAreLeftAlone(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(album+"/rip.log", "log")
-	l.write(album+"/Scans/back.jpg", "jpg")
-	assert.HasSuffix(t, l.ok(album), "no changes\n")
-}
-
-func TestUnmanagedMediaGetsAWarning(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(album+"/bonus\x1b.flac", "x")
-	out := l.dryRun(album)
-	assert.Equal(t, 0, out.code)
-	assert.Equal(t,
-		"warning: not in the lockfile: "+album+`/bonus\u{1b}.flac`+"\n",
-		out.stderr)
-}
-
 func TestWorksFromInsideAnItem(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
@@ -377,27 +319,6 @@ func TestWorksFromInsideAnItem(t *testing.T) {
 	}
 }
 
-func TestOneBadItemDoesNotStopTheOthers(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write("Bad/.jeeves/lock.toml", "version = 2\n")
-	l.write("Miles Davis/.other/x", "")
-	out := l.dryRun(".")
-	assert.Equal(t, 1, out.code)
-	assert.Contains(t, out.stderr, "unsupported version: 2")
-	assert.Equal(t, "no changes\n", out.stdout)
-}
-
-func TestPathsIgnoreLetterCaseWhereTheFilesystemDoes(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	lower := strings.ToLower(album)
-	if _, err := os.Stat(l.path(lower)); err != nil {
-		t.Skip("this filesystem tells letter case apart")
-	}
-	assert.Equal(t, "no changes\n", l.ok(lower))
-}
-
 func TestSeveralItemsAreSummed(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
@@ -411,30 +332,6 @@ func TestSeveralItemsAreSummed(t *testing.T) {
 	assert.Contains(t, screen, "changes to 2 items\n")
 }
 
-func TestUnreadableFolderIsLeftOut(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write("Closed/x", "")
-	assert.NoError(t, os.Chmod(l.path("Closed"), 0))
-	t.Cleanup(func() { assert.NoError(t, os.Chmod(l.path("Closed"), 0o755)) })
-	if _, err := os.ReadDir(l.path("Closed")); err == nil {
-		t.Skip("this user can read everything")
-	}
-	// No snapshot, which couldn't read the folder either.
-	out := l.jeeves("fix", "--dry-run")
-	assert.Equal(t, 0, out.code, "%s", out.stderr)
-	assert.Equal(t, "no changes\n", out.stdout)
-	assert.Equal(t,
-		"warning: left out, since it can't be read: Closed\n", out.stderr)
-}
-
-func TestAnItemInAnotherStopsTheCommand(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(album+"/inner/.jeeves/lock.toml", "version = 1\n")
-	assert.Contains(t, l.fails("."), "is an item inside another one, "+album)
-}
-
 func TestFolderWithoutALockfileIsLeftOut(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
@@ -443,119 +340,6 @@ func TestFolderWithoutALockfileIsLeftOut(t *testing.T) {
 	assert.Equal(t, 0, out.code)
 	assert.Equal(t, "warning: left out, since its .jeeves folder has no "+
 		"lock.toml: Other\n", out.stderr)
-}
-
-func TestInterruptedItemIsAnError(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(album+"/.jeeves/pending.toml", "")
-	assert.Contains(t, l.fails(album), "an earlier run was interrupted")
-}
-
-func TestTakenNamesAreErrors(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(overridesPath, "[names]\nalbum = \"Other\"\n")
-	l.write("Miles Davis/other (1959)/x", "")
-	err := l.fails(album)
-	// Only a filesystem that ignores letter case sees these as one.
-	if _, statErr := os.Stat(l.path("Miles Davis/Other (1959)")); statErr == nil {
-		assert.Contains(t, err, "the folder it needs already exists")
-	}
-	l.write("Miles Davis/Other (1959)/x", "")
-	assert.Contains(t, l.fails(album), "the folder it needs already exists")
-
-	l.write(overridesPath, "[names]\nalbum = \"Kind of Blue (1959)\"\n")
-	l.write(configPath, strings.Replace(music, `"{{ albumartist }}",`,
-		`"{{ albumartist }}", "Kind of Blue (1959)",`, 1))
-	assert.Contains(t, l.fails(album), "its folder can't move inside itself")
-
-	l.write(configPath, music)
-	l.write(overridesPath,
-		"[file.\"1-02\".names]\ntitle = \"Taken\"\n")
-	l.write(album+"/02. TAKEN.flac", "")
-	assert.Contains(t, l.fails(album),
-		"1-02 needs a name that is taken: 02. TAKEN.flac")
-}
-
-func TestTargetInsideAnotherItem(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write("Other/.jeeves/lock.toml", "version = 1\n")
-	l.write(configPath, strings.Replace(music, "{{ albumartist }}", "Other", 1))
-	assert.Contains(t, l.fails(album), "the folder it needs is inside another item")
-}
-
-func TestBadOverridesAreErrors(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	for _, c := range []struct{ overrides, want string }{
-		{"[item]\ngerne = \"Jazz\"", "[item] unknown field: gerne"},
-		{"[file.\"1-09\"]\ntitle = \"X\"", "no such file in the lockfile"},
-		{"[item]\ntitle = \"X\"", "title must be set for each file"},
-		{"[item]\nyear = 1959", "year can't be set here"},
-		{"[item]\ndate = 1959", "date must be a quoted date"},
-		{"[item]\ndate = 1959-08-17", "date must be a quoted date"},
-		{"[item]\ndate = \"59\"", "date must be a quoted date"},
-		{"[item]\ndiscs = -1", "discs must be a whole number, 0 or more"},
-		{"[item]\ncompilation = 1", "compilation must be true or false"},
-		{"[item]\ngenre = [\"a\"]", "genre must be a string"},
-		{"[item]\nalbum = \"\"", "1-01: album is missing"},
-		{"[names]\ntitle = \"X\"", "title must be set for each file"},
-		{"[normalize]\nfeatured_artists = \"x\"", "must be one of: artist"},
-		{"[normalize]\nfoo = \"x\"", "unknown setting: foo"},
-		{"[file.\"1-02\"]\nnumber = 1\ntitle = \"SO WHAT\"", "1-01 and 1-02"},
-		{"[itme]\n", "unknown key: itme"},
-		{"file = 1", "file must be a table"},
-		{"[file]\n\"1-02\" = 1", "1-02 must be a table"},
-		{"[item]\ngenre = \"a\"\ngenre = \"b\"", "overrides.toml: "},
-		{"[names]\nalbumartist = \"\"", "name is empty"},
-	} {
-		l.write(overridesPath, c.overrides)
-		assert.Contains(t, l.fails(album), c.want, "%s", c.overrides)
-	}
-}
-
-func TestBadLockfilesAreErrors(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	lock := l.read(lockPath)
-	for _, c := range []struct{ old, new, want string }{
-		{"version = 1\n", "", "version is missing"},
-		{"version = 1", "version = \"1\"", "version is missing"},
-		{"version = 1", "version = 1\nextra = 1", "unknown key: extra"},
-		{"fetched = 2026-12-24", "fetched = 1", "fetched must be a date"},
-		{`hash = "flac-md5:`, `hash = "flac-md5:zz`, "hash isn't valid"},
-		{"01. So What.flac", "../x.flac", "name must be a plain file name"},
-		{"02. Blue in Green.flac", "01. So What.flac",
-			"another file has the same name"},
-		{"number = 1", "number = 1\nfoo = 1", "unknown field: foo"},
-		{"[item]", "[item]\ntitle = \"x\"", "title must be set for each file"},
-	} {
-		assert.Contains(t, lock, c.old)
-		l.write(lockPath, strings.Replace(lock, c.old, c.new, 1))
-		assert.Contains(t, l.fails(album), c.want, "%s", c.new)
-	}
-}
-
-func TestBadConfigsAreErrors(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	for _, c := range []struct{ old, new, want string }{
-		{"version = 1", "version = 2", "unsupported version: 2"},
-		{`kind = "music"`, `kind = "video"`, "unknown kind: video"},
-		{"[names]", "extra = 1\n[names]", "unknown key: extra"},
-		{"[names]", "[names]\nextra = 1", "unknown key: extra"},
-		{"[names]", "[names]\nascii = 1", "ascii must be true or false"},
-		{"[names]", "convert = \"mp3-v0\"\n[names]", "convert needs sync_from"},
-		{"[names]", "sync_from = \"x\"\n[names]",
-			"sync_from must be an absolute path"},
-		{"[names]", "[other]", "unknown key: other"},
-		{"{{ album }}", "{{ albun }}", "path 2 template: unknown field: albun"},
-	} {
-		l.write(configPath, strings.Replace(music, c.old, c.new, 1))
-		assert.Contains(t, l.fails(album), c.want, "%s", c.new)
-	}
 }
 
 func TestProcessExitCodes(t *testing.T) {

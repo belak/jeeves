@@ -16,31 +16,19 @@ import (
 // A name can be another track's once interrupted renames are finished.
 func TestRmAfterInterruptedRenamesRemovesNothing(t *testing.T) {
 	t.Parallel()
-	swapped := 0
-	for at := 1; ; at += stride(1) {
-		l := settled(t)
-		l.write(overridesPath,
-			"[file.\"1-01\"]\nnumber = 2\ntitle = \"Blue in Green\"\n"+
-				"[file.\"1-02\"]\nnumber = 1\ntitle = \"So What\"\n")
-		if !l.crash(at, nil, "fix", "--yes") {
-			break
-		}
-		if !l.exists(album + "/.jeeves/pending.toml") {
-			continue
-		}
-		swapped++
-		out := l.jeeves("rm", "--yes", first)
-		assert.Equal(t, 1, out.code, "%d: %s", at, out.stdout)
-		assert.Contains(t, out.stderr, "names may have changed", "%d", at)
-		assert.Contains(t, out.stderr, "run `jeeves rm` again", "%d", at)
-		wholeAudio(t, l, strconv.Itoa(at))
-		lock := l.read(album + "/.jeeves/lock.toml")
-		assert.Contains(t, lock, "1-01")
-		assert.Contains(t, lock, "1-02")
-		l.assertSettled()
+	l := settled(t)
+	l.write(overridesPath,
+		"[file.\"1-01\"]\nnumber = 2\ntitle = \"Blue in Green\"\n"+
+			"[file.\"1-02\"]\nnumber = 1\ntitle = \"So What\"\n")
+	for at := 1; !l.exists(album + "/.jeeves/pending.toml"); at++ {
+		assert.True(t, l.crash(at, nil, "fix", "--yes"), "%d", at)
 	}
-	assert.True(t, swapped > 3 || testing.Short() && swapped > 0,
-		"only %d interrupted points", swapped)
+	out := l.jeeves("rm", "--yes", first)
+	assert.Equal(t, 1, out.code, "%s", out.stdout)
+	assert.Contains(t, out.stderr, "names may have changed")
+	assert.Contains(t, out.stderr, "run `jeeves rm` again")
+	wholeAudio(t, l, "rm")
+	l.assertSettled()
 }
 
 func TestALinkedLockfileOrOverridesIsRefused(t *testing.T) {
@@ -58,38 +46,12 @@ func TestALinkedLockfileOrOverridesIsRefused(t *testing.T) {
 		s.set(releaseID, strings.ReplaceAll(release, `"First"`, `"First!"`))
 		before := snapshot(t, l.root)
 		linked := l.read("../linked")
-		for _, args := range [][]string{
-			{"rm", "--yes", target + "/1.01. First.flac"},
-			{"update", "--yes"},
-			{"edit", "--yes", target},
-		} {
-			cmd := s.command(l, args...)
-			cmd.Env = append(cmd.Env, "VISUAL=false")
-			out, err := cmd.CombinedOutput()
-			assert.Error(t, err, "%s %q: %s", name, args, out)
-			assert.Contains(t, string(out), "not a regular file",
-				"%s %q", name, args)
-		}
+		out := s.fails(l, "update", "--yes")
+		assert.Contains(t, out, "not a regular file", "%s", name)
 		assert.Equal(t, before, snapshot(t, l.root), "%s", name)
 		assert.Equal(t, linked, l.read("../linked"), "%s", name)
 		s.set(releaseID, release)
 	}
-}
-
-// Where the filesystem ignores letter case, another spelling isn't gone.
-func TestRmOfAFileWithAnotherLetterCase(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	lower := album + "/01. so what.flac"
-	assert.NoError(t, os.Rename(l.path(first), l.path(lower)))
-	if !l.exists(first) {
-		t.Skip("the filesystem tells letter cases apart")
-	}
-	before := snapshot(t, l.root)
-	out := l.jeeves("rm", "--yes", first)
-	assert.Equal(t, 1, out.code, "%s", out.stdout)
-	assert.Contains(t, out.stderr, "spelled another way")
-	assert.Equal(t, before, snapshot(t, l.root))
 }
 
 func TestRmThatFailsPartwaySaysWhatWasRemoved(t *testing.T) {

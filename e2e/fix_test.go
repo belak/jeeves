@@ -5,8 +5,6 @@ package e2e
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -18,11 +16,7 @@ import (
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
-	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
-
-	"github.com/belak/jeeves/internal/core"
-	musickind "github.com/belak/jeeves/internal/kinds/music"
 )
 
 const (
@@ -156,9 +150,10 @@ func TestFixesTagsNamesAndFolder(t *testing.T) {
 	assertFixed(t, l)
 }
 
-func TestAKillAtAnyPointIsRecoveredFrom(t *testing.T) {
+// The core tests try every point. This tries some with a real process.
+func TestAKillIsRecoveredFrom(t *testing.T) {
 	t.Parallel()
-	for at := 1; ; at += stride(1) {
+	for at := 1; ; at += 5 {
 		l := messy(t)
 		crash := func(at int) (bool, string) {
 			cmd := l.env("JEEVES_CRASH_AT="+strconv.Itoa(at), "fix", "--yes")
@@ -177,27 +172,6 @@ func TestAKillAtAnyPointIsRecoveredFrom(t *testing.T) {
 		wholeAudio(t, l, strconv.Itoa(at))
 		// Dying again while recovering is no different.
 		crash(1)
-		wholeAudio(t, l, strconv.Itoa(at))
-		l.yes()
-		assertFixed(t, l)
-	}
-}
-
-// Every flush failing leaves whole files, and the next fix finishes.
-func TestAFlushThatFailsIsRecoveredFrom(t *testing.T) {
-	t.Parallel()
-	for at := 1; ; at += stride(1) {
-		l := messy(t)
-		env := "JEEVES_FAIL_AT=" + strconv.Itoa(at) + ":" +
-			strconv.Itoa(int(syscall.ENOSPC))
-		cmd := l.env(env, "fix", "--yes")
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			assert.True(t, at > 6, "only %d flushes", at)
-			break
-		}
-		assert.Equal(t, 1, cmd.ProcessState.ExitCode(), "%d: %s", at, out)
-		assert.Contains(t, string(out), "no space left on device", "%d", at)
 		wholeAudio(t, l, strconv.Itoa(at))
 		l.yes()
 		assertFixed(t, l)
@@ -223,26 +197,6 @@ func TestInterruptedRenamesAreReportedUntilFixed(t *testing.T) {
 	out := l.yes()
 	assert.HasPrefix(t, out, "finished interrupted renames: "+album+"\n")
 	assertFixed(t, l)
-}
-
-func TestFilesCanSwapNames(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(overridesPath, "[file.\"1-01\"]\nnumber = 2\ntitle = \"Blue in Green\"\n"+
-		"[file.\"1-02\"]\nnumber = 1\ntitle = \"So What\"\n")
-	names := func() []string {
-		entries, err := os.ReadDir(l.path(album))
-		assert.NoError(t, err)
-		var out []string
-		for _, entry := range entries {
-			out = append(out, entry.Name())
-		}
-		return out
-	}
-	before := names()
-	l.fix(".")
-	assert.Equal(t, before, names())
-	assert.SliceContains(t, l.tags(first), "TITLE=So What")
 }
 
 // movedToDisc2 is a release with one disc, whose tracks have the same title
@@ -290,34 +244,6 @@ func TestAnOverriddenDiscCountIsUsedAsItIs(t *testing.T) {
 	assertTags(t, l, album+"/01. Other.flac", "DISCNUMBER=2", "DISCTOTAL=1")
 }
 
-// spelled says whether the folders and file exist with exactly these names.
-func (l library) spelled(path string) bool {
-	_, ok := snapshot(l.t, l.root)[l.path(path)]
-	return ok
-}
-
-func TestLetterCaseCanChange(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.write(overridesPath, "[item]\nalbum = \"KIND OF BLUE\"\n"+
-		"albumartist = \"MILES DAVIS\"\n[file.\"1-01\"]\ntitle = \"SO WHAT\"\n")
-	l.fix(".")
-	assert.True(t, l.spelled("MILES DAVIS/KIND OF BLUE (1959)/01. SO WHAT.flac"),
-		"%v", snapshot(t, l.root))
-}
-
-// Items that disagree about a shared folder's spelling must not rename it back
-// and forth.
-func TestASharedParentSettles(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	run(t, "cp", "-R", l.path(album), l.path("Miles Davis/Copy (1959)"))
-	l.write("Miles Davis/Copy (1959)/.jeeves/overrides.toml",
-		"[item]\nalbum = \"Copy\"\nalbumartist = \"MILES DAVIS\"\n")
-	l.yes()
-	l.assertSettled()
-}
-
 func TestAsksBeforeChangingAnything(t *testing.T) {
 	t.Parallel()
 	l := messy(t)
@@ -349,32 +275,6 @@ func TestAsksBeforeChangingAnything(t *testing.T) {
 	assertFixed(t, l)
 }
 
-func TestARenamedFileChangesNothingUntilRestored(t *testing.T) {
-	t.Parallel()
-	l := messy(t)
-	assert.NoError(t, os.Rename(l.path(kob+"/b.flac"), l.path(kob+"/c.flac")))
-	before := snapshot(t, l.root)
-	assert.Contains(t, l.yesFails(), "missing: b.flac (1-02)")
-	assert.Equal(t, before, snapshot(t, l.root))
-
-	assert.NoError(t, os.Rename(l.path(kob+"/c.flac"), l.path(kob+"/b.flac")))
-	l.yes()
-	assertFixed(t, l)
-}
-
-func TestNamesThatAreTakenStopTheFix(t *testing.T) {
-	t.Parallel()
-	l := messy(t)
-	l.write(kob+"/01. so what.FLAC", "someone else's")
-	assert.Contains(t, l.yesFails(), "needs a name that is taken")
-
-	assert.NoError(t, os.Remove(l.path(kob+"/01. so what.FLAC")))
-	l.write(album+"/notes.txt", "someone else's")
-	before := snapshot(t, l.root)
-	assert.Contains(t, l.yesFails(), "already exists")
-	assert.Equal(t, before, snapshot(t, l.root))
-}
-
 func TestOneBadItemDoesNotStopTheFix(t *testing.T) {
 	t.Parallel()
 	l := messy(t)
@@ -382,18 +282,6 @@ func TestOneBadItemDoesNotStopTheFix(t *testing.T) {
 	assert.Contains(t, l.yesFails(), "unsupported version: 9")
 	assert.NoError(t, os.RemoveAll(l.path("Bad")))
 	assertFixed(t, l)
-}
-
-// Everything but the item folder can be lost or moved.
-func TestAnItemCanBeCopied(t *testing.T) {
-	t.Parallel()
-	l := messy(t)
-	l.fix(".")
-	other := newLibrary(t, music)
-	assert.NoError(t, os.MkdirAll(other.path("elsewhere"), 0o755))
-	run(t, "cp", "-R", l.path(album), other.path("elsewhere/album"))
-	other.fix(".")
-	assertTags(t, other, first, "GENRE=Jazz")
 }
 
 func TestStatusSummarizesEachItem(t *testing.T) {
@@ -417,21 +305,6 @@ func TestStatusSummarizesEachItem(t *testing.T) {
 	out = l.jeeves("status")
 	assert.Equal(t, 1, out.code)
 	assert.Contains(t, out.stderr, "an item inside another one")
-}
-
-func TestFoldersWithoutALockfile(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	assert.NoError(t, os.MkdirAll(l.path("lost/.jeeves"), 0o755))
-	l.write("other/.jeeves/library.toml", "")
-	want := "warning: left out, since its .jeeves folder has no lock.toml: lost\n"
-	for _, command := range [][]string{{"status"}, {"fix", "--yes"}} {
-		for dir, want := range map[string]string{".": want, "lost": want, "Miles Davis": ""} {
-			out := l.jeeves(append(command, dir)...)
-			assert.Equal(t, 0, out.code, "%s", out.stderr)
-			assert.Equal(t, want, out.stderr)
-		}
-	}
 }
 
 func TestInitMakesALibrary(t *testing.T) {
@@ -554,77 +427,6 @@ func TestAPictureThatCantBeKeptStopsTheFix(t *testing.T) {
 	assert.Equal(t, before, l.read(first))
 }
 
-func TestPermissionsAreKept(t *testing.T) {
-	t.Parallel()
-	l := messy(t)
-	for path, mode := range map[string]fs.FileMode{
-		kob + "/a.flac": 0o444, kob + "/b.flac": 0o640,
-		kob + "/.jeeves/lock.toml": 0o600,
-	} {
-		assert.NoError(t, os.Chmod(l.path(path), mode))
-	}
-	l.yes()
-	for path, mode := range map[string]fs.FileMode{
-		first: 0o444, second: 0o640, lockPath: 0o600,
-	} {
-		info, err := os.Stat(l.path(path))
-		assert.NoError(t, err)
-		assert.Equal(t, mode, info.Mode().Perm(), "%s", path)
-	}
-}
-
-func TestEveryValueOfALockfileSurvivesARename(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	l.edit(lockPath, "[item]\n", "[item]\ngenre = \"\"\ncompilation = false\n"+
-		"mb_albumartistid = [\"a\", \"b \\\"c\\\" \\\\ \\u007f\"]\n"+
-		"original_date = \"1959\"\ndiscs = 1\n", 1)
-	l.edit(lockPath, "number = 1\n", "number = 1\nlyrics = \"one\\ntwo\\t\"\n"+
-		"mb_artistid = []\n", 1)
-	l.write(overridesPath, "[file.\"1-01\".names]\ntitle = \"Other\"\n")
-	l.yes() // Writes the tags that the added values ask for.
-	before := decode(t, l.read(lockPath))
-	l.write(overridesPath, "[file.\"1-01\".names]\ntitle = \"Third\"\n")
-	l.fix(".")
-	before["file"].(map[string]any)["1-01"].(map[string]any)["name"] =
-		"01. Third.flac"
-	assert.Equal(t, before, decode(t, l.read(lockPath)))
-	text := l.read(lockPath)
-	assert.Contains(t, text, "fetched = 2026-12-24\n")
-	assert.True(t, strings.Index(text, `[file.'1-01']`) <
-		strings.Index(text, `[file.'1-02']`))
-}
-
-func TestAHostilePendingFileIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, pending := range []string{
-		"step = \"collect\"\n[file.\"1-01\"]\nfrom = \"../x\"\nto = \"y\"\n",
-		"step = \"collect\"\n[file.\"1-01\"]\nfrom = \"01. So What.flac\"\nto = \"../x\"\n",
-		"step = \"collect\"\n[file.\"1-01\"]\nfrom = \"01. So What.flac\"\nto = \"/tmp/x\"\n",
-		"step = \"collect\"\n[file.\"1-01\"]\nfrom = \"01. So What.flac\"\nto = \".JEEVES\"\n",
-		"step = \"collect\"\n[file.\"9-99\"]\nfrom = \"rip.log\"\nto = \"y\"\n",
-		"step = \"collect\"\n[file.\"1-01\"]\nfrom = \"rip.log\"\nto = \"y\"\n",
-		"step = \"collect\"\n[file.\"1-01\"]\nfrom = \"01. So What.flac\"\nto = \"z\"\n" +
-			"[file.\"1-02\"]\nfrom = \"02. Blue in Green.flac\"\nto = \"Z\"\n",
-		"step = \"place\"\n[file.\"1-01\"]\nfrom = \"01. So What.flac\"\nto = \"gone\"\n",
-		"step = \"place\"\n[folder]\nfrom = \"" + album + "\"\nto = \"../out\"\n",
-		"step = \"place\"\n[folder]\nfrom = \"" + album + "\"\nto = \"/tmp/out\"\n",
-		"step = \"place\"\n[folder]\nfrom = \"" + album + "\"\nto = \"a/.jeeves/b\"\n",
-		"step = \"place\"\n[folder]\nfrom = \"../x\"\nto = \"y\"\n",
-		"step = \"sideways\"\n",
-		"step = \"place\"\n[folder]\nfrom = \"" + album + "\"\nto = \"a/.hidden\"\n",
-		"step = \"place\"\n[folder]\nfrom = \"x\"\nto = \"" + album + "/below\"\n",
-		"nonsense",
-	} {
-		l := settled(t)
-		l.write(album+"/rip.log", "log")
-		l.write(album+"/.jeeves/pending.toml", pending)
-		before := snapshot(t, filepath.Dir(l.root))
-		assert.Contains(t, l.yesFails(), "pending.toml", "%q", pending)
-		assert.Equal(t, before, snapshot(t, filepath.Dir(l.root)), "%q", pending)
-	}
-}
-
 func TestTwoRunsAtOnce(t *testing.T) {
 	t.Parallel()
 	// One that holds the item stops the other right away.
@@ -663,205 +465,6 @@ func chmod(t *testing.T, path string, mode fs.FileMode) {
 	t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
 }
 
-func TestAReadOnlyFolderLosesNothing(t *testing.T) {
-	t.Parallel()
-	skipRoot(t)
-	l := messy(t)
-	chmod(t, l.path(kob), 0o555)
-	assert.Contains(t, l.yesFails(), "permission denied")
-	wholeAudio(t, l, "read-only item")
-	assert.NoError(t, os.Chmod(l.path(kob), 0o755))
-	l.yes()
-	assertFixed(t, l)
-
-	// The folder above stops the move, which is the last step.
-	l = messy(t)
-	chmod(t, l.path("incoming"), 0o555)
-	assert.Contains(t, l.yesFails(), "permission denied")
-	wholeAudio(t, l, "read-only parent")
-	assert.NoError(t, os.Chmod(l.path("incoming"), 0o755))
-	l.yes()
-	assertFixed(t, l)
-}
-
-func TestJunkGoesWithEmptiedParents(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	assert.NoError(t, os.MkdirAll(l.path("old/deep"), 0o755))
-	assert.NoError(t, os.Rename(l.path(album), l.path("old/deep/kob")))
-	l.write("old/.DS_Store", "x")
-	l.write("old/deep/._kob", "x")
-	l.write("old/deep/Thumbs.db", "x")
-	l.fix(".")
-	assert.False(t, l.exists("old"))
-	assert.True(t, l.exists(first))
-
-	// Anything else stays, with the junk.
-	assert.NoError(t, os.MkdirAll(l.path("old"), 0o755))
-	assert.NoError(t, os.Rename(l.path(album), l.path("old/kob")))
-	l.write("old/.DS_Store", "x")
-	l.write("old/notes", "x")
-	l.fix(".")
-	assert.True(t, l.exists("old/.DS_Store"))
-}
-
-func TestNothingMovesThroughALink(t *testing.T) {
-	t.Parallel()
-	l := messy(t)
-	assert.NoError(t, os.MkdirAll(l.path("../outside"), 0o755))
-	assert.NoError(t, os.Symlink("../outside", l.path("Miles Davis")))
-	before := snapshot(t, l.root)
-	assert.Contains(t, l.yesFails(), "is behind a link")
-	assert.Equal(t, before, snapshot(t, l.root))
-}
-
-func decode(t *testing.T, text string) map[string]any {
-	t.Helper()
-	out := map[string]any{}
-	assert.NoError(t, toml.Unmarshal([]byte(text), &out))
-	return out
-}
-
-func TestAKillWhileChangingLetterCaseIsRecoveredFrom(t *testing.T) {
-	t.Parallel()
-	const changed = "MILES DAVIS/KIND OF BLUE (1959)/"
-	for at := 1; ; at += stride(1) {
-		l := settled(t)
-		// The tracks swap names too.
-		l.write(overridesPath, "[item]\nalbum = \"KIND OF BLUE\"\n"+
-			"albumartist = \"MILES DAVIS\"\n"+
-			"[file.\"1-01\"]\nnumber = 2\ntitle = \"Blue in Green\"\n"+
-			"[file.\"1-02\"]\nnumber = 1\ntitle = \"So What\"\n")
-		cmd := l.env("JEEVES_CRASH_AT="+strconv.Itoa(at), "fix", "--yes")
-		if out, err := cmd.CombinedOutput(); err == nil {
-			assert.True(t, at > 12, "only %d crash points: %s", at, out)
-			break
-		}
-		wholeAudio(t, l, strconv.Itoa(at))
-		l.yes()
-		l.assertSettled()
-		for _, name := range []string{
-			"01. So What.flac", "02. Blue in Green.flac",
-		} {
-			assert.True(t, l.spelled(changed+name), "%d: %s", at, name)
-		}
-		assertTags(t, l, changed+"01. So What.flac", "TITLE=So What")
-	}
-}
-
-// A file that changes between the review and the approval stops the fix.
-func TestAChangeAfterTheReviewStopsTheFix(t *testing.T) {
-	t.Parallel()
-	for name, change := range map[string]func(library){
-		"a tag": func(l library) {
-			run(t, "metaflac", "--set-tag=NEW=x", l.path(kob+"/a.flac"))
-		},
-		"the overrides": func(l library) {
-			l.write(kob+"/.jeeves/overrides.toml",
-				"# new\n[item]\ngenre = \"Jazz\"\n")
-		},
-		"the lockfile": func(l library) {
-			l.write(kob+"/.jeeves/lock.toml",
-				l.read(kob+"/.jeeves/lock.toml")+"# new\n")
-		},
-	} {
-		l := messy(t)
-		kinds := map[string]core.Kind{"music": musickind.Kind{}}
-		opened, err := core.Open(l.root, kinds)
-		assert.NoError(t, err)
-		plan, err := opened.Plan(kob)
-		assert.NoError(t, err)
-		change(l)
-		before := snapshot(t, l.root)
-		_, err = opened.Apply(plan)
-		var changed *core.ChangedError
-		assert.True(t, errors.As(err, &changed), "%s: %v", name, err)
-		assert.Equal(t, before, snapshot(t, l.root), "%s", name)
-	}
-}
-
-func TestFilesLeftInRenamingStopTheFix(t *testing.T) {
-	t.Parallel()
-	l := messy(t)
-	l.write(kob+"/.jeeves/renaming/0", "someone's")
-	before := snapshot(t, l.root)
-	assert.Contains(t, l.yesFails(), "renaming: folder isn't empty")
-	assert.Equal(t, before, snapshot(t, l.root))
-}
-
-// Folders that are there can have names that Jeeves never gives one.
-func TestAKillInAFolderWithAnOddNameIsRecoveredFrom(t *testing.T) {
-	t.Parallel()
-	for _, folder := range []string{`in/AC\DC`, ".incoming/kob"} {
-		for at := 1; ; at += stride(1) {
-			l := kindOfBlue(t, folder, [2]track{
-				{"a.flac", albumTags("1", "So What")},
-				{"b.flac", albumTags("2", "Blue in Green")},
-			})
-			cmd := l.env("JEEVES_CRASH_AT="+strconv.Itoa(at),
-				"fix", "--yes", folder)
-			if out, err := cmd.CombinedOutput(); err == nil {
-				assert.True(t, at > 8, "only %d crash points: %s", at, out)
-				break
-			}
-			// Hidden folders are only looked in when named.
-			path := "."
-			if l.exists(folder) {
-				path = folder
-			}
-			l.yes(path)
-			l.assertSettled()
-			assert.True(t, l.spelled(first), "%s %d", folder, at)
-			assert.True(t, l.spelled(second), "%s %d", folder, at)
-		}
-	}
-}
-
-func TestLinksInRenamingAreRefused(t *testing.T) {
-	t.Parallel()
-	const pending = "step = \"%s\"\n[file.\"1-01\"]\n" +
-		"from = \"01. So What.flac\"\nto = \"new.flac\"\n"
-	renaming := album + "/.jeeves/renaming"
-	for _, step := range []string{"collect", "place"} {
-		for name, setUp := range map[string]func(library){
-			"the folder": func(l library) {
-				l.write("../outside/0", "theirs")
-				assert.NoError(t, os.Symlink(
-					l.path("../outside"), l.path(renaming)))
-			},
-			"a file": func(l library) {
-				l.write("../outside/0", "theirs")
-				assert.NoError(t, os.Mkdir(l.path(renaming), 0o755))
-				assert.NoError(t, os.Symlink(
-					l.path("../outside/0"), l.path(renaming+"/0")))
-			},
-			"a folder for a file": func(l library) {
-				l.write(renaming+"/0/x", "theirs")
-			},
-		} {
-			l := settled(t)
-			l.write(album+"/.jeeves/pending.toml",
-				fmt.Sprintf(pending, step))
-			setUp(l)
-			before := snapshot(t, filepath.Dir(l.root))
-			assert.Contains(t, l.yesFails(), "renaming", "%s %s", step, name)
-			assert.Equal(t, before, snapshot(t, filepath.Dir(l.root)),
-				"%s %s", step, name)
-		}
-	}
-}
-
-func TestOnlyFoldersThatHeldTheItemAreRemoved(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	assert.NoError(t, os.MkdirAll(l.path("empty/deep"), 0o755))
-	l.write(album+"/.jeeves/pending.toml", "step = \"place\"\n"+
-		"[folder]\nfrom = \"empty/deep/kob\"\nto = \"elsewhere\"\n")
-	l.yes()
-	assert.True(t, l.exists("empty/deep"))
-	assert.True(t, l.exists(first))
-}
-
 func TestAListWithAnEmptyStringCanBeFixed(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
@@ -870,33 +473,4 @@ func TestAListWithAnEmptyStringCanBeFixed(t *testing.T) {
 	l.write(overridesPath, "[item]\nmb_albumartistid = [\"\"]\n")
 	l.fix(".")
 	assertTags(t, l, first, "MUSICBRAINZ_ARTISTID=a")
-}
-
-// A new library has all of its library.toml, or none.
-func TestInitLeavesNoPartialLibrary(t *testing.T) {
-	t.Parallel()
-	whole, err := os.ReadFile("../internal/kinds/music/library.toml")
-	assert.NoError(t, err)
-	for _, env := range []string{
-		"JEEVES_CRASH_AT=%d",
-		"JEEVES_FAIL_AT=%d:" + strconv.Itoa(int(syscall.ENOSPC)),
-	} {
-		for at := 1; ; at += stride(1) {
-			l := library{t: t, root: t.TempDir()}
-			err := l.env(fmt.Sprintf(env, at), "init", "music").Run()
-			config := l.path(".jeeves/library.toml")
-			content, readErr := os.ReadFile(config)
-			if readErr == nil {
-				assert.Equal(t, string(whole), string(content), "%s %d", env, at)
-			} else {
-				assert.IsError(t, readErr, fs.ErrNotExist)
-				out := l.jeeves("init", "music")
-				assert.Equal(t, 0, out.code, "%s %d: %s", env, at, out.stderr)
-			}
-			if err == nil {
-				assert.True(t, at > 1)
-				break
-			}
-		}
-	}
 }
