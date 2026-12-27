@@ -22,12 +22,6 @@
         {
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
-              cargo
-              clippy
-              rust-analyzer
-              rustc
-              rustfmt
-
               go
               golangci-lint
               gopls
@@ -40,8 +34,6 @@
               # Programs Jeeves runs
               flac
               lame
-
-              # Checks ReplayGain values in tests
               rsgain
 
               # Checks written tags against TagLib in tests
