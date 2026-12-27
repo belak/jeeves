@@ -1158,8 +1158,9 @@ The Go rewrite repeats the first five, which the Rust version finished. See
 ### Dev shell
 
 `flake.nix` is a minimal flake with flake-parts. Add a dependency only in the change
-that needs it. It has Go, the programs that Jeeves runs (`flac`, `lame`, and `rsgain`),
-and Python with TagLib, to check written tags in tests.
+that needs it. It has Go with its linter and formatters, the programs that Jeeves runs
+(`flac`, `lame`, and `rsgain`), and Python with TagLib, to check written tags in tests.
+`just` lists the recipes to build, test, lint, and format.
 
 ## Decisions
 

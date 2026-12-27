@@ -28,6 +28,15 @@
               rustc
               rustfmt
 
+              go
+              golangci-lint
+              gopls
+              gotools
+
+              just
+              nixfmt
+              treefmt
+
               # Programs Jeeves runs
               flac
               lame

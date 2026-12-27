@@ -1,0 +1,9 @@
+# Formatters run by `just fmt`.
+[formatter.nixfmt]
+command = "nixfmt"
+includes = ["*.nix"]
+
+[formatter.goimports]
+command = "goimports"
+options = ["-w", "-local", "github.com/belak/jeeves"]
+includes = ["*.go"]
