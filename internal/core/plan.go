@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,8 +20,10 @@ type Plan struct {
 	// Unmanaged is the media in the folder that isn't in the lockfile.
 	Unmanaged []string
 
-	// What the changes were worked out from, and what they lead to.
+	// What the changes were worked out from, and what they lead to. after
+	// holds a new lockfile and overrides to save, if there are any.
 	texts   texts
+	after   *texts
 	desired Item
 	files   []foundFile // in the order of desired's
 }
@@ -28,6 +31,50 @@ type Plan struct {
 // texts are an item's lockfile and overrides as they are on disk.
 type texts struct {
 	lock, overrides []byte // overrides is nil if there are none
+}
+
+func (t texts) equal(other texts) bool {
+	return bytes.Equal(t.lock, other.lock) &&
+		bytes.Equal(t.overrides, other.overrides) &&
+		(t.overrides == nil) == (other.overrides == nil)
+}
+
+func overridesPath(item string) string {
+	return filepath.Join(item, dir, "overrides.toml")
+}
+
+// readItem reads the lockfile and overrides of an item that isn't interrupted.
+func (l *Library) readItem(item string) (texts, error) {
+	folder := filepath.Join(l.Root, item)
+	g, err := shareItem(folder)
+	if err != nil {
+		return texts{}, err
+	}
+	defer g.Close()
+	if err := checkInterrupted(folder, item); err != nil {
+		return texts{}, err
+	}
+	return readTexts(folder)
+}
+
+func checkInterrupted(folder, item string) error {
+	interrupted, err := exists(pendingPath(folder))
+	if err != nil {
+		return invalid(folder, errors.Unwrap(err))
+	}
+	if interrupted {
+		return &InterruptedError{Item: item}
+	}
+	return nil
+}
+
+// parseLock reads the text of an item's lockfile.
+func (l *Library) parseLock(item string, text []byte) (lock, lockFile, error) {
+	top, err := parseSection(lockPath(filepath.Join(l.Root, item)), text)
+	if err != nil {
+		return lock{}, lockFile{}, err
+	}
+	return parseLock(top, item, l.Kind.Schema())
 }
 
 // foundFile is a managed file as it was when read.
@@ -47,7 +94,7 @@ func readTexts(folder string) (texts, error) {
 	if out.lock, err = os.ReadFile(lockPath(folder)); err != nil {
 		return out, invalid(lockPath(folder), err)
 	}
-	path := filepath.Join(folder, dir, "overrides.toml")
+	path := overridesPath(folder)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return out, nil
 	}
@@ -69,30 +116,34 @@ func (l *Library) Plan(item string) (*Plan, error) {
 
 // plan does the work of Plan for a caller that has the item's guard.
 func (l *Library) plan(item string) (*Plan, error) {
+	return l.planWith(item, nil)
+}
+
+// planWith plans as if the item's lockfile and overrides were after, unless
+// that is nil.
+func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 	folder := filepath.Join(l.Root, item)
-	interrupted, err := exists(pendingPath(folder))
-	if err != nil {
-		return nil, invalid(folder, errors.Unwrap(err))
-	}
-	if interrupted {
-		return nil, &InterruptedError{Item: item}
+	if err := checkInterrupted(folder, item); err != nil {
+		return nil, err
 	}
 	schema := l.Kind.Schema()
 	read, err := readTexts(folder)
 	if err != nil {
 		return nil, err
 	}
-	top, err := parseSection(lockPath(folder), read.lock)
-	if err != nil {
-		return nil, err
+	use := read
+	if after != nil {
+		if err := checkPlain(folder); err != nil {
+			return nil, err
+		}
+		use = *after
 	}
-	locked, _, err := parseLock(top, item, schema)
+	locked, _, err := l.parseLock(item, use.lock)
 	if err != nil {
 		return nil, err
 	}
 	overridden, err := readOverrides(
-		filepath.Join(folder, dir, "overrides.toml"), read.overrides,
-		locked, schema)
+		overridesPath(folder), use.overrides, locked, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +168,7 @@ func (l *Library) plan(item string) (*Plan, error) {
 		Item:    item,
 		Changes: diff(schema, &current, &desired),
 		texts:   read,
+		after:   after,
 		desired: desired,
 		files:   files,
 	}
@@ -255,22 +307,34 @@ func list(folder string) (map[string]string, error) {
 	return found, nil
 }
 
-// desired is what an item should be, from the metadata source's values.
-func (l *Library) desired(item Item, o overrides) (Item, error) {
-	schema := l.Kind.Schema()
+// resolve applies the tidy-up rules and overrides to the metadata source's
+// values. It also returns the values after the rules alone.
+func (l *Library) resolve(item Item, o overrides) (Item, Item, error) {
 	normalizer, ok := l.Kind.(Normalizer)
 	if ok {
 		var err error
-		settings := schema.settings(l.normalize, o.normalize)
+		settings := l.Kind.Schema().settings(l.normalize, o.normalize)
 		if item, err = normalizer.Normalize(item, settings); err != nil {
-			return Item{}, err
+			return Item{}, Item{}, err
 		}
 	}
+	source := item
+	item = clone(item)
 	overrideFields(&item, o)
 	if ok {
 		item = normalizer.Derive(item)
 		// Derive can raise the source's values, but not the user's.
 		overrideFields(&item, o)
+	}
+	return source, item, nil
+}
+
+// desired is what an item should be, from the metadata source's values.
+func (l *Library) desired(item Item, o overrides) (Item, error) {
+	schema := l.Kind.Schema()
+	_, item, err := l.resolve(item, o)
+	if err != nil {
+		return Item{}, err
 	}
 
 	for _, def := range schema.Fields {

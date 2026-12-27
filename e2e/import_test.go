@@ -306,7 +306,7 @@ func TestThePromptSearchesAndTakesIDs(t *testing.T) {
 	assert.False(t, l.exists(target))
 	// Just Enter means yes.
 	out = s.typed(l, "", releaseID+"\n\n", "import", "../rip")
-	assert.Contains(t, out, "Import this? [Y/n] ")
+	assert.Contains(t, out, "Import this? [Y/n/e] ")
 	assertImported(t, l)
 }
 
@@ -359,6 +359,13 @@ func TestKeptTagsBecomeOverrides(t *testing.T) {
 	lock := l.read("Me/Demo/.jeeves/lock.toml")
 	assert.Contains(t, lock, "metadata = \"none\"\n")
 	assert.NotContains(t, lock, "fetched")
+
+	// There is nothing to fetch, and it can be given a release later.
+	assert.Equal(t, "no changes\n", s.run(l, "update", "--yes"))
+	s.run(l, "update", "--yes", "--metadata", otherID, "Me/Demo")
+	l.assertSettled()
+	assert.SliceContains(t, l.tags("Me/Demo (1999)/02. Two.flac"),
+		"MUSICBRAINZ_TRACKID=rec-9")
 }
 
 // A field that holds one value keeps the first of several, and the review

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
 
@@ -20,13 +21,11 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 	}
 	defer g.Close()
 
-	now, err := l.plan(approved.Item)
+	now, err := l.planWith(approved.Item, approved.after)
 	if err != nil {
 		return "", err
 	}
-	if !bytes.Equal(now.texts.lock, approved.texts.lock) ||
-		!bytes.Equal(now.texts.overrides, approved.texts.overrides) ||
-		(now.texts.overrides == nil) != (approved.texts.overrides == nil) ||
+	if !now.texts.equal(approved.texts) ||
 		!reflect.DeepEqual(now.Changes, approved.Changes) {
 		return "", &ChangedError{Path: approved.Item}
 	}
@@ -45,6 +44,38 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 			_ = clearStaging(folder)
 		}
 	}()
+	// What of the new texts is on the disk, for an error later on.
+	saved := ""
+	defer func() {
+		if err != nil && saved != "" {
+			err = &SavedError{saved, err}
+		}
+	}()
+	save := func(what, path string, old, text []byte) error {
+		if bytes.Equal(old, text) && (old == nil) == (text == nil) {
+			return nil
+		}
+		err := writeSmall(folder, path, text)
+		// It can be there although flushing it failed.
+		disk, readErr := os.ReadFile(path)
+		if saved == "" && readErr == nil && bytes.Equal(disk, text) {
+			saved = what
+		}
+		return err
+	}
+	if after := now.after; after != nil {
+		// In this order, so that fix can carry on after a crash.
+		err := save("new metadata is", lockPath(folder),
+			now.texts.lock, after.lock)
+		if err == nil {
+			err = save("overrides are", overridesPath(folder),
+				now.texts.overrides, after.overrides)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+
 	renames := pending{step: stepCollect}
 	written := map[FileKey]bool{}
 	for _, change := range now.Changes {
@@ -102,6 +133,22 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 	}
 	l.remember(item, now)
 	return item, clearStaging(filepath.Join(l.Root, item))
+}
+
+// checkPlain refuses a lockfile or overrides that isn't a regular file, since
+// saving one would put a file of its own in the place of a link.
+func checkPlain(item string) error {
+	for _, path := range []string{lockPath(item), overridesPath(item)} {
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return invalid(path, err)
+		case !info.Mode().IsRegular():
+			return invalid(path, errNotRegular)
+		}
+	}
+	return nil
 }
 
 // remember saves hashing the files again just because they were written or

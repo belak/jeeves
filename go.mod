@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/alecthomas/assert/v2 v2.11.0
 	github.com/anyascii/go v0.3.3
+	github.com/creachadair/tomledit v0.0.29
 	github.com/nikolalohinski/gonja/v2 v2.10.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	go.senan.xyz/taglib v0.15.1

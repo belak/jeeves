@@ -210,7 +210,7 @@ func lookUpRelease(id string) (mbRelease, error) {
 		return out, err
 	}
 	if !found {
-		return out, unusable{fmt.Errorf("musicbrainz:%s doesn't exist", id)}
+		return out, unusable{&core.NoEntryError{ID: "musicbrainz:" + id}}
 	}
 	if err := out.check(); err != nil {
 		return out, unusable{err}
@@ -228,6 +228,8 @@ var errUnusable = errors.New("unusable release")
 type unusable struct{ error }
 
 func (unusable) Is(target error) bool { return target == errUnusable }
+
+func (u unusable) Unwrap() error { return u.error }
 
 // searchReleases runs a search, which gives releases without their tracks.
 func searchReleases(query string) ([]mbRelease, error) {

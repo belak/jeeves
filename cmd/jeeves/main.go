@@ -30,6 +30,13 @@ const usage = `usage: jeeves [-C DIR] COMMAND
   import [--metadata ID] [--keep-tags] [--dry-run|--yes] [--all] INPUT
                   add a folder of files to the library
 
+  edit [--dry-run|--yes] [--all] [ITEM]
+                  change an item's overrides in your editor
+  update [--metadata ID] [--dry-run|--yes] [--all] [PATH...]
+                  fetch metadata again, and make files match it
+  rm [--dry-run|--yes] FILE...
+                  remove files, with their lockfile entries and overrides
+
   -C DIR     run as if started in DIR
   --dry-run  stop after showing the changes
   --yes      make the changes without asking
@@ -50,8 +57,8 @@ type options struct {
 	all          bool
 	keepTags     bool
 	metadata     string
-	// args is the kind for init, the input for import, and otherwise the paths
-	// to look in.
+	// args is the kind for init, the input for import, the files for rm, and
+	// otherwise the paths to look in.
 	args []string
 }
 
@@ -82,9 +89,11 @@ func parse(args []string) (options, error) {
 	set := flags(o.command)
 	switch o.command {
 	case "init", "status":
-	case "fix", "import":
+	case "fix", "import", "edit", "update", "rm":
 		if o.command == "import" {
 			set.BoolVar(&o.keepTags, "keep-tags", false, "")
+		}
+		if o.command == "import" || o.command == "update" {
 			set.Func("metadata", "", func(id string) error {
 				if id == "" {
 					return errors.New("empty ID")
@@ -95,7 +104,9 @@ func parse(args []string) (options, error) {
 		}
 		set.BoolVar(&o.dryRun, "dry-run", false, "")
 		set.BoolVar(&o.yes, "yes", false, "")
-		set.BoolVar(&o.all, "all", false, "")
+		if o.command != "rm" {
+			set.BoolVar(&o.all, "all", false, "")
+		}
 	default:
 		return o, fmt.Errorf("unknown command: %s", o.command)
 	}
@@ -128,6 +139,10 @@ func parse(args []string) (options, error) {
 		return o, errors.New("init needs one kind: music or books")
 	case o.command == "import" && len(o.args) != 1:
 		return o, errors.New("import needs one folder")
+	case o.command == "edit" && len(o.args) > 1:
+		return o, errors.New("edit needs one item")
+	case o.command == "rm" && len(o.args) == 0:
+		return o, errors.New("rm needs files")
 	case o.keepTags && o.metadata != "":
 		return o, errors.New(
 			"--keep-tags and --metadata can't be used together")
@@ -142,6 +157,7 @@ type app struct {
 	stdin          *os.File
 	stdout, stderr io.Writer
 	lines          *bufio.Reader // of stdin, once something is asked
+	editor         *editor       // holds text that isn't saved yet
 }
 
 func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
@@ -180,6 +196,12 @@ func (a *app) run(o options) (bool, error) {
 		return a.status(o)
 	case "import":
 		return a.importItem(o)
+	case "edit":
+		return a.edit(o)
+	case "update":
+		return a.update(o)
+	case "rm":
+		return a.rm(o)
 	}
 	return a.fix(o)
 }

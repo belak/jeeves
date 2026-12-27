@@ -64,18 +64,46 @@ func (e *InterruptedError) Error() string {
 
 // UnmatchedError means that some files of an input are no part of the entry.
 type UnmatchedError struct {
+	Item  string // empty for an input
 	ID    string
 	Files []string
 }
 
 func (e *UnmatchedError) Error() string {
 	var out strings.Builder
+	if e.Item != "" {
+		out.WriteString(escape(e.Item) + ": ")
+	}
 	out.WriteString("files don't match " + escape(e.ID))
 	for _, name := range e.Files {
 		out.WriteString("\n  no match: " + escape(name))
 	}
 	return out.String()
 }
+
+// NoEntryError means that the metadata source has no entry with this ID.
+type NoEntryError struct{ ID string }
+
+func (e *NoEntryError) Error() string {
+	return escape(e.ID) + " doesn't exist"
+}
+
+// OverridableError is a problem with a new item that overrides could solve.
+type OverridableError struct{ Err error }
+
+func (e *OverridableError) Error() string { return e.Err.Error() }
+
+func (e *OverridableError) Unwrap() error { return e.Err }
+
+// SavedError means that a change stopped after new texts were saved.
+type SavedError struct {
+	Saved string // what was, as in "overrides are"
+	Err   error
+}
+
+func (e *SavedError) Error() string { return e.Err.Error() }
+
+func (e *SavedError) Unwrap() error { return e.Err }
 
 // ChangedError means that an item or file changed after it was read.
 type ChangedError struct{ Path string }
@@ -108,7 +136,13 @@ func invalid(path string, err error) error {
 // Describe returns the message of an error, safe to print, and fixed advice
 // for the user if there is any.
 func Describe(err error) (message, help string) {
-	switch err.(type) {
+	switch e := err.(type) {
+	case *OverridableError:
+		return Describe(e.Err)
+	case *SavedError:
+		message, _ = Describe(e.Err)
+		return message, "the " + e.Saved +
+			" saved, and `jeeves fix` finishes the rest"
 	case *MismatchError:
 		help = "restore missing files, or remove them with `jeeves rm`"
 	case *WrongContentError:

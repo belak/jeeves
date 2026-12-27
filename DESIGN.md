@@ -239,7 +239,8 @@ overrides from the files' tags. *(proposed)*
 Belongs to the user, and holds only what they chose. `import` can create it.
 After that, Jeeves changes it only in `edit`, in `rm` for the files removed, and in
 `update` for overrides that are no longer needed. It keeps comments when
-it does, but can tidy up spacing and quotes.
+it does, but can tidy up spacing and quotes. A comment directly above an override goes
+with it when `rm` or `update` removes that override.
 
 ```toml
 [item]

@@ -113,30 +113,141 @@ func (a *app) choose(
 	}
 }
 
-// review shows what an import would do, and does it if that is approved.
+// review shows what an import would do, and asks about it, again after each
+// time that the user edits the overrides.
 func (a *app) review(
 	o options, library *core.Library, draft *core.Draft,
 ) (bool, error) {
-	plan, err := draft.Plan()
-	if err != nil {
-		return false, err
-	}
-	a.show(o, library, plan)
-	if o.dryRun {
+	asking := !o.dryRun && !o.yes && a.isTerminal()
+	for {
+		plan, err := draft.Plan()
+		var overridable *core.OverridableError
+		switch {
+		case errors.As(err, &overridable) && asking:
+			a.report(err)
+			if a.decide("Edit the overrides?", "[Y/n]", yes) == yes {
+				if err := a.editDraft(draft); err != nil {
+					return false, a.keepEdits(draft, err)
+				}
+				continue
+			}
+			if draft.Edited() {
+				if err := a.hold(draft.Overrides); err != nil {
+					return false, err
+				}
+				return false, a.editor.kept()
+			}
+			return false, nil
+		case err != nil:
+			return false, a.keepEdits(draft, err)
+		}
+
+		a.show(o, library, plan)
+		if o.dryRun {
+			return true, nil
+		}
+		changed, done, err := a.agree(o, draft)
+		if err != nil {
+			return false, a.keepEdits(draft, err)
+		}
+		if changed {
+			continue
+		}
+		if done {
+			return true, nil
+		}
+		item, err := plan.Run()
+		if err != nil {
+			return false, a.keepEdits(draft, err)
+		}
+		a.discard()
+		fmt.Fprintf(a.stdout, "imported %s\n", core.Escape(item))
 		return true, nil
 	}
-	if !o.yes {
-		agreed, err := a.approve("Import this?", true)
-		if err != nil || !agreed {
-			return true, err
+}
+
+// agree asks about an import that was shown. changed means that the overrides
+// were edited, and done that the answer was no.
+func (a *app) agree(
+	o options, draft *core.Draft,
+) (changed, done bool, err error) {
+	if o.yes {
+		return false, false, nil
+	}
+	if !a.isTerminal() {
+		return false, false, errNoTerminal
+	}
+	for {
+		switch a.decide("Import this?", "[Y/n/e]", yes) {
+		case yes:
+			return false, false, nil
+		case no:
+			fmt.Fprintln(a.stdout, "nothing was changed")
+			if draft.Edited() {
+				if err := a.hold(draft.Overrides); err != nil {
+					return false, false, err
+				}
+				a.sayKept(a.editor)
+			}
+			return false, true, nil
+		}
+		before := string(draft.Overrides)
+		if err := a.editDraft(draft); err != nil {
+			return false, false, err
+		}
+		// Otherwise the review still holds.
+		if string(draft.Overrides) != before {
+			return true, false, nil
 		}
 	}
-	item, err := plan.Run()
+}
+
+// editDraft opens a new item's overrides in the editor. Once they were edited,
+// the editor's file keeps them until the item is imported.
+func (a *app) editDraft(draft *core.Draft) error {
+	text, err := draft.EditorText()
 	if err != nil {
-		return false, err
+		return err
 	}
-	fmt.Fprintf(a.stdout, "imported %s\n", core.Escape(item))
-	return true, nil
+	changed := false
+	edited, err := a.editText(text, func(saved []byte) (err error) {
+		changed, err = draft.Edit(text, saved)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if edited && !changed {
+		fmt.Fprintln(a.stdout, "no changes to the overrides")
+	}
+	if draft.Edited() {
+		return a.hold(draft.Overrides)
+	}
+	a.discard()
+	return nil
+}
+
+// keepEdits saves the overrides that the user edited for an import which err
+// stops.
+func (a *app) keepEdits(draft *core.Draft, err error) error {
+	// An editor that was refused has kept the newer text already.
+	var kept *keptError
+	if !draft.Edited() || errors.As(err, &kept) {
+		return err
+	}
+	a.report(err)
+	if err := a.hold(draft.Overrides); err != nil {
+		return err
+	}
+	return a.editor.kept()
+}
+
+func (a *app) warnLengths(gaps []core.LengthGap) {
+	for _, gap := range gaps {
+		fmt.Fprintf(a.stderr, "warning: %s is %s long, but should be %s\n",
+			core.Escape(string(gap.Key)),
+			core.Clock(gap.File), core.Clock(gap.Entry))
+	}
 }
 
 func (a *app) show(o options, library *core.Library, plan *core.Import) {
@@ -146,10 +257,7 @@ func (a *app) show(o options, library *core.Library, plan *core.Import) {
 	for _, warning := range plan.Warnings {
 		warn(warning)
 	}
-	for _, gap := range plan.Lengths {
-		warn(fmt.Sprintf("%s is %s long, but should be %s",
-			gap.Key, core.Clock(gap.File), core.Clock(gap.Entry)))
-	}
+	a.warnLengths(plan.Lengths)
 	if len(plan.Absent) > 0 {
 		keys := make([]string, len(plan.Absent))
 		for i, key := range plan.Absent {

@@ -20,15 +20,7 @@ func (a *app) fix(o options) (bool, error) {
 	ok := true
 	var plans []*core.Plan
 	for _, item := range items {
-		var finished bool
-		var err error
-		if !o.dryRun {
-			item, finished, err = library.Recover(item)
-		}
-		if err == nil && finished {
-			fmt.Fprintf(a.stdout, "finished interrupted renames: %s\n",
-				core.Printable(item))
-		}
+		item, err := a.settle(o, library, item)
 		var plan *core.Plan
 		if err == nil {
 			plan, err = a.plan(library, item)
@@ -67,14 +59,7 @@ func (a *app) fix(o options) (bool, error) {
 		}
 	}
 
-	done := 0
-	for _, plan := range plans {
-		if _, err := library.Apply(plan); err != nil {
-			a.report(err)
-			continue
-		}
-		done++
-	}
+	done := a.apply(library, plans)
 	fmt.Fprintf(a.stdout, "fixed %s\n", core.Count(done, "item"))
 	return ok && done == len(plans), nil
 }

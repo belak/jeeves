@@ -86,6 +86,34 @@ func Render(schema *Schema, item string, changes []Change, all bool) string {
 	return out.String()
 }
 
+// RenderMasked draws the changes in the metadata source that overrides hide.
+func RenderMasked(masked []Masked) string {
+	var out strings.Builder
+	for _, change := range masked {
+		out.WriteString("  ")
+		if change.File != "" {
+			out.WriteString(Printable(string(change.File)) + " ")
+		}
+		out.WriteString(change.Field + ": ")
+		if change.Removed {
+			out.WriteString(
+				"override removed, since the new metadata says the same\n")
+			continue
+		}
+		out.WriteString("override kept, though the metadata changed to\n")
+		for _, value := range change.Source {
+			shown := lines(value)
+			if value == nil {
+				shown = []string{"(none)"}
+			}
+			for _, line := range shown {
+				out.WriteString("      " + Printable(line) + "\n")
+			}
+		}
+	}
+	return out.String()
+}
+
 // Count formats a number of things, as in "1 change" or "2 changes".
 func Count(n int, noun string) string {
 	if n != 1 {

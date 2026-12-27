@@ -47,8 +47,14 @@ its code, and tick it here with anything the next session has to know.
   - A read-only parent folder leaves an item interrupted until that is solved. Rewritten
     files lose extended attributes, their owner, and hard links.
   - `status` tests about synced libraries are left for step 5.
-- [ ] **3. `import`, `edit`, `update`, `rm`.** MusicBrainz, with a local fake server in
+- [x] **3. `import`, `edit`, `update`, `rm`.** MusicBrainz, with a local fake server in
   tests. Done when a rip becomes a settled item. Tests: `import`, `edit`, `review`.
+  - Not tried against the real MusicBrainz yet.
+  - Left for step 4: covers, `--cover`, the Cover Art Archive (also in `update`),
+    compressing, WAV and AIFF, measuring ReplayGain, and the four `review` tests about
+    covers and measuring. Errors about covers that an override could solve have to be a
+    `core.OverridableError`, so that the editor is offered.
+  - `tomledit` counts lines wrong after a `'''` string, so it only removes overrides.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.

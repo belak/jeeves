@@ -4,6 +4,7 @@ package core
 // .jeeves, checked there, and then moved into place in one step.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -40,6 +41,7 @@ type Draft struct {
 	// Overrides is the text of the new item's overrides.toml, or nil.
 	Overrides []byte
 
+	edited   bool
 	lengths  []LengthGap
 	absent   []FileKey
 	warnings []string
@@ -91,7 +93,7 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 		}
 	}
 	if len(unmatched) > 0 {
-		return nil, &UnmatchedError{entry.ID, unmatched}
+		return nil, &UnmatchedError{ID: entry.ID, Files: unmatched}
 	}
 
 	year, month, day := time.Now().UTC().Date()
@@ -235,27 +237,81 @@ func tomlFields(fields Fields) map[string]any {
 	return out
 }
 
+// EditorText is the overrides as Edit shows them.
+func (d *Draft) EditorText() ([]byte, error) {
+	locked, o, err := d.read()
+	if err != nil {
+		return nil, err
+	}
+	// Files are labelled with their new names, if they can be named yet.
+	names := map[FileKey]string{}
+	for i, file := range locked.item.Files {
+		names[file.Key] = d.input.files[d.order[i]].Name
+	}
+	if _, now, err := d.library.resolve(clone(locked.item), o); err == nil &&
+		d.library.names.apply(&now, o.names) == nil {
+		for _, file := range now.Files {
+			names[file.Key] = file.Name
+		}
+	}
+	text, err := d.library.annotate(
+		d.Overrides, d.lock.metadata, locked.item, o, names)
+	if err != nil {
+		return nil, invalid(d.input.dir, err)
+	}
+	return text, nil
+}
+
+// Edit takes what the user saved, where shown is what the editor had. It
+// returns false if the overrides are what they were.
+func (d *Draft) Edit(shown, saved []byte) (bool, error) {
+	text, changed, err := edited("overrides.toml", shown, saved)
+	if err != nil || !changed {
+		return false, err
+	}
+	before := d.Overrides
+	d.Overrides = text
+	if len(bytes.TrimSpace(text)) == 0 {
+		d.Overrides = nil
+	}
+	if _, _, err := d.read(); err != nil {
+		d.Overrides = before
+		return false, err
+	}
+	d.edited = true
+	return true, nil
+}
+
+// Edited says whether the user changed the overrides.
+func (d *Draft) Edited() bool { return d.edited }
+
+// read reads the lockfile and overrides as fix will read them.
+func (d *Draft) read() (lock, overrides, error) {
+	schema := d.library.Kind.Schema()
+	top, err := parseSection("lock.toml", d.lock.encode(schema))
+	if err != nil {
+		return lock{}, overrides{}, err
+	}
+	locked, _, err := parseLock(top, importDir, schema)
+	if err != nil {
+		return lock{}, overrides{}, err
+	}
+	o, err := readOverrides("overrides.toml", d.Overrides, locked, schema)
+	return locked, o, err
+}
+
 // Plan works out the new item, from the input as it was read and the overrides
 // as they are now. It writes nothing.
 func (d *Draft) Plan() (*Import, error) {
 	l := d.library
 	schema := l.Kind.Schema()
-	// Read as fix will read them.
-	top, err := parseSection("lock.toml", d.lock.encode(schema))
-	if err != nil {
-		return nil, err
-	}
-	locked, _, err := parseLock(top, importDir, schema)
-	if err != nil {
-		return nil, err
-	}
-	o, err := readOverrides("overrides.toml", d.Overrides, locked, schema)
+	locked, o, err := d.read()
 	if err != nil {
 		return nil, err
 	}
 	desired, err := l.desired(locked.item, o)
 	if err != nil {
-		return nil, invalid(d.input.dir, err)
+		return nil, &OverridableError{invalid(d.input.dir, err)}
 	}
 	desired.Path, err = settle(l.Root, importDir, desired.Path)
 	if err != nil {
@@ -268,7 +324,7 @@ func (d *Draft) Plan() (*Import, error) {
 		beside = append(beside, name)
 	}
 	if err := l.checkFree(importDir, &desired, beside); err != nil {
-		return nil, invalid(d.input.dir, err)
+		return nil, &OverridableError{invalid(d.input.dir, err)}
 	}
 	if err := l.checkTarget(desired.Path); err != nil {
 		return nil, err
@@ -325,7 +381,8 @@ func (l *Library) checkTarget(target string) error {
 }
 
 func taken(folder string) error {
-	return invalid(folder, errors.New("the folder it needs already exists"))
+	err := errors.New("the folder it needs already exists")
+	return &OverridableError{invalid(folder, err)}
 }
 
 // lockLibrary keeps other imports from changing the staging folders, or moving

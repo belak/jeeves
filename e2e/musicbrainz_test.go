@@ -130,6 +130,12 @@ func (s *server) set(id, body string) {
 	s.releases[id] = body
 }
 
+func (s *server) delete(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.releases, id)
+}
+
 // requests returns what was asked for since the last time.
 func (s *server) requests() []string {
 	s.mu.Lock()
@@ -172,17 +178,35 @@ func (s *server) typed(
 	l library, meanwhile, answers string, args ...string,
 ) string {
 	l.t.Helper()
+	return s.typedEnv(l, []string{"MEANWHILE=" + meanwhile}, answers, args...)
+}
+
+// typedEnv is typed with more in the environment.
+func (s *server) typedEnv(
+	l library, env []string, answers string, args ...string,
+) string {
+	l.t.Helper()
+	out, _ := s.typedCode(l, env, answers, args...)
+	return out
+}
+
+// typedCode also returns the exit code.
+func (s *server) typedCode(
+	l library, env []string, answers string, args ...string,
+) (string, int) {
+	l.t.Helper()
 	script := []string{"-I", "testdata/pty.py", answers, jeeves, "-C", l.root}
 	// A prompt that isn't answered must not hang the tests.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", append(script, args...)...)
-	cmd.Env = append(os.Environ(), s.env(), "MEANWHILE="+meanwhile,
-		"TERM=dumb")
+	cmd.Env = append(os.Environ(), s.env(), "TERM=dumb")
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.Output()
 	var exit *exec.ExitError
 	if err != nil && (ctx.Err() != nil || !errors.As(err, &exit)) {
 		l.t.Fatal(err, string(out))
 	}
-	return strings.ReplaceAll(string(out), "\r\n", "\n")
+	return strings.ReplaceAll(string(out), "\r\n", "\n"),
+		cmd.ProcessState.ExitCode()
 }

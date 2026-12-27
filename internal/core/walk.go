@@ -84,6 +84,16 @@ func (l *Library) itemsAt(path string) (Found, error) {
 	return w.Found, nil
 }
 
+// ItemAt returns the item whose folder is at path, and false if there is none.
+func (l *Library) ItemAt(path string) (string, bool, error) {
+	folder, err := l.relative(path)
+	if err != nil || folder == "" {
+		return "", false, err
+	}
+	is, err := l.isItem(folder)
+	return folder, is, err
+}
+
 // relative returns the path of a folder from the root, spelled as the
 // filesystem has it.
 func (l *Library) relative(path string) (string, error) {
