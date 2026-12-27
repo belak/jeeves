@@ -1,0 +1,93 @@
+# Rewriting Jeeves in Go
+
+Or: The Butler Did It, Again
+
+Start here if you are picking this up in a new session. Jeeves works in Rust, tagged
+`rust-mvp`, but nobody uses it yet. It is being written again in Go, mainly for faster
+builds, and to be simpler where the first version was careful about things that can be
+made again anyway. Books come next, so keeping music out of core matters more than
+matching the old code. Delete this file when the last step is done.
+
+[DESIGN.md](../DESIGN.md) is the spec. If it and the Rust code disagree, DESIGN.md wins,
+since it was trimmed for this. If DESIGN.md seems wrong or more complicated than the use
+needs, ask.
+
+## How it is used
+
+The archive is FLAC. All of it is converted to an MP3 library for everyday listening, and
+a part of that is copied to MP3 players. So `sync` from a synced library, and choosing what
+to sync, both matter. Each `sync` is still only from one library into another: filling a
+player doesn't check that the MP3 library is up to date with the archive.
+
+## Steps
+
+Do one at a time, and stop after each for review. Port the tests of a step before its
+code, and tick it here with anything the next session has to know.
+
+- [ ] **1. Compare.** Items, config, lockfile, overrides, templates, and the review
+  screen. Read FLAC and EPUB. Done when `fix --dry-run ITEM` works for an album and a
+  book, and a test shows that core imports neither kind. Tests: `compare`, `review`.
+- [ ] **2. `init`, `status`, `fix`.** MP3 tags, safe writes, renames, crash recovery.
+  Done when a second `fix` changes nothing, and killing it anywhere loses nothing.
+  Tests: `fix`, `status`.
+- [ ] **3. `import`, `edit`, `update`, `rm`.** MusicBrainz, with a local fake server in
+  tests. Done when a rip becomes a settled item. Tests: `import`, `edit`.
+- [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
+  difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
+  `recompress`, `convert`, `preview`.
+- [ ] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
+  library, then devices. Done when a random
+  series of changes gives the same library as a new sync. Tests: `sync`, `fill`, `mp3`,
+  `sync_covers`, `keep`, `moves`, `chain`, `devices`, `random`. Most of `lost` and
+  `losses`, and a good part of `chain`, test what was cut.
+- [ ] **6. Clean up.** Remove the Rust code, update README.md, and remove Rust from
+  `flake.nix`.
+
+Step 1 needs Go in `flake.nix`. Ask before changing it, and before any CI change.
+
+## Tests
+
+The Rust tests in `tests/` run the program from outside. Use them as a list of cases, not
+as something to match word for word: port what DESIGN.md still asks for, and drop the rest.
+Say in the commit which cases were dropped. Go tests should also run the built program
+from outside where they can, so that the code below can change freely.
+
+Changing the servers' addresses, and causing crashes and disk errors, goes behind the
+`testhooks` build tag. Tests must refuse a program without it, since it would reach the
+real MusicBrainz.
+
+## What was tried
+
+Each library in DESIGN.md was tried on generated files on macOS. The code is in
+`.git/jeeves-go-spikes`, which is only on the machine it was made on. It is throwaway, but
+two parts are worth reading: `gj`, which finds unknown fields in every branch of a
+template, and `strip`, which cuts an MP3 down to its audio before writing tags.
+
+- Loudness from `rsgain` was the same as in the Rust version for five FLACs from 16 to 32
+  bits. It takes about half a second for a track of 4 minutes and uses one core, so measure
+  several albums at once.
+- `flac | lame` gave the same MP3 audio as the Rust version, byte for byte, at 16, 24, and
+  32 bits.
+- `flac` writes raw samples only at 8, 16, 24, and 32 bits. Use WAV between programs, which
+  works for any depth.
+- TagLib takes about 0.2 seconds the first time it runs on a machine, and keeps the
+  compiled result in the temporary folder.
+- TagLib names MusicBrainz IDs in MP3s in capitals, as in `MUSICBRAINZ ALBUM ID`. The Rust
+  version wrote `MusicBrainz Album Id`.
+- Go's JPEG encoder always halves the color resolution.
+- gonja's own tree walker stops at `if`, so the check for unknown fields has to walk the
+  nodes itself.
+
+Not tried yet: running on Linux, FAT and exFAT, `bogem/id3v2` on ID3v2.2 and 2.4 tags, and
+`flac --warnings-as-errors` on WAVs that are fine but have unusual chunks. If that refuses
+real files, compare the length in the header with the result instead.
+
+## Working on it
+
+- One session leads: it plans a step, hands parts to a subagent with a cheaper model, has
+  another one review the result against DESIGN.md, and reports. Give moving and deleting
+  files a full review.
+- Never push. Show the commit plan and wait for a yes before committing.
+- Don't make disk images on this Mac, and don't touch a real library or the host `freya`.
+- Generate test media. Turnip (`~/Code/turnip`) is written in Go and has working code for
+  MusicBrainz, file names, and renames that is worth reading first.

@@ -4,8 +4,9 @@ Jeeves is a command-line tool that keeps folders of media matching their
 metadata. It imports music, books, and eventually video into a tidy archive,
 and builds smaller converted copies for players and e-readers.
 
-Status: the first five milestones are built. Anything marked *(proposed)* fills
-a gap and hasn't been discussed in detail.
+Status: being rewritten in Go. A finished first version in Rust is tagged
+`rust-mvp`, and [docs/go-rewrite.md](docs/go-rewrite.md) tracks the work. Anything
+marked *(proposed)* fills a gap and hasn't been discussed in detail.
 
 The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
 for music. Anything marked *(later)* is recorded so the design allows for it,
@@ -125,7 +126,7 @@ path = [
   "{{ albumartist }}",
   "{{ album }}{% if year %} ({{ year }}){% endif %}",
 ]
-file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}{% if compilation and artist %} ({{ artist }}){% endif %}"
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ number | pad(2) }}. {{ title }}{% if compilation and artist %} ({{ artist }}){% endif %}"
 ascii = false   # true spells names without accents or other scripts
 ```
 
@@ -134,15 +135,14 @@ A synced library also has `sync_from`, and can have `convert` and `[sync]`. See
 
 As in turnip, `ascii` changes names but not tags: `Ágætis` becomes `Agaetis`.
 
-Templates use Jinja syntax through MiniJinja. Each level is rendered and made
-safe separately, so a `/` in a title can't create a folder. Field names not in
-the schema are errors, even in a branch that isn't taken. Folder templates can
-only use fields that describe the whole item, and none can use what is measured,
-such as ReplayGain. A field the item doesn't have is
-empty, and a name that comes out empty is an error. So is a missing field that
-the kind requires, such as a title, since `03. ` isn't empty but is still wrong.
-Two files with the same name are an error too. Templates should stick to values,
-`if`, and simple filters. The file extension is added automatically.
+Templates use Jinja syntax through gonja, with only `if` and two filters: `pad(2)`,
+which adds leading zeros, and `join(", ")`. Each level is rendered and made safe
+separately, so a `/` in a title can't create a folder. Field names not in the
+schema are errors, even in a branch that isn't taken. Folder templates can only use
+fields that describe the whole item, and none can use what is measured, such as
+ReplayGain. A field the item doesn't have is empty, and a name that comes out empty
+is an error. So is a missing field that the kind requires, such as a title, since
+`03. ` isn't empty but is still wrong. Two files with the same name are an error too. The file extension is added automatically.
 
 ### lock.toml
 
@@ -238,8 +238,8 @@ overrides from the files' tags. *(proposed)*
 
 Belongs to the user, and holds only what they chose. `import` can create it.
 After that, Jeeves changes it only in `edit`, in `rm` for the files removed, and in
-`update` for overrides that are no longer needed. It keeps comments and formatting
-when it does.
+`update` for overrides that are no longer needed. It keeps comments when
+it does, but can tidy up spacing and quotes.
 
 ```toml
 [item]
@@ -326,26 +326,12 @@ folder that is already inside a library.
 
 `--from` takes the root of a library, which can be a synced one too. The new
 library gets the same kind, and `sync_from` with the absolute path, without
-symlinks. `[names]` is copied along with its comments, rather than set to the
-defaults, so that a layout or `ascii` carries over. `convert` and `[sync]` aren't
-set, but commented lines offer what the kind has of them. These lines aren't copied
-from a synced library, even with another value or beside the names, so they are there
-only once.
-
-Comments after the last key of `[names]` are copied too, except those directly
-above the next table with a blank line before them.
+symlinks. `[names]` is copied along with its comments, so that a layout or `ascii`
+carries over. `convert` and `[sync]` aren't set, but commented lines offer what the
+kind has of them.
 
 A synced library can't be inside the library it syncs from, hold it, or be the same
-folder. The same goes for every library further up, when that one is a synced
-library itself, as far as they can be reached. A `sync_from` that leads in a circle
-is an error. This is checked again whenever the synced library is used, since
-`sync_from` can be edited. `init --from` also refuses a folder that has any other
-library below it, but only then, since it has to look through every folder. It
-skips folders that it isn't allowed to read.
-
-Symlinks and letter case don't matter, and neither does mounting a whole library in
-a second place. A subfolder of a library that is bind-mounted elsewhere isn't
-noticed here, so `sync` compares the folders of both libraries.
+folder.
 
 ### status
 
@@ -355,22 +341,8 @@ shows the details. An item with an error doesn't stop the others, here or in
 allowed to read is left out with a warning, and so is one with a `.jeeves` folder but
 no lockfile, here and in `fix`. An item inside another one stops the command.
 
-In a synced library, it says what `sync` would do:
-
-- There is one line for each item that `sync` would change, in the words of its
-  review, which shows more with `sync --dry-run`. Errors and warnings are those of
-  `sync` too, including what an interrupted run left and [lost items](#lost-items). It doesn't
-  look for the encoder.
-- A path narrows this to the items in it, or the one that it is in. Errors of items that
-  aren't here yet are always shown.
-- If there is no library at `sync_from`, as when a disk isn't mounted, only the files
-  here are compared with their manifests. A warning says so, and the names of files that
-  were edited or deleted are listed. The exit code is only 1 if there is an error.
-  If the source is there but `sync` would refuse it, that is an error, and the files here
-  are checked in the same way.
-- It never keeps `sync` waiting for long, since it only locks the library while it reads the
-  manifests. If a `sync` is running then, or changed something by the end, it says that and
-  stops.
+In a synced library, it lists the items that `sync` would change, in the words of its
+review.
 
 ### rm
 
@@ -499,10 +471,15 @@ a removed one. `update --metadata ID` switches the item to a different release.
 ### sync
 
 A synced library is a library with `sync_from` in its `library.toml`. It pulls
-from that library, much like a Git clone pulls from its origin:
+from that library, much like a Git clone pulls from its origin. A synced library
+can be the source of another, so that albums are encoded once and then copied:
+
+```
+music (FLAC) -> music-mp3 (all of it, as MP3) -> player (some of it)
+```
 
 ```sh
-cd /Volumes/IPOD/Music
+cd /Volumes/PLAYER/Music
 jeeves sync
 ```
 
@@ -513,6 +490,8 @@ sync_from = "/path/to/music"
 convert = "mp3-v0"
 
 [sync]
+include = ["Miles Davis", "Radiohead"]
+exclude = ["Radiohead/Pablo Honey (1993)"]
 cover_size = 500
 cover_file = true
 
@@ -521,353 +500,106 @@ path = [
   "{{ albumartist }}",
   "{{ album }}{% if year %} ({{ year }}){% endif %}",
 ]
-file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ '%02d' | format(number) }}. {{ title }}"
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ number | pad(2) }}. {{ title }}"
 ```
 
-`convert` can be left out, and its values depend on the kind. For music they are
-`mp3-v0` to `mp3-v9`, which are the qualities of LAME's `-V` option, from the best to
-the smallest. See [MP3s for synced libraries](#music). `[normalize]` is an error here, since field values come from the
-other library, normalized already.
-
-`[sync]` can be left out too, and holds settings that the kind declares. They apply to
-every item, whether its files are converted or copied. For music they are about
-[covers](#music). It is an error in a library without `sync_from`.
-
-Everything in the library is synced. It has its own templates, so a device can
-use a different layout. `jeeves sync --from DIR` uses another path once, for
-when the library is mounted somewhere else.
-
-| | Library | Synced library |
-|---|---|---|
-| Holds | The archive | Converted copies |
-| Metadata comes from | Lockfiles and overrides | The library it syncs from |
-| If lost | Real loss | Run `sync` again |
-| Commands | All except `sync` | `sync` and `status` only |
-
-- `sync` only writes to a synced library, and never changes the one it reads.
-- `import` refuses files from a synced library. See [import](#import).
-- A [manifest](#manifests) in `.jeeves/` records each item's final field values and
-  what each file was built from. Items have no lockfiles or overrides of their own.
-- A file is rebuilt when its source content or conversion settings change.
-  A metadata change only rewrites tags. Converted files are never compared
-  with a fresh conversion.
-- A converted file is tracked by its source's hash and the conversion settings, so
-  its own hash may change when it is rebuilt.
-- Files that `convert` doesn't apply to, such as lossy music, and all files when it
-  isn't set, are copied. An item can have both kinds. Setting `convert` doesn't change
-  files that are copied anyway, except for defaults that depend on it, such as the size of
+- `convert` can be left out, and its values depend on the kind. For music they
+  are `mp3-v0` to `mp3-v9`, after LAME's `-V` option. Files that it doesn't
+  apply to, such as MP3s, are copied.
+- `include` and `exclude` list folders of the source library, each with everything
+  below it. Without `include`, everything is synced, and `exclude` always wins. A
+  folder that isn't there gets a warning, since it is probably a typo or was
+  renamed. There are no patterns.
+- The other `[sync]` settings are declared by the kind. For music they are about
   [covers](#music).
-- The encoder version is recorded, but a new version doesn't trigger a rebuild. The
-  encoder is only needed if something has to be converted. If it can't be run then,
-  `sync` stops before the review.
-- Files the manifest doesn't list are left alone.
-- Copies that were edited, replaced, or deleted are put back as they should be, and
-  the review says so, since someone may have done that on purpose.
-- An item is synced as `fix` would leave it, even if `fix` hasn't run yet. One that
-  `fix` would refuse is an error.
-- Only the files in the lockfile are synced, and not logs or cue sheets. The one
-  exception is what a `[sync]` setting asks for, such as `cover_file`.
-- A copy holds the same fields and pictures as `fix` would write, although a kind can
-  store them in another form, and `[sync]` can change them.
-- Another library below either of the two is left out, with a warning if it is in the
-  source.
-- A synced library for a Kobo could convert EPUB to KEPUB by running `kepubify`.
-  *(later)* *(proposed)*
+- `[normalize]` is an error here, since field values come from the other library,
+  normalized already.
+- The library has its own templates, so a device can use another layout.
+- `sync --from DIR` uses another path once, for when the library is mounted
+  somewhere else.
 
-The review has one line per item with how many files get each kind of change, such as
-"convert 2 files to mp3-v0", and the names of others that are added, such as a cover
-file. What loses something comes first: changes made to the copies that are undone, and
-files that are removed. Items with any of these are listed before all others, with the
-names of those files below. [Items that are removed](#items-that-move-or-are-gone) are at
-the very top. After the items come the totals and the size of the files
-that are read from the source, which says "before converting" if any are converted, and
-the `[sync]` settings if there are any. `--all` also shows the changes to items that were
-synced before field by field, which a line at the end mentions if there are any. One
-question covers everything. Warnings about the source's own items, such as files that aren't in a
-lockfile, are left to `status` there.
+**A synced library can always be made again.** That is what keeps this simple:
+the worst that a mistake here can cost is copying or encoding again. So `sync`
+protects the library it reads, and files that it didn't make, but doesn't go to
+great lengths to protect its own copies.
 
-These are errors for the item, or for all of the items involved, and the others are
-synced anyway:
+- Every `sync` is from one library into another. It never changes the one it reads,
+  and doesn't know or check whether that one is up to date with its own source.
+- Files that Jeeves didn't make are never changed, replaced, or removed.
+- Items have no lockfiles or overrides here. A [manifest](#manifests) records
+  what each was made from.
+- An item is synced as `fix` would leave it, even if `fix` hasn't run yet. One
+  that `fix` would refuse is an error.
+- Only the files in the lockfile are synced, and not logs or cue sheets, apart
+  from what a `[sync]` setting asks for.
 
-- A file can't be converted, such as surround sound to MP3.
-- Two items need the same folder, an item needs that of one that stays, or two files need
-  the same name, as `01.flac` and `01.mp3`
-  do when both become MP3s. Names that differ only
-  in letter case or Unicode form count as the same everywhere, so that the result
-  doesn't depend on the filesystem and can be copied to any other.
-- Something that isn't in a manifest has the name of the item's folder, or the new name
-  of one of its files. It is never replaced or added to. A folder with nothing but
-  [junk](#devices) is removed instead.
-- A copy was replaced by something that isn't a regular file.
-- A folder above it is a link, a file, or in another library.
-- `fix` is changing the item, or was interrupted.
-- It holds another item. The inner one is synced as usual.
-
-These stop `sync` before it copies anything:
-
-- The source is missing, isn't the root of a library, holds another kind, or has no
-  items that can be read.
-- A folder is in both libraries, which happens if it is mounted in a second place.
-- A manifest can't be read, or two have the same source.
-- Nothing in the source has any content of the items here, and some of these would be
-  removed or replaced. It is probably the wrong library, whatever its folders are called,
-  so nothing is copied from it either. To sync from it anyway, use a new synced library.
-  If an item with an error is in the folder of one here, and nobody knows what it holds,
-  `sync` goes on, but nothing here is removed or replaced then.
-- A folder in the source can't be read because of anything but its permissions, such
-  as a failing disk.
-
-A folder in the source that the user isn't allowed to read, such as `lost+found`, is
-left out with a warning. Items that were synced from it before are kept, and it can keep
-others from being [removed](#items-that-move-or-are-gone).
-
-What is done first frees space and folders for the rest: items are removed, then folders
-move, and then files are written.
-
-Nothing is written to the source. Jeeves's cache is only read, by `status` too, if it is in
-any library, such as the one here or one further up a chain.
-An item is locked while it is read, and while each of its files is copied to staging or
-converted, in a way that lets others read it too. A command that changes the item, such
-as `fix`, waits up to five seconds for that lock, and then fails for this item. That can
-happen with a slow device, or while an album is converted. If the item does change in
-between, it is an error for the item.
-
-The files of all items are spread over the cores, in order, so that an item gets
-finished before many others are begun. If one file fails, the rest of its item is
-skipped, and the other items go on. Files such as a cover come before the item's own.
-Each item is put together in `.jeeves/staging`, its files are read back and checked, its
-manifest is saved, and then its folder is moved into place in one step. After a crash, a
-manifest whose files are still in staging is dropped by the next `sync`, along with the
-rest of staging, and the item is made again. The same goes for an item that was synced
-before, as long as nothing in its folder has changed. See [updates](#updates). Empty
-folders above it stay, since they could be someone else's. If the move fails without a
-crash, only the folders made for it are removed. Finished items are left as they are.
-Only one `sync` can run in a synced library at a time, including a dry run and the time
-spent at the question.
-
-`.jeeves/syncing` is there from the first change until a run gets to its end, also if some
-items failed. A run that had to [stop](#devices) didn't get there. The next `sync` that does
-removes it. Before that, it writes `.jeeves/failed.toml`, unless nothing in there changed. That
-lists the items of the source that have an error, with their content if that is known, and
-folders there that could hold an item without being one. It also lists the items here, to
-notice [lost ones](#lost-items). Both files are also for libraries that
-[sync from this one](#manifests).
-
-#### Updates
-
-An item that was synced before is compared with its manifest, file by file:
+What happens to each file:
 
 | Situation | What happens |
 |---|---|
-| Its source's content or how it is made differs | copied or converted again |
-| Its fields or pictures differ | a copy of the file here gets new tags |
+| Its source's audio or `convert` changed, or it is new or missing | copied or converted |
+| Its fields or pictures differ | gets new tags, without encoding |
 | Only its name differs | renamed |
-| It is new, or was deleted here | copied or converted |
-| It is gone from the source's item | removed |
+| It is gone from the source, or no longer chosen by `include` and `exclude` | removed |
 | Its size or time isn't the recorded one | read, to see which of these it needs |
 
-- A file is found by its key, or else by the content it was made from. So files that
-  only got another key aren't made again.
-- A copy whose size or time changed has all of its content checked: a FLAC is decoded
-  and compared with the MD5 in it, and an MP3's audio is hashed. One that is damaged or
-  has other content is made again. Without `flac`, a touched FLAC is an error for the
-  item. A copy with the recorded size and time isn't read, so damage there isn't noticed.
-- If only the manifest is out of date, such as a time in it, `sync` saves it without
-  asking. The files are the same.
-- Both sides are checked again before writing. If the source or one of the copies changed
-  since the review, or something is in the way by now, it is an error for the item.
+An item is the same one as before if it is from the same folder of the source. If
+that folder is gone, it is the one with exactly the same audio, so renaming an
+album in the archive doesn't encode it again. If more than one fits, or its new
+folder is taken, it is made again instead.
 
-An item goes from its old state to the new one as a whole. Everything that has to be
-written is finished and checked in staging, together with the new manifest and a list of
-what happens to the old files. Until then nothing in its folder changes. Then its part of
-staging moves to `.jeeves/pending/N` in one step, and only renames are left:
+These are errors for the item, and the others are synced anyway:
 
-1. Old files that lose their name move to a folder in there, as for
-   [renames](#safe-writes).
-2. Those that stay get their new names.
-3. The new files get theirs. One that replaces a file of the same name does so in one
-   step, so most updates never leave a gap.
-4. The new manifest is saved, and the folder is deleted, with the old files in it.
+- A file can't be converted, such as surround sound to MP3.
+- Two items or files need the same name. Names that differ only in letter case or
+  Unicode form count as the same everywhere, so that the result doesn't depend
+  on the filesystem.
+- Something that Jeeves didn't make is in the way.
+- `fix` is changing the item, or was interrupted.
 
-After a crash, the next `sync` finishes this before anything else. It doesn't need the
-source for that, and nothing is converted again. While `.jeeves/pending/N` holds a
-manifest, the one that it replaces doesn't count, and a dry run reports the item as
-interrupted. These are errors that only the one item has to wait for:
+An item with an error keeps the copy that is here.
 
-- An old file isn't what it was when the update began, so someone changed it since the
-  crash. The list has the size and time of each to tell, and times are compared as for
-  [devices](#devices). Nothing is changed until the file is moved or deleted. Old files that are already out of the way or replaced don't matter.
-- Something new is in the way of a file, until it is moved or deleted.
-- The folder in `.jeeves/pending` is damaged. The error says to move it and the item's
-  folder out of the library, and then the item is made again from the source. Without
-  moving the item's folder, new files that already got their places could be in the way.
-  A removal that got as far as deleting the item's manifest is finished anyway, since its
-  files are out of the way by then.
+**Removals.** The review names every item that is removed, before everything else.
+A disk that isn't mounted must not look like an empty library, so:
 
-Items are updated at the same time, since each only touches its own folder. Only making
-folders that are missing is done for one at a time.
+- `sync` stops if the source has no `library.toml`, holds another kind, or has no
+  items.
+- Nothing is removed in a run where a folder of the source couldn't be read.
+- `--yes` isn't enough to remove more than half of the items. Without it, the usual
+  question is.
+- Nothing is removed either if the source is a synced library whose last `sync` didn't
+  finish, since albums can be missing there for the moment. The rest is synced as
+  usual, with a warning.
 
-An update needs free space for all files of the item that are written, also if only their
-tags change. The old ones are deleted once the new ones are in place. That can be several
-items at once, one for each core at most, or fewer if there isn't enough
-[space](#devices).
-
-#### Items that move or are gone
-
-An item's folder here changes with its metadata, the templates, and `ascii`. Its folder in
-the source changes when `fix` or the user renames it. Neither makes a file again: the
-folder here moves with everything in it, also the user's own files, as in `fix`. If more
-than that has changed, the item is updated in its new folder afterwards. If that fails, it
-has moved anyway.
-
-Which item of the source is which one here is decided in this order:
-
-1. The one with exactly the same content, whatever its folder is. If several items on
-   either side have that, as duplicates do, those that are still in the same folder belong
-   together. If more than one is left on a side after that, nothing is guessed.
-2. The one in the same folder of the source, whose letter case and Unicode form don't
-   matter. If it has none of the same content, it replaces the item here, and the files
-   that the user put beside it stay. But if an item with an error took the folder of the
-   one with exactly the same content, neither changes until that error is fixed.
-
-The others here are gone, and the others in the source are new. So an item that got other
-content and moved at the same time is removed and made again. An item in the source with an
-error takes no part in this. The one here that was made from its folder is kept, unless it
-is found somewhere else.
-
-An item that is gone from the source is removed: the files in its manifest, whether they
-were edited or not, and the manifest. Folders are removed only if nothing is left in them
-apart from [junk](#devices): the item's own, and those above it, as in `fix`. Files that Jeeves didn't make stay, and so
-does the folder, with a warning. After that it is like any other folder from someone else.
-
-The review has a line for each item that is removed, before everything else, and names the
-files in it that were edited here. The question says how many there are. To not lose items
-by mistake:
-
-- An item is only gone if its folder in the source is, or if that holds another item. If
-  the folder is there without being an item, the item is kept, with a warning. The folder
-  doesn't count if all that is in it are folders, and items below those.
-- If the nearest folder above it that is still there is empty apart from hidden files, or
-  isn't a folder but a link, the item is kept, with a warning. That is how a disk looks
-  that isn't mounted. Deleting that folder in the source confirms that the item is gone.
-- An item in the source that has an error, for whatever reason, keeps all items here that
-  it has any content in common with, with a warning. Its content is all that its lockfile
-  names and all media in its folder. If either can't be read, or a file is missing, it could
-  be any item, so none are removed in that run. It doesn't matter which folder it is in, or
-  whether it was synced before.
-- A folder in the source that has a `.jeeves` folder without a lockfile is an item with an
-  error here, and nobody knows what it holds. That doesn't change anything for other
-  commands, or for an item that this folder is in or that is in it.
-- If a folder in the source can't be read, no items are removed in that run, with a warning
-  that names it, since a missing one could have moved there. The only exception is
-  `lost+found` at the top of the source.
-- An item that is replaced, so that none of its content stays, counts as removed in all of
-  this. The review says so before the others, and if it has to be kept, that is an error
-  for the item that would replace it. If only some of its content goes, an item with an
-  error that could hold that has the same effect, but a folder that can't be read doesn't.
-- `--yes` isn't enough to remove or replace more than half of the items. Without it, the
-  usual question is.
-- After the question, everything that this depends on is read again: the folders of the
-  source, and what every item in it holds. If any of that is different, nothing is done. That
-  is so whenever items are removed or moved in the source, or lose any content, even if
-  that is only one file. If only a copy has
-  changed, or something is in the way, it is an error for the item, and for those that need
-  its folder. New errors keep items from being removed like those before.
-- If the folder of an item here is a link, or below one, that is an error before the review,
-  and the item isn't removed.
-
-Items can need folders that others leave, as when two of them swap. So all folders that
-move first go to `.jeeves/pending/moves`, and then to their new places. `moves.toml` in
-there lists them, with their folders in the source, and which of the two steps is under
-way. After a crash, the next `sync` finishes this before it needs the source. If something
-new is in the way by then, the folder goes back to where it was. If that is taken too, it
-stays in `.jeeves/pending/moves`, and each `sync` tries again and says so. If the item's
-manifest was damaged or deleted in between, its folder still gets to its place, but is like
-one from someone else then. The error says to move or delete it, so that the item is made
-again. A damaged `moves.toml` stops `sync`, and says what to do. An item is
-removed like files in an [update](#updates), so its files move out of the way first, and
-one that was changed since a crash isn't deleted.
-
-A parent folder that differs only in letter case is renamed if all items in it agree on the
-new spelling, and nothing else is in it. Otherwise it keeps the one it has, on a filesystem
-that ignores case.
-
-#### Lost items
-
-A failing disk can leave out files of a folder without an error, and a manifest that is gone
-looks like an item that was removed. So `failed.toml` lists every item that should be here:
-the number of its manifest, its folders here and in the source, and the content that it was
-made from. An item whose manifest is gone although it is in that list is lost.
-
-- `sync` and `status` name each lost item in a warning. As long as there is one, no other
-  library can [sync from this one](#manifests), so nothing is removed there because of it.
-- An item isn't lost any more when its manifest is back, or when `sync` made it again. That is a
-  new item with the same content, or one from the same folder of the source with some of it.
-  Each new item only counts for one lost item.
-- If a run can't do that, as when a disk of the archive isn't mounted or the item is gone from
-  there, `sync` asks whether to forget the lost items, before the review. The
-  default is no. A yes counts at once, whatever happens to the other changes. `--yes` never
-  answers this, and only the warning is shown then, or without a terminal.
-- An item that is removed leaves the list before the first file is touched, so an interrupted
-  removal is no loss. Other changes are only listed at the end of a run. A new item never gets
-  the number of a lost one.
-- If the list itself is damaged or missing, nobody knows whether something was lost. That is
-  the same as a loss: there is a warning, no library can sync from this one, and `sync` asks
-  whether to go on as if nothing was lost. Until then the list isn't written. The first run
-  writes it before it makes any item, so only a library without manifests can lack it.
+**Writing.** Items are put together in `.jeeves/staging` and moved into place.
+Files that only need new tags are copied there, changed, checked, and renamed over
+the old ones. The manifest is saved last. `.jeeves/syncing` is there from the first
+change until a run gets to its end. After a crash, the next `sync` empties staging,
+reads whatever doesn't match its manifest, and does the rest again. That can encode
+an album twice, but needs no journal. Only one `sync` can run in a library at a time.
 
 #### Devices
 
-SD cards, USB sticks, and players mostly have FAT32 or exFAT, which can do less than other
-filesystems:
+SD cards and players mostly have FAT32 or exFAT:
 
-- **Times** are in steps of 2 seconds on FAT and of 10 milliseconds or 2 seconds on exFAT,
-  but Linux can show finer ones until the disk is mounted again. So a file there whose time is
-  within 2 seconds of the recorded one counts as the same. Everywhere else, the time has to
-  be exactly that. If all times shift, as with another time zone or daylight saving, the files
-  are read once, and the new times are recorded.
-- **Inodes** are made up by Linux there, and so is the time of the last change. To find out
-  whether a file changed since it was read, only its size and its time in steps of 2
-  seconds count on FAT and exFAT. Everywhere else, all of it does.
-- **FUSE** mounts count as everywhere else in both, whatever is on the disk, since the system
-  doesn't say what that is.
-- **Names** that differ only in letter case or Unicode form are the same file, whatever
-  form the disk stores. `[names]` never makes one that FAT forbids. A disk that is mounted
-  without UTF-8 names can refuse some, which is an error for the item.
-- **Missing abilities**: without locks, or a way to flush files, `sync` goes on. If a rename
-  can't refuse to replace something, that is checked right before. FAT32 can't hold files of
-  4 GB or more, which is an error for the item.
+- Times there are in steps of 2 seconds, so one within 2 seconds of the recorded
+  one counts as the same.
+- `[names]` never makes a name that FAT forbids.
+- Without locks, or a way to flush files, `sync` goes on. If a rename can't refuse
+  to replace something, that is checked right before.
+- The review says about how much space is needed and how much is free, and warns
+  if that doesn't fit.
+- A full or unplugged disk stops `sync` with one error. Finished items stay, and
+  the next `sync` does the rest.
 
-**Space.** The review says about how much space is needed and how much is free. What counts
-is the worst moment with one item at a time: removals come first, then items that get
-smaller, and an item's old files only go after the new ones are there. The size of files
-that are converted, or that get other tags or pictures, is an estimate. If that doesn't fit,
-there is a warning. What is certain is only the content of copies, such as their audio, without
-tags and pictures, a quarter of the size of converted files, and all of those that are put
-beside them. If not even that fits, `sync` stops before the question. If a filesystem doesn't
-say how much is free, or says that it has no blocks at all, none of this is checked. An item is only begun if there is room for it beside those under way, or if it is
-the only one.
-
-**A full disk** stops `sync` with one error, and so does one that can't be written to any
-more, or a source that isn't there any more or can't be read. That is found out after any
-error, by writing a small file here, and by reading the source's `library.toml` and one of its
-media files from the disk, since the system remembers folders and files for a while after a
-disk was unplugged. If that file can't be read, up to four others are tried, from all over the
-library. One that can is enough, so a single bad file is only an error of its item, and only
-if it has to be read. The source is also read like that before the review, and after the question
-before anything is removed. Finished items stay, and the others are as they were or get finished by the next
-`sync`. The library still counts as interrupted then. No folder above `.jeeves` is made, so
-that nothing ends up in the folder where an unplugged disk was mounted.
-
-**Junk** is what systems create by themselves: `.DS_Store`, `Thumbs.db`, `desktop.ini`, and
-`._*`, in which macOS keeps what FAT can't store. It doesn't count as the user's, and is only
-removed along with a folder that is empty otherwise, also by `fix`. In a folder with other
-files of the user, or of an item, it stays.
+**Junk** is what systems create by themselves: `.DS_Store`, `Thumbs.db`,
+`desktop.ini`, and `._*`. It is only removed along with a folder that is empty
+otherwise, also by `fix`.
 
 #### Manifests
 
-There is one for each item, `.jeeves/manifest/N.toml`. `N` only makes the name unique. A
-new item gets one that is neither here nor in `.jeeves/pending`.
+There is one for each item, `.jeeves/manifest/N.toml`. `N` only makes the name
+unique.
 
 ```toml
 version = 1
@@ -877,119 +609,27 @@ path = "Miles Davis/Kind of Blue (1959)"     # its folder here
 [item]   # final values, including calculated and measured ones
 album = "Kind of Blue"
 year = 1959
-cover = { hash = "md5:0cc1...", label = "600x600 JPEG, 81234 bytes" }
 
 [names]   # from the overrides, for this library's templates
 album = "KoB"
 
 [file."1-03"]
-name = "03. Blue in Green.flac"
-source = "flac-md5:6030..."   # content it was made from
-hash = "flac-md5:6030..."     # its own content
-made = "copy"                 # or the value of `convert` it was made for
+name = "03. Blue in Green.mp3"
+source = "flac-md5:6030..."   # the audio in the other library that it was made from
+hash = "mpeg-md5:91ac..."     # its own audio
+made = "mp3-v0"               # or "copy"
 size = 23817204
-modified = [1798229824, 123456789]   # seconds and nanoseconds
+modified = 2026-12-26T10:00:00.123456789Z
 
-[file."1-03".fields]   # these win over the item's, and an empty one hides it
+[file."1-03".fields]
 title = "Blue in Green"
 number = 3
-
-[added."cover.jpg"]   # a file beside the item's own, as a [sync] setting asks for
-hash = "md5:77ab..."
-size = 912345
-modified = [1798229824, 123456789]
 ```
 
-A converted file also has `encoder = "LAME 4.0"`, which is only information. Its `hash`
-is that of the MP3, and its `source` that of the FLAC.
-
-A file's `extra` lists pictures that it holds outside the schema, and
-`[file."KEY".names]` holds its own overrides for names.
-
-A manifest is refused if a name in `[added]` is that of another file in it, also if
-only letter case or Unicode form differ.
-
-- **The source or the settings changed** if the values, names, `source` hashes,
-  `made`, or added files worked out now aren't those in the manifest. The `[sync]`
-  settings themselves aren't recorded, so changing one only matters to items that it
-  makes a difference to.
-- **A file has to be made again** only if its `source` or `made` differs. For
-  anything else, such as another `cover_size`, writing its tags is enough.
-- **A copy was edited** if its fields or its own hash differ, or the hash of an added
-  file. It is only read when its
-  size or time isn't the one recorded. What was read is recorded then.
-- **An item moved** in the source if the one with the same content is in another folder
-  than its `source`, and here if `path` isn't the one worked out now.
-- **Another library can sync from this one** with the values and `[names]` here, and the
-  files themselves.
-
-**Syncing from a synced library** works the same way, so albums can be encoded
-once and then copied to each device:
-
-```
-music (FLAC) -> music-mp3 (MP3) -> iPod
-                                -> DAP
-```
-
-- `sync` only looks at the library named in `sync_from`. It never follows that
-  library's own `sync_from`, so update `music-mp3` first, then the devices.
-- Field values, `[names]` overrides, covers, and ReplayGain come from the manifests of the
-  library being read, so the archive doesn't have to be available. Names come from the
-  templates here. Only what is in a manifest there is an item.
-- MP3s are copied, and only get other tags if `[sync]` asks for that, or if `convert` is
-  set, which makes covers over 500 pixels smaller by default. FLACs can be converted here.
-  A file that was converted there is never converted again, so if `convert` names
-  something else here, a warning says that it has no effect on those.
-- The manifest here has the `source`, `made`, and `encoder` of the one there. So a file has
-  the same identity as if it was made from the archive, and `source` isn't the content of
-  the file that it was copied from. An item is still the same one when the archive renames
-  it, when the library between is made again from nothing, and when `sync_from` is changed
-  from one of them to the other. If an MP3 there was made again from the same FLAC with the
-  same `convert`, it isn't copied again, although its own hash can be another one. With
-  another `convert`, it is.
-- `cover_size` makes covers smaller from those embedded there, which can be small already.
-  They never get larger. `cover_file` uses the cover file that `sync` made there, and
-  copies it as it is if it is small enough. So a picture isn't compressed again if both
-  libraries have the same size. If the library there has a larger one, pictures that are
-  too large here are compressed twice, first there and then here. If it has a smaller one,
-  the device gets the smaller pictures. If `cover_file` isn't set there, a warning says
-  that there is nothing to copy.
-- All rules about items that [move or are gone](#items-that-move-or-are-gone) are the same.
-  What an item with an error could hold is what its manifest says. The one difference is an
-  item that has no manifest there, but whose folder is still there. If the folder has no media
-  at any depth, only files of the user were left in it, so the item is gone. If there is any,
-  or a link or something that can't be read, the item is kept with a warning, since a lost
-  manifest looks the same.
-- An item that the library there couldn't get itself isn't gone, so `failed.toml` there
-  counts like an item with an error. It is passed on to the next library.
-- A library that was made again from nothing doesn't know what was in the archive before. So
-  `failed.toml` also lists these folders of an archive, with `folder = true`. They only keep
-  whole items from being removed, not single files:
-  - One that can't be read, except `lost+found` at the top. Nobody knows what it holds, so no
-    items are removed.
-  - One with media that isn't an item or in one, since it can have lost its `.jeeves` folder.
-    It keeps the items that have any content in common with its files. Files that are damaged
-    are left out, and if one can't be read, no items are removed.
-- Some of what keeps an item when syncing from the archive itself is lost if the library
-  between was made again from nothing in the meantime. It can't be told apart from ordinary
-  leftovers, which would keep items from being removed for good:
-  - A folder that is empty, or a link, as when a disk isn't mounted. Mount all disks of the
-    archive before making a library again.
-  - A folder that lost its `.jeeves` folder, and has none of the item's media any more, or
-    only damaged files.
-  - A folder that lost its manifest in a synced library, for the ones after the next. A `sync`
-    in the library that lost it finds the folder in the way, and lists the item.
-- The size and time of each file there must be those in the manifest, apart from
-  [rounding](#devices). If one isn't, or is missing, that is an error for the item, which says to run `sync` there first. An MP3
-  that is damaged although its size and time are right is noticed when it is copied.
-- A library whose own last `sync` was interrupted is refused, since it looks like one that
-  lost items. So is one that is being synced. It is locked while it is read, and from the
-  answer to the question until the end, but not at the question itself. A `sync` there waits
-  up to five seconds for that.
-- So is one with [lost items](#lost-items), or whose `failed.toml` is damaged or missing. A
-  `sync` there makes them again, or asks whether to forget them. If someone deleted a manifest on
-  purpose, that is the same. If the item's folder is still there, it is in the way, and has to be
-  moved or deleted first.
+When the source is itself a synced library, its manifests say what its items are, where
+an archive has lockfiles and overrides. Values and `[names]` come from there. Nothing
+else is different: `source` is the audio of the file in that library, wherever that one
+got it from.
 
 
 ## Music
@@ -1001,70 +641,18 @@ replaces.
 
 - **Formats:** FLAC, plus MP3 for music only released that way. MP3s are never
   converted. `import` converts WAV and AIFF to FLAC, and refuses other formats.
-- **WAV and AIFF:** `.wav`, `.wave`, `.bwf`, `.rf64`, `.aif`, `.aiff`, and
-  `.aifc`, with integer samples of 4 to 32 bits. In a library, they are files that Jeeves doesn't
-  manage.
-  - Jeeves reads these formats itself and gives `flac` only the samples, since
-    `flac` makes a shorter file from one that is cut, without failing. The result
-    is decoded, and has to have the same samples, sample rate, bit depth,
-    channels, speakers, and length. The hash and ReplayGain of the input are
-    those of the FLAC, so they are known before it is made.
-  - The bit depth stays the same, even an odd one such as 12 or 20 bits. If
-    samples take more room than they need, only the bits that the header says
-    count. It is an error if any others are set. 8-bit samples in a WAV are
-    unsigned, and become signed ones as FLAC needs.
-  - Files with floating-point or compressed audio are an error, and so are those
-    with fewer samples than the header says. AIFF-C is only read if it is
-    uncompressed (`NONE`, `twos`, or `sowt`). All of this is found before the
-    review.
-  - A header can leave out the size of the audio, with 0 or 0xFFFFFFFF, if the
-    program that wrote it couldn't go back. The audio is then everything that
-    follows. As with a FLAC like that, the review warns if the track is over 3
-    seconds longer, or if there is no length to compare with. If the file ends in
-    known chunks, such as tags, that is an error: they would be encoded as noise.
-  - If the header says that the audio ends before other data that isn't in chunks,
-    the audio is cut there, and the review warns that there may be more.
-  - Some programs count the padding byte after the audio as part of it. It is left
-    out if the number of samples, from an AIFF or the 64-bit sizes, shows that.
-    Any other difference from that number is an error.
-  - Files over 4 GB need the 64-bit sizes of RF64 or BW64. Others that large are
-    an error, since their header can't be right. So is Wave64.
-  - `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` is set to the speakers that a WAV says,
-    except for ordinary mono and stereo. An AIFF or an older WAV doesn't say, so
-    it gets no tag. Players then use FLAC's usual order for that many channels.
-  - Tags are read from an ID3v2 tag, and then from RIFF INFO or the text chunks
-    of an AIFF. A value that differs from one before it is shown as lost.
-    Pictures are used like those in other files. A text ends at its first NUL.
-    An ID3v2 tag or text chunk over 64 MiB is an error.
-  - Everything else that isn't audio or padding is shown as lost by its name,
-    such as `WAV bext` or `WAV cue`, and so are bytes at the end that belong to
-    nothing.
+- **WAV and AIFF:** `import` gives these to `flac`, which refuses floating-point and
+  compressed audio, and Jeeves refuses a file that is cut. The bit depth stays the
+  same. Tags are read with TagLib. Other chunks are lost, and the review doesn't list
+  them. In a library, they are files that Jeeves doesn't manage. *(proposed)*
 - **Compression:** `import` encodes every FLAC again with `flac -8`, and keeps the
   result even if it is larger, so that all files are consistent. There is no option
   for it. `fix` never does this.
-  - The result is decoded, without relying on `flac` to say that it worked. Its
-    samples, sample rate, bit depth, channels, and length have to be the same, and
-    so do its tags and pictures. Anything else stops the import.
-  - Other metadata, such as cue sheets and the parts of a WAV that `flac` saved,
-    stays in the file as it is, and the review doesn't mention it. Seek tables and
-    padding are only there for players and editors, and are made again.
-  - A FLAC whose header has no audio MD5 is compared by its samples. `flac`
-    refuses one that doesn't say how long it is, so its samples are counted and
-    the copy's header is completed first.
-  - A FLAC with neither an MD5 nor a length is an error if a frame is cut, or if
-    the frame numbers show that one is missing or that another stream follows. If
-    whole frames are missing at the end, nothing in the file shows it. The review
-    then only warns if the track is more than 3 seconds longer. Without a track
-    length to compare with, as with `--keep-tags`, it warns that it can't tell
-    whether the file is complete.
-  - `--lax` is set for sample rates outside the FLAC Subset. Everything else that
-    `-8` does is inside it.
-  - 32-bit FLACs are encoded with `--no-mid-side`, since `symphonia` decodes
-    joined channels wrongly at that depth.
-  - Some valid FLACs can't be imported: 32-bit ones that already join their
-    channels, those above 655,350 Hz, which `symphonia` doesn't take, and those
-    that `flac` won't encode again, such as one with two icon pictures. The error
-    says why.
+  - The input is checked with `flac --test` first. The result has to have the same
+    audio MD5, format, and length, and pass the same test.
+  - A FLAC whose header has no MD5 is decoded and encoded again from the samples,
+    which adds one.
+  - `--lax` is set for sample rates outside the FLAC Subset.
 - **Metadata:** MusicBrainz, at no more than one request per second, with a
   User-Agent that identifies Jeeves.
 - **Matching:** files map to tracks by the release track ID in their tags, then
@@ -1085,64 +673,44 @@ replaces.
     channels are for.
 - **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1 and APE tags are removed
   like any other tag, and shown first.
-- **ReplayGain:** track and album gain and peak, the same as those of `rsgain`:
+- **ReplayGain:** track and album gain and peak, exactly as `rsgain` prints them:
   ReplayGain 2, at -18 LUFS, with sample peaks, and without lowering a gain to
   prevent clipping. FLACs and MP3s get the same four tags, and any other
   ReplayGain tag is removed.
   - The files of an album are measured together, whatever their disc or format.
-    Adding or removing one measures them all again. The values depend only on the
-    audio, not on the order or names of the files.
+    Adding or removing one measures them all again.
   - With `gain = "track"`, for folders of unrelated tracks, files get no album
     values, and lose any they have.
   - A track that is shorter than 400 ms or nearly silent has no loudness. It gets a
-    gain of 0.00 dB and a peak of 0, and doesn't count for the album. If no
-    track of an item has a loudness, that is an error, since it is probably a bad
-    rip. That is so with `gain = "track"` too.
-  - Samples are cut to 16 bits first, as `rsgain` does. For MP3s, peaks can still
-    differ from its by one step of 16 bits, since FFmpeg's rounding depends on the
-    processor.
-  - Sample rates below 3364 Hz are an error, since the filters that measure
-    loudness don't work there.
-  - Channels count as in 5.1 surround: the back ones for more, and the bass not at
-    all. The side channels of 6.1 and 7.1 aren't counted either, as in `rsgain`.
-  - A file that can't be decoded, or has no audio, is an error for its item, which
-    keeps the values it has. For FLAC, that includes any damage. In MP3s, frames
-    that can't be decoded are skipped, as players do, and it is only an error if
-    none can.
-  - Files are only decoded if a measurement that needs them isn't cached.
-    Measurements are cached by the file's hash and, for FLAC, its sample rate,
-    channels, and bit depth. So damage to a FLAC isn't noticed while its
-    measurements are cached, since its hash is the MD5 in its header.
-  - MP3s that were joined into one file are measured as a whole, although the
-    header only describes the first. Parts with other channels or another sample
-    rate than the first aren't counted. `rsgain` does count another sample rate,
-    and with tags between the parts, its values can differ slightly.
+    gain of 0.00 dB and a peak of 0. If no track of an item has a loudness, that is
+    an error, since it is probably a bad rip.
+  - A file that can't be decoded, or a damaged FLAC, is an error for its item, which
+    keeps the values it has.
+  - Measurements are cached by the files' hashes. So damage to a FLAC isn't noticed
+    while they are cached, since its hash is the MD5 in its header.
 - **MP3s for synced libraries:** with `convert` set, `sync` makes one MP3 from each
-  FLAC, as turnip's `mirror` does, and copies the audio of MP3s.
-  - `lame` gets the samples as Jeeves decodes them, with 32 bits, and its options are
-    `-V N --noreplaygain`, with joint stereo, or mono for one channel. Those in the
-    `LAMEOPT` environment variable are left out. The FLAC's MD5 is checked on the way.
-  - `lame` doesn't fail when its input is cut. So the result is decoded, without
-    skipping any frame. It must have the size in its header, the source's channels,
-    a sample rate that fits, and the source's length without the encoder's delay
-    and padding, to within a millisecond or 2 samples. MP3s are never compared
-    with a fresh conversion.
-  - MP3s have at most 48 kHz, and `lame` picks a lower rate for `mp3-v7` to `mp3-v9`.
+  FLAC, and copies the audio of MP3s.
+  - `flac` decodes into `lame`, whose options are `-V N --noreplaygain`, with joint
+    stereo, or mono for one channel. `LAMEOPT` is ignored.
+  - `lame` doesn't fail when its input is cut. So the exit code of `flac` counts too,
+    and the result is decoded to compare its length with the source's.
   - More than 2 channels, and sample rates below 8 or above 192 kHz, are an error for
     the album. `lame` makes nonsense from higher rates without failing.
   - Fields are the archive's final values. That includes ReplayGain, so gains and
-    peaks are those of the FLAC, not measured again, and nothing is done about a
-    peak that is a little higher in the MP3. Covers are made
-    smaller, as described below.
+    peaks are those of the FLAC.
   - Track and disc numbers hold the total, as in `3/12`, instead of having a tag for
-    it. Players look for it there. This goes for every MP3 in a synced library, also
-    without `convert`, while MP3s in the archive keep separate tags.
+    it, since players look for it there. This goes for every MP3 in a synced library,
+    while MP3s in the archive keep separate tags.
 - **Cover:** `cover.jpg` or `cover.png` in the item folder is the original, and is
   never changed. Every file embeds one picture, a baseline JPEG of up to 1024
   pixels. An original that already is one is embedded as it is, unless it is over
   16,776,192 bytes, which is about what a FLAC can hold. That goes for MP3s too,
   since all files must hold exactly the same bytes. Other pictures, such as back
   covers, are removed.
+  - The cover file is the only record of what is embedded. `fix` makes the copy again
+    and compares it, so a new version of Go whose JPEG encoder gives other bytes
+    rewrites covers that had to be scaled, once. The archive's audio isn't touched, and
+    MP3s made from it only get new tags.
   - A picture that is encoded again is first turned upright, as its EXIF orientation
     says, since the copy has no EXIF data. One that is embedded as it is keeps both.
   - Without a cover file, the largest of these becomes it, unchanged: images in
@@ -1188,25 +756,12 @@ replaces.
     limit, which is found before the review: its front cover with
     `art = "track"`, or any picture if there is no cover to replace it.
 - **Covers in synced libraries:** without `convert` or any settings, files embed what
-  `fix` would embed, byte for byte, and there is no cover file.
-  - `cover_size`, from 64 to 65535, is the most pixels that a cover can have on its longer
-    side. A larger embedded one is scaled down and becomes a baseline JPEG. Any other stays
-    as it is. With `art = "track"`, this goes for each file's own cover.
-  - With `convert`, it is 500 if it isn't set, also for files that are only copied. Without
-    `convert`, embedded covers only change if it is set.
-  - Covers are never scaled up, so a large value keeps their size. That is up to 1024
-    pixels for embedded ones, since `fix` embeds no larger ones.
-  - An embedded cover is made from the one that `fix` would embed, not from the cover file,
-    so the result is the same before and after `fix` has run. Which cover it gives is cached.
-  - One that can't be read, which `fix` leaves alone, is left alone here too.
-  - `cover_file = true` also writes a `cover.jpg`, made from the item's cover file. It is
-    a baseline JPEG, which simple players can show, of at most `cover_size` pixels, or 500
-    if that isn't set, with or without `convert`. A cover file that already is one is
-    copied byte for byte, if it has 8 bits, is gray or in color but not CMYK, and has no
-    EXIF orientation that turns it. The original isn't copied as well. If `fix` would add
-    a cover file first, it is made from that. One that can't be read is an error, as for
-    `fix`. An item without one gets none, and neither does one with `art = "track"`, since
-    it doesn't use its cover file.
+  `fix` would embed.
+  - `cover_size` is the most pixels that an embedded cover can have on its longer
+    side. A larger one becomes a smaller baseline JPEG. Covers are never scaled up.
+    With `convert`, it is 500 if it isn't set.
+  - `cover_file = true` also writes a `cover.jpg` for simple players, a baseline JPEG
+    of at most `cover_size` pixels, or 500 if that isn't set.
 - **File names:** use turnip's replacement rules for characters that Windows and
   SMB don't allow, and its length limits. These are in core, since every kind
   needs them. Like turnip's, they leave spaces outside ASCII alone, such as the
@@ -1222,7 +777,7 @@ changes. After that it stays settled.
 - MP3s lose ID3v1 tags, which turnip writes, and APE tags and frames such as
   `PRIV` and `POPM`, which it leaves. FLACs lose an ID3v2 tag in front.
 - Covers that have to be converted or made smaller are embedded again, since
-  another encoder gives other bytes. MP3 peaks can differ by one step of 16 bits.
+  another encoder gives other bytes.
 - Files imported with `--keep-tags` get disc 1 of 1 if nothing says which disc they
   are, like those of a release with one disc. Turnip leaves the disc out.
 - An MP3 of a hidden track 0 gets track number 0, which turnip can't write.
@@ -1239,28 +794,8 @@ changes. After that it stays settled.
 - Disc folders need no option, but have to be named like one.
 - `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` is kept.
 
-`sync` differs from turnip's `mirror` in these ways. The MP3 audio is the same, byte
-for byte, with the same `lame` and quality.
-
-- A mirror that turnip made can't be taken over, since its files aren't in any
-  manifest. Use an empty folder, which converts everything once.
-- MP3s have no ID3v1 tag, and none of turnip's own tags. What they were made from is in
-  the manifests.
-- Without `convert`, embedded covers have up to 1024 pixels unless `cover_size` is set.
-  Turnip's have up to 500.
-- Pictures are those that `fix` would leave. So an album without any cover keeps its
-  other pictures, which turnip drops. With `art = "track"`, a file without its own cover gets
-  none, where turnip uses the cover file.
-- Fields are the archive's, also if an override clears one. Turnip marks everything by
-  Various Artists as a compilation, and leaves out a disc total without a disc number.
-- FLACs with any bit depth are converted. Turnip only takes 16, 24, and 32 bits.
-- Names come from the templates here, and their length limits are checked. Turnip uses
-  the names in its library, and only checks what FAT allows.
-- Two albums that swap folders are moved. Turnip converts both again.
-- Each run reads the tags of the whole archive. Turnip skips albums whose files have the
-  same size and times as before.
-- There is no way to give `lame` other options, leave out covers, set the number of
-  jobs, or convert everything again. For the last, delete the copies.
+A mirror that turnip made can't be taken over by `sync`, since its files aren't in any
+manifest. Use an empty folder, which converts everything once.
 
 ## Books
 
@@ -1326,37 +861,37 @@ can't be imported or updated.
 
 ## Code
 
-One Rust binary, with no async runtime. Start as a single crate:
+One Go binary, built without CGO.
 
 ```
-src/
-  main.rs       command line
-  core/         items, diff, review screen, templates, safe writes, sync
-  kinds/
-    music/
-    books/
+cmd/jeeves/         command line
+internal/core/      items, diff, review screen, names, safe writes, sync
+internal/picture/   reading and scaling covers, for any kind
+internal/kinds/
+  music/
+  books/
 ```
 
-Split it into several crates once builds slow down or the boundaries need
-enforcing.
+Core never imports a kind, and kinds never import each other. `cmd/jeeves` hands
+the kinds to core. The compiler enforces most of that, and a test the rest.
 
 ### Items
 
 Core works with one plain type for every kind. Each item holds exactly one
 kind.
 
-```rust
-pub struct Item {
-    pub path: PathBuf,      // the folder, relative to the library
-    pub fields: Fields,     // name -> value
-    pub files: Vec<File>,
+```go
+type Item struct {
+	Path   string // the folder, relative to the library
+	Fields Fields // name -> value
+	Files  []File
 }
 
-pub struct File {
-    pub key: FileKey,
-    pub name: String,
-    pub fields: Fields,     // win over the item's
-    pub extra: Vec<(String, Value)>,
+type File struct {
+	Key    FileKey
+	Name   string
+	Fields Fields // win over the item's
+	Extra  []Extra
 }
 ```
 
@@ -1365,10 +900,10 @@ compare, a label such as `600x600 JPEG, 81234 bytes` to show, and the content
 itself only when it is about to be written.
 
 Files are read one at a time, and each holds its own copy of the album's name, so
-what is read goes in the file's `fields`. Core compares the value that applies to
-each file, and shows a change once when it is the same for all of them. `extra`
+what is read goes in the file's `Fields`. Core compares the value that applies to
+each file, and shows a change once when it is the same for all of them. `Extra`
 holds what a file has outside the schema. Writing removes it, except for what the
-desired item has in `extra` too.
+desired item has in `Extra` too.
 
 A field that has no value in the lockfile or overrides is removed from the files,
 for every kind, so that unwanted metadata doesn't linger. An item with
@@ -1380,166 +915,64 @@ normalizing, then converted at the edge.
 
 ### Kinds
 
-```rust
-pub trait Kind {
-    fn schema(&self) -> &'static Schema;
-    fn default_config(&self) -> &'static str;       // for `init`
-    fn sync_formats(&self) -> &'static [&'static str];
-    fn target(&self, name: &str) -> Option<&'static dyn Target>;
-    fn is_media(&self, name: &str) -> bool;
-    fn read(&self, path: &Path) -> Result<FileData>;
-    fn hash(&self, path: &Path) -> Result<ContentHash>;
-    fn can_write(&self) -> bool;
-    fn write(&self, path: &Path, fields: &Fields, keep: &[(String, Value)])
-        -> Result<()>;
-    fn content_size(&self, path: &Path) -> Result<u64>;
-    fn sync_settings(&self) -> &'static [SyncSetting];
-    fn adapt(&self, from: &Origin, settings: &SyncSettings, converts: bool,
-        item: &mut Item) -> Result<Vec<NewFile>>;
-    fn read_synced(&self, path: &Path) -> Result<FileData>;
-    fn write_synced(&self, from: &Path, path: &Path, fields: &Fields,
-        keep: &[(String, Value)]) -> Result<()>;
-    fn normalize(&self, item: Item, settings: &Settings) -> Result<Item>;
-    fn derive(&self, item: Item) -> Item;
-    fn complete(&self, folder: &Folder, settings: &Settings, item: &mut Item)
-        -> Result<Additions>;
-    fn wants_offers(&self, others: &[String], importing: bool,
-        settings: &Settings) -> bool;
-    fn check_cover(&self, bytes: Vec<u8>) -> Result<Data>;
-    fn allows_cover(&self, settings: &Settings) -> Result<()>;
-    fn thumbnail(&self, bytes: &[u8]) -> Option<Thumbnail>;
-    fn conversion(&self, name: &Path) -> Option<Conversion>;
-    fn convert(&self, from: &Path, to: &Path) -> Result<()>;
-    fn check_converted(&self, from: &Path, hash: &ContentHash, to: &Path)
-        -> Result<()>;
-    fn source(&self) -> Option<&'static dyn Source>;
-}
+A kind has to do little, and can do more. Core asks with a type assertion whether
+it implements each of the optional interfaces, and says "books can't be imported
+yet" if one that a command needs is missing. So a new kind can start by only being
+read, and nothing has to be stubbed.
 
-pub struct Conversion { what: &'static str, extension: &'static str }
-
-pub trait Target {
-    fn extension(&self, name: &Path) -> Option<&'static str>;
-    fn check_source(&self, path: &Path) -> Result<u64>;
-    fn encoder(&self) -> Result<String>;
-    fn convert(&self, from: &Path, hash: &ContentHash, to: &Path)
-        -> Result<()>;
-}
-
-pub trait Source {
-    fn check_input(&self, media: &[PathBuf], others: &[PathBuf]) -> Result<()>;
-    fn verify(&self, path: &Path) -> Result<()>;
-    fn parse_id(&self, text: &str) -> Option<String>;
-    fn identify(&self, files: &[InputFile]) -> Option<String>;
-    fn search_help(&self) -> &'static str;
-    fn search(&self, files: &[InputFile], text: Option<&str>)
-        -> Result<Vec<Candidate>>;
-    fn fetch(&self, id: &str) -> Result<Entry>;
-    fn offers(&self, id: &str) -> Result<Vec<Offer>>;
-    fn assign(&self, files: &[InputFile], parts: &[Part]) -> Vec<Option<usize>>;
-    fn describe(&self, files: &[InputFile]) -> Result<Vec<(FileKey, Fields)>>;
+```go
+// Every kind.
+type Kind interface {
+	Schema() *Schema
+	DefaultConfig() string // for `init`
+	IsMedia(name string) bool
+	Read(path string) (FileData, error)
+	Hash(path string) (ContentHash, error)
 }
 ```
 
-A kind without a `Source`, such as books for now, can't be imported or updated.
+| Optional interface | What it adds | Needed by |
+|---|---|---|
+| `Writer` | writes fields to a copy of a file | `fix` |
+| `Normalizer` | tidy-up rules and calculated fields | nothing, if missing |
+| `Completer` | what depends on the files themselves, such as covers and loudness | nothing, if missing |
+| `Source` | finding, fetching, and matching metadata | `import`, `update` |
+| `Converter` | turning input into the archive's format | nothing, if missing |
+| `Syncer` | converting, and adapting items to `[sync]` settings | `convert`, `[sync]` |
 
-`fetch` returns an `Entry` rather than an `Item`, because an entry has parts, such
-as tracks, before anything says which files they are. `assign` matches the two,
-and core makes the item. `describe` does without an entry, for
-`metadata = "none"`.
+These are a starting point. The methods get settled in the step that first needs
+them, and a method that only music would ever need is a sign that something is in
+the wrong place.
 
-`read` takes one file rather than the folder, because only the lockfile knows
-which files are managed and what their keys are. It returns the file's fields, and
-its hash only if that is quick to read. It can also return warnings about the file,
-which the review of an import shows. `write` is given a copy, and core reads it
-back before using it.
-
-`complete` fills in what depends on the files themselves, such as covers and
-measurements. It runs last, sees the folder as it is, and never uses the network.
-It gets each file's hash, which it caches slow results by, after checking that the
-file hasn't changed since it was hashed. `in_parallel` in core runs a job for each
-file on all cores and shows the progress. It returns files to
-add to the folder, such as a cover, and warnings. For an import, it also returns
-files of the input to leave out. What it chose from but didn't use, such as smaller
-covers, is returned for the review. A kind that needs nothing from the files leaves
-it out.
-
-`check_cover` accepts or refuses the file given to `import --cover`, which `complete`
-then has to use. `allows_cover` does the same for the settings, once the overrides
-are known. `thumbnail` makes the small PNG of an image that the review draws.
-Kinds without covers leave all three out.
-
-`conversion` says what an import does to a file besides copying it, in words for
-the review, such as "recompressed", and the extension of the result. `convert`
-then does it, from one file in staging to another, on several files at once.
-`check_converted` reads the result to make sure that it has the same content. It
-then always replaces the copy. The converted file can have another hash, which
-goes in the lockfile. It can lack fields that the input had, since they are
-written later, but it is an error if it has others, which nobody approved. Kinds
-that convert nothing leave all three out.
-
-`sync_formats` lists the values of `convert` in a synced library, starting with the
-one that `init --from` offers. `target` returns what makes the files for one of them.
-Core only compares the values as text. Kinds that can only be copied leave both out.
-
-- `extension` says which files are converted, by the extension that they get. The
-  others are copied.
-- `check_source` refuses a file that can't be converted, from its header.
-- `encoder` returns the name and version of the program that is needed. It is asked
-  once, before the review, and only if there is something to convert.
-- `convert` makes a file, and reads it to make sure that it is whole.
-
-`sync_settings` lists what `[sync]` can hold, each a flag or a number in a range, with
-the line that `init --from` offers. `needs_source` marks one that copies what a synced
-library only has with the same setting. `adapt` then changes the item as `complete` left it
-to what these settings ask for, and returns files to put beside its own. It is told
-whether `convert` is set, since defaults can depend on that, and isn't called if neither
-that nor any setting is. It runs once for the review, where the hash of new content is
-enough and can be cached, and again to write it. Kinds without settings leave both out.
-
-`write_synced` and `read_synced` are `write` and `read` for the files of any synced
-library, converted or copied, since a player can need fields in another form than the
-archive has. By default they are the same. `write_synced` also gets the file that the
-pictures are in, because core only knows the hash of a cover that the archive's files
-hold already. That is the file in the archive, or the copy itself while it is new. So
-an older copy can get a cover that it doesn't hold yet. A copy is
-only written if `read_synced` finds a difference, so what isn't in that form has to
-be one.
-
-`offers` downloads files that the metadata source has for an entry, such as a
-cover. Core only calls it for `import` and `update`, and only if `wants_offers` says
-that the kind could use them. `complete` is given the result, or told that getting
-it failed, and decides. For `update`, the downloads are kept in an unnamed temporary
-file until approval, so that applying the changes doesn't repeat them.
+- `Read` takes one file rather than the folder, because only the lockfile knows
+  which files are managed and what their keys are.
+- Core gives `Writer` a copy, and reads it back before using it.
+- `Completer` runs last, sees the folder as it is, and never uses the network. It
+  returns files to add to the folder, such as a cover, and warnings.
+- `Source.Fetch` returns an entry rather than an item, because an entry has parts,
+  such as tracks, before anything says which files they are.
 
 The schema lists a kind's fields and their types, which ones describe the whole
 item, which are required, which are calculated or measured, and the settings
-`[normalize]` accepts. Core rejects fields that
-aren't in it, which catches typos in overrides and templates.
+`[normalize]` accepts. Core rejects fields that aren't in it, which catches typos
+in overrides and templates.
 
 ### Changes
 
-```rust
-pub enum Change {
-    Set { file: Option<FileKey>, field: &'static str,
-          before: Option<Value>, after: Option<Value> },
-    Drop { file: FileKey, name: String, value: Value },
-    File { name: String, before: Option<Data>, after: Option<Data> },
-    Rename { file: Option<FileKey>, from: PathBuf, to: PathBuf },
-}
-```
+A change is one of these. All of them are data that could be serialized, and never
+display text. One renderer draws them for every command.
 
-- A change without a file is to the whole item, and renaming the item moves its
-  folder.
-- `Drop` is a tag or picture outside the schema, which has no field to set.
-- `File` adds a file to the item's folder. It never replaces one that is there.
-  Only an import has a `before`, which is a file of the input that isn't copied.
-- Changes hold data, never display text. One renderer draws them for every
-  command.
-- Match quality, such as track lengths against the release, is evidence. It is
-  shown beside the changes but isn't one. So are the covers that weren't chosen.
-- The screen shows shared changes once, then per-file exceptions, then a count
-  of what is hidden. IDs, sort names, totals, and ReplayGain are hidden unless a
-  value would be lost. `--all` shows them.
+- **Set:** a field of the item or of one file, with its value before and after.
+- **Drop:** a tag or picture outside the schema, which has no field to set.
+- **File:** a file added to the item's folder. It never replaces one that is there.
+- **Rename:** a file, or the item's folder.
+
+Match quality, such as track lengths against the release, is evidence. It is shown
+beside the changes but isn't one. So are the covers that weren't chosen.
+
+The screen shows shared changes once, then per-file exceptions, then a count of what
+is hidden. IDs, sort names, totals, and ReplayGain are hidden unless a value would be
+lost. `--all` shows them.
 
 ### Safe writes
 
@@ -1567,10 +1000,8 @@ under way, which is enough to tell where each file is. If Jeeves is interrupted,
 the next `fix` finishes them. Until then, `status` and `--dry-run` report the item
 as interrupted.
 
-A new item in a synced library is moved into place as a whole folder instead, and one
-that was synced before is changed as a whole. Folders that move there have a list of their
-own. See [sync](#sync), [updates](#updates), and
-[items that move](#items-that-move-or-are-gone).
+Synced libraries are written in a simpler way, since they can be made again. See
+[sync](#sync).
 
 Copying a large video just to change its tags is slow, so Jeeves doesn't write
 tags to video files. Their metadata lives in the file name and lockfile.
@@ -1578,36 +1009,38 @@ tags to video files. Their metadata lives in the file name and lockfile.
 
 ### Libraries and external programs
 
-Use Rust where the result can be checked. Use the established program where
-quality is a judgment. Each format's encoder sits behind one function, so it
-can be replaced.
+Use established programs for audio, and Go for the rest. Each program sits behind
+one function, so it can be replaced.
 
 | Job | Use |
 |---|---|
-| Tags | `lofty`, tested against TagLib |
-| FLAC and MP3 decoding | `symphonia` |
-| WAV and AIFF | Our own reader, tested against `flac`, with `lofty` for ID3v2 |
-| Images | `image`, with only JPEG and PNG |
-| Loudness | `ebur128` |
-| HTTP | `ureq` |
-| Temporary files | `tempfile` |
-| JSON | `serde_json` |
-| Config | `toml_edit` |
-| Audio hashes | `md-5` |
-| Renames that never replace a file | `rustix` |
-| Templates | `minijinja` |
-| File names | `any_ascii`, `regex`, `unicode-normalization` |
-| EPUB | `zip`, `quick-xml` |
-| Command line | `clap` |
-| FLAC encoding | `flac`, then decode the result and compare |
-| MP3 encoding | `lame`, then decode the result and check its length |
+| Tags | `go.senan.xyz/taglib`, which is TagLib as WebAssembly |
+| Listing what an MP3 would lose | `bogem/id3v2` |
+| Decoding, checking, and encoding FLAC | `flac` |
+| MP3 encoding, and decoding to check it | `lame` |
+| Loudness | `rsgain` |
+| Images | `image/jpeg`, `image/png`, and `golang.org/x/image/draw` |
+| Reading config | `pelletier/go-toml/v2` |
+| Editing overrides, keeping comments | `creachadair/tomledit` |
+| Templates | `nikolalohinski/gonja/v2` |
+| Renames that never replace a file, locks, filesystem types | `golang.org/x/sys/unix` |
+| File names | `anyascii/go`, `golang.org/x/text` |
+| HTTP, JSON, EPUB | the standard library |
 | EPUB to KEPUB *(later)* *(proposed)* | `kepubify` |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
 
-An encoder that takes no input for 2 minutes is killed, and so is one that doesn't end
-within 5 seconds after it stopped reading.
+Some of these fail quietly, so Jeeves checks for it:
 
-The crates are candidates. Check each one is maintained before adopting it.
+- TagLib leaves frames it doesn't know, ID3v1, APE tags, and an ID3v2 tag in front of
+  a FLAC, and doesn't report them. It also adds an ID3v1 tag to MP3s. So a file is cut
+  down to its audio before tags are written, and the ID3v1 tag is cut off afterwards.
+- `rsgain` leaves out files that it can't read, and still succeeds. Every file needs a
+  line in its output. It doesn't notice damage either, so FLACs are checked with
+  `flac --test`.
+- `flac` makes a shorter file from a WAV that is cut, with only a warning. It runs
+  with `--warnings-as-errors`.
+- `flac` keeps a missing MD5 missing when it encodes a FLAC again.
+- `tomledit` accepts keys that are there twice, so `go-toml` reads the text first.
 
 ### Output
 
@@ -1671,36 +1104,20 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Portable:** a copied or moved item folder keeps its overrides.
 - **No guessing:** renaming a file outside Jeeves gives an error and changes
   nothing. Restoring the name or running `jeeves rm` fixes it.
-- **Offline:** the fake servers are only used by debug builds, so the tests don't
-  build with `--release`.
-- **Crashes:** killing Jeeves mid-write never damages a file, and a killed `sync`
-  leaves each item complete, absent, or for the next one to finish.
-- **Updates:** a synced library that was updated is the same as a new one. Changes to
-  metadata, names, folders, and covers never run an encoder.
-- **Chains:** a device that is synced from a synced library is the same as one synced from
-  the archive, which isn't needed for that. Nothing is lost while the library between is
-  half done, or if it was made again while a folder of the archive couldn't be read. The
-  [exceptions](#manifests) are folders that look like ordinary leftovers.
-- **Removals:** nothing is removed here unless the review named it and the source is
-  surely the right one. Files that Jeeves didn't make always stay. Random changes,
-  errors, and crashes end in the same library as a new sync.
-- **Devices:** a disk that is full or gone at any moment gives one error, and the next
-  `sync` finishes the job. Debug builds can pretend that a folder is on FAT
-  (`JEEVES_FAT=DIR`), that so many bytes are free (`JEEVES_FREE=BYTES`, or `unknown`), and that writing
-  fails from the nth file on (`JEEVES_FAIL_AT=N:ERRNO`), or that files can't be read
-  (`JEEVES_BAD=PATHS`, the ends of their paths, with colons between them).
-- **Losses:** a manifest that goes missing in a synced library never removes anything from a
-  device, wherever a run was killed before, unless the user said that the item is gone.
-- **Source:** `sync` leaves the library it reads exactly as it was.
-- **FLAC:** decoded audio must match exactly. A `flac` that is missing, fails, is
-  killed, or makes the wrong thing leaves nothing in the library.
-- **WAV and AIFF:** the FLAC must have the MD5 of the generated samples, at every
-  bit depth.
-- **MP3:** check length, tags, and that it decodes. Don't compare hashes with a fresh
-  conversion. A `lame` that is missing, fails, hangs, is killed, or makes the wrong
+- **Offline:** the addresses of MusicBrainz and the Cover Art Archive can only be
+  changed in a build with the `testhooks` tag. The tests make that build themselves, and
+  refuse any other, since it would reach the real services.
+- **Crashes:** killing Jeeves mid-write never damages a file, and the next `fix` or
+  `sync` finishes the job.
+- **Sync:** a library that was updated is the same as a new one, also from another synced
+  library and after random changes. Changes to metadata, names, and covers never run an encoder. The
+  source stays exactly as it was, and so do files that Jeeves didn't make.
+- **Removals:** nothing is removed from a synced library unless the review named it, and
+  a source that isn't mounted never removes anything.
+- **Programs:** a `flac`, `lame`, or `rsgain` that is missing, fails, or makes the wrong
   thing leaves nothing in the library.
-- **ReplayGain:** compare with `rsgain` on generated audio. FLACs must be exactly
-  the same. MP3s may differ by 0.01 dB, and one step of 16 bits in the peak.
+- **Boundaries:** core doesn't depend on any kind, and an EPUB goes through the same code
+  as an album.
 - **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is
   either a bug or a deliberate choice.
 - **KEPUB** *(later)*: importing a KEPUB made from a known EPUB gives back the same
@@ -1712,27 +1129,20 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 
 Each milestone is usable or testable by itself. Stop after each one for review.
 
-1. **Compare, without writing.** Read, normalize, and diff one album and one
-   EPUB, from hand-written lockfiles. Done when both convert to and from `Item`
-   without special cases in core. `fix --dry-run ITEM` shows the result, for
-   FLAC only. Keep the EPUB as a permanent test, so core
-   doesn't drift towards music.
-2. **`init`, `status`, and `fix` for music**, including MP3, with safe writes
-   and the review screen. Done when the settled, crash, and no-guessing
-   tests pass.
+The Go rewrite repeats the first five, which the Rust version finished. See
+[docs/go-rewrite.md](docs/go-rewrite.md).
+
+1. **Compare, without writing**, for one album and one EPUB.
+2. **`init`, `status`, and `fix` for music**, with safe writes.
 3. **`import`, `edit`, `update`, and `rm` for music**, with MusicBrainz.
-   Done when an album can go from a rip to a settled item.
-4. **Cover art, ReplayGain, compression, and conversion** of other lossless
-   formats on import, and editing overrides from its review. Done when every
-   difference from turnip is explained.
-5. **`sync`**, converting to MP3 and copying from another synced library. Done
-   when it can replace turnip's `mirror` and then fill a device from the result.
+4. **Cover art, ReplayGain, compression, and conversion** on import.
+5. **`sync`**, converting to MP3, and filling a player with a part of the result.
    This completes the MVP.
 6. **Books**, once the questions under [Books](#books) are settled: safe writes and
    `fix`, then `import` of plain EPUBs, restoring obfuscated fonts, turning KEPUBs
    into plain EPUBs, and `sync`. An online source comes last. Done when a book can go
    from a download to a settled item, and on to a device.
-7. **Later:** `--json`, choosing what to sync, comics, video, and a web app.
+7. **Later:** `--json`, comics, video, and a web app.
 
 ## Working on this
 
@@ -1747,69 +1157,18 @@ Each milestone is usable or testable by itself. Stop after each one for review.
 
 ### Dev shell
 
-Use a minimal flake with flake-parts. Start with this, and add a dependency
-only in the change that needs it. No overlays, extra Rust toolchain inputs, or
-flake packages for now.
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-
-    flake-parts = {
-      url = "github:hercules-ci/flake-parts";
-      inputs.nixpkgs-lib.follows = "nixpkgs";
-    };
-  };
-
-  outputs =
-    inputs@{ flake-parts, ... }:
-    flake-parts.lib.mkFlake { inherit inputs; } {
-      systems = [
-        "aarch64-darwin"
-        "aarch64-linux"
-        "x86_64-linux"
-      ];
-
-      perSystem =
-        { pkgs, ... }:
-        {
-          devShells.default = pkgs.mkShell {
-            packages = with pkgs; [
-              cargo
-              clippy
-              rust-analyzer
-              rustc
-              rustfmt
-
-              # Programs Jeeves runs
-              flac
-              lame
-
-              # Checks ReplayGain values in tests
-              rsgain
-
-              # Checks written tags against TagLib in tests
-              (python3.withPackages (ps: [
-                # One of its tests, of a feature Jeeves doesn't use, fails
-                # with the current TagLib.
-                (ps.pytaglib.overridePythonAttrs {
-                  disabledTests = [ "test_read_mp3_picture_compressed" ];
-                })
-              ]))
-            ];
-          };
-        };
-    };
-}
-```
+`flake.nix` is a minimal flake with flake-parts. Add a dependency only in the change
+that needs it. It has Go, the programs that Jeeves runs (`flac`, `lame`, and `rsgain`),
+and Python with TagLib, to check written tags in tests.
 
 ## Decisions
 
 | Decision | Why | Instead of |
 |---|---|---|
 | New repo | Turnip's plans and screens are intertwined, and it keeps working meanwhile | Changing turnip in place |
-| Rust | Good fit for the data model, and `toml_edit` keeps comments | Go, Zig, Python |
+| Go | Builds quickly, and the hard parts of audio are left to established programs | Rust, which the first version used |
+| Programs for audio | They read every valid file, and are what results are compared with anyway | Go libraries, which can't read 32-bit FLACs, or CGO |
+| Synced libraries can lose their copies | Making them again is cheap, and guarding them was a quarter of the first version | Journals and lists of what went missing |
 | One binary | Same commands for every kind | A tool per kind |
 | Metadata in each item folder | Folders can be copied and moved freely, with no IDs to track | One `.jeeves` per library, a database |
 | Library found from the current folder | Nothing to configure, and familiar from Git | A config file listing libraries |
@@ -1819,9 +1178,8 @@ flake packages for now.
 | Fixed key per file | Readable, and works for every format | Overrides keyed by hash, name, or metadata ID |
 | One plain item type | Core only needs named fields | Generics throughout core |
 | One comparison | Less to learn and maintain | Separate tag, art, gain, and rename stages |
-| Blocking HTTP | Simpler, and MusicBrainz is rate limited anyway | tokio |
 | Plain EPUB as the archive format for books | Works in any reader, and a KEPUB can be made from it again | Archiving KEPUBs as they are |
-| Jinja | Widely known, and could handle filters later | CEL, a custom format |
+| Jinja | Widely known, and easy to read in a path | `text/template`, expr, a custom format |
 
 ## Open questions
 
