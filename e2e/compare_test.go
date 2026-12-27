@@ -579,7 +579,7 @@ func TestBadTemplatesAreErrors(t *testing.T) {
 	}
 }
 
-func TestUsage(t *testing.T) {
+func TestProcessExitCodes(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
 	for _, c := range []struct {
@@ -589,18 +589,8 @@ func TestUsage(t *testing.T) {
 		{nil, 2},
 		{[]string{"status"}, 0},
 		{[]string{"fix", "--yes"}, 0},
-		{[]string{"fix", "--yes", "--dry-run"}, 2},
-		{[]string{"init"}, 2},
-		{[]string{"init", "music", "books"}, 2},
-		{[]string{"-x", "fix"}, 2},
 		{[]string{"fix"}, 0}, // Nothing to approve.
-		{[]string{"fix", "-h"}, 0},
-		{[]string{"-C", "nowhere", "fix", "--dry-run"}, 1},
 		{[]string{"fix", "--dry-run", "--", "-x"}, 1},
-		{[]string{"fix", "--dry-run", ""}, 2},
-		{[]string{"fix", "--dry-run", album, ""}, 2},
-		{[]string{"fix", "--dry-run", "--", ""}, 2},
-		{[]string{"-C", "", "fix", "--dry-run"}, 2},
 	} {
 		out := l.jeeves(c.args...)
 		assert.Equal(t, c.code, out.code, "%v: %s", c.args, out.stderr)

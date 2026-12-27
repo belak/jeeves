@@ -188,7 +188,11 @@ func TestAReaderThatStaysStopsAChange(t *testing.T) {
 	reading, err := shareItem(item)
 	assert.NoError(t, err)
 	defer reading.Close()
-	_, err = takeItem(item)
+	writer, err := openGuard(item)
+	assert.NoError(t, err)
+	defer writer.Close()
+	err = writer.waitAlone(item, 0)
+	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "still reading it")
 }
 

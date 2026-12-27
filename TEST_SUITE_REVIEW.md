@@ -6,11 +6,11 @@ An uncached Nix dev-shell run at `f6b8f57` took about 80 seconds. The end-to-end
 
 All 361 top-level end-to-end tests called `t.Parallel()`. The core suite took 5.50 seconds, including a 5.05-second test of the real lock timeout. With that test filtered out, the core suite took 0.53 seconds.
 
-## Highest priority
+## Test harness
 
-- Remove compiler calls from the end-to-end harness. Its `TestMain` built a CLI with `testhooks`, and a second test built the regular CLI. In a temporary checkout, a focused test returned a cached pass after a CLI-only change that caused the same test to fail with `-count=1`. The separate source-walking test was excluded by the focus filter.
-- Preserve subprocess coverage for signals, terminal prompts, cross-process locks, and recovery after killing the process. Run those scenarios through the CLI entry point linked into Go’s end-to-end test executable. Let the Go test driver build that executable and track its imports.
-- Verify that test-only environment variables cannot affect the regular build through behavioral tests of the production hook and server implementations.
+The old harness called `go build` in `TestMain` for a CLI with `testhooks`, and a second test built the regular CLI. In a temporary checkout, a focused test returned a cached pass after a CLI-only change that caused the same test to fail with `-count=1`. The focus filter excluded the separate source-walking test.
+
+The end-to-end test executable now links the CLI entry point and runs it in subprocesses. Go tracks the CLI and embedded test fixtures as build inputs. Production-mode package tests exercise the regular hook and server implementations with test environment variables set.
 
 ## Where to put coverage
 
@@ -25,7 +25,7 @@ The end-to-end tests generally check user-visible outcomes. Some use a subproces
 
 ## Other iteration improvements
 
-- Make lock-wait duration configurable at the private wait boundary for the timeout test. Keep the real filesystem lock and the production timeout.
+- The lock-timeout test exercises the real filesystem lock with an immediate deadline. The usage matrix now runs in the CLI package, with a smaller test for executable exit codes.
 - Consider `testing.Short()` for exhaustive recovery and randomized sweeps while keeping representative failures in routine coverage. Keep the complete sweeps available through the standard full run.
 - Build pristine media fixtures once for repeated recovery cases and copy them for individual attempts. The sync crash tests already use this approach. An experiment replacing a fixture-only `metaflac` invocation with a hash of the exact input samples took one focused run from 5.14 seconds to 4.83 seconds.
 - Keep in-process tests that change the working directory, environment, or kind registry serial. Additional parallelism is most useful for independent cases with isolated state.

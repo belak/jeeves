@@ -704,17 +704,6 @@ func TestAFileThatChangesAfterTheReviewOfRm(t *testing.T) {
 	assert.Contains(t, l.read(album+"/.jeeves/lock.toml"), "1-01")
 }
 
-func TestUsageOfEditUpdateAndRm(t *testing.T) {
-	t.Parallel()
-	l := settled(t)
-	for _, args := range [][]string{
-		{"edit", "a", "b"}, {"rm"}, {"rm", ""}, {"rm", "--all", "x"},
-		{"update", "--metadata", "", "a"}, {"edit", "--keep-tags"},
-	} {
-		assert.Equal(t, 2, l.jeeves(args...).code, "%q", args)
-	}
-}
-
 func TestRmOfTheOnlyOverriddenFile(t *testing.T) {
 	t.Parallel()
 	l := settled(t)

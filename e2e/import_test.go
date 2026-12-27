@@ -529,19 +529,6 @@ func TestBooksCannotBeImportedYet(t *testing.T) {
 	assert.Contains(t, out.stderr, "books can't be imported yet")
 }
 
-func TestImportUsage(t *testing.T) {
-	t.Parallel()
-	l := newLibrary(t, music)
-	for _, args := range [][]string{
-		{"import"}, {"import", "a", "b"}, {"import", ""},
-		{"import", "--keep-tags", "--metadata", releaseID, "a"},
-		{"import", "--metadata", "", "a"},
-		{"import", "--yes", "--dry-run", "a"},
-	} {
-		assert.Equal(t, 2, l.jeeves(args...).code, "%q", args)
-	}
-}
-
 // The other run takes the folder while this one's review is shown.
 func TestATargetThatIsTakenMeanwhile(t *testing.T) {
 	t.Parallel()

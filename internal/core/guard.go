@@ -79,14 +79,14 @@ func takeItem(item string) (guard, error) {
 	if err != nil {
 		return guard{}, err
 	}
-	if err := g.waitAlone(item); err != nil {
+	if err := g.waitAlone(item, patience); err != nil {
 		g.Close()
 		return guard{}, err
 	}
 	return g, nil
 }
 
-func (g guard) waitAlone(item string) error {
+func (g guard) waitAlone(item string, timeout time.Duration) error {
 	for start := time.Now(); ; time.Sleep(50 * time.Millisecond) {
 		alone, err := g.lock(unix.LOCK_EX)
 		if err != nil || alone {
@@ -103,7 +103,7 @@ func (g guard) waitAlone(item string) error {
 		if err := unix.Flock(int(g.folder.Fd()), unix.LOCK_UN); err != nil {
 			return invalid(item, err)
 		}
-		if time.Since(start) > patience {
+		if time.Since(start) >= timeout {
 			return invalid(item, errors.New("another run of jeeves is still "+
 				"reading it, so try again when that is done"))
 		}
