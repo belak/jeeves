@@ -102,6 +102,21 @@ jeeves sync
 
 Sync `~/music-mp3` first, since only that one is read, and not the library that it is from.
 
+## Known issues
+
+These are rare, and not worth fixing until someone runs into them.
+
+- Some MP3 data is removed without being named in the review, such as play counts and
+  ratings (`POPM`), `PRIV`, and `GEOB`. The Go wrapper for TagLib doesn't report it, so
+  showing it needs a patch there.
+- A cover with the right image but the wrong image type, or one in a FLAC comment instead of
+  a picture block, isn't corrected. Some players may not show it.
+- A FLAC whose only picture is an icon without dimensions can't be imported if there is no
+  cover to replace it. `flac` refuses it, which only shows after the review.
+- A WAV or AIFF with more than 16 MiB of tags can't be imported, since `flac` refuses it.
+  This is usually a very large picture.
+- Albums named like `CON` or `NUL` get folders that Windows can't open.
+
 ## Development
 
 The Nix dev shell has every tool needed to build and test:
