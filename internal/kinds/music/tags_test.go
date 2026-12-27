@@ -20,6 +20,8 @@ func TestEveryFieldInFilesHasATag(t *testing.T) {
 	for _, field := range tagFields {
 		got = append(got, field.name)
 	}
+	slices.Sort(want)
+	slices.Sort(got)
 	assert.Equal(t, want, got)
 }
 
