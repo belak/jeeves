@@ -14,8 +14,12 @@ import (
 
 var crashes, flushes atomic.Int64
 
+// atCrashPoint is what a test in this process does at each crash point.
+var atCrashPoint = func() {}
+
 // crashPoint kills the process at the nth call, for JEEVES_CRASH_AT=n.
 func crashPoint() {
+	atCrashPoint()
 	n := crashes.Add(1)
 	if os.Getenv("JEEVES_CRASH_AT") == strconv.FormatInt(n, 10) {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
