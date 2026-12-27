@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -29,6 +30,22 @@ const (
 	// same.
 	maxPicture = 1<<24 - 1024
 )
+
+var _ core.Chooser = Kind{}
+
+// CheckChoice refuses a cover that the user chose if it can't be embedded.
+func (Kind) CheckChoice(content []byte) error {
+	_, err := picture.Baseline(content, coverSide, maxPicture)
+	return err
+}
+
+// AllowsChoice refuses to take a cover where each file keeps its own.
+func (Kind) AllowsChoice(settings core.Settings) error {
+	if settings[art] == trackArt {
+		return errors.New(`can't be the cover, since art is "track"`)
+	}
+	return nil
+}
 
 // covers works out the covers of one item.
 type covers struct {
@@ -73,9 +90,10 @@ func completeCovers(
 	}
 	slices.Sort(names)
 	original := ""
-	switch len(names) {
-	case 0:
-	case 1:
+	switch {
+	// The user's choice settles any problem with these.
+	case folder.Chosen != nil || len(names) == 0:
+	case len(names) == 1:
 		original = names[0]
 		data, err := readRegular(folder.Others[original])
 		if err == nil {
@@ -158,11 +176,17 @@ func (c *covers) album(item *core.Item, original string) error {
 		if err != nil {
 			return &core.OverridableError{Err: unreadable(original, err)}
 		}
-	} else {
+	} else if c.folder.Importing || !c.folder.Unavailable {
 		var err error
 		if made, ok, err = c.choose(held); err != nil {
 			return err
 		}
+		if c.folder.Unavailable {
+			c.retry()
+		}
+	} else {
+		// With a cover file, the archive would never be asked again.
+		ok = false
 	}
 	if !ok {
 		// Without a cover, any other pictures are better than none.
@@ -175,6 +199,28 @@ func (c *covers) album(item *core.Item, original string) error {
 	}
 	item.Fields[coverField] = made
 	return nil
+}
+
+// retry says how to ask the Cover Art Archive again after an import that
+// couldn't.
+func (c *covers) retry() {
+	if len(c.out.Files) == 0 {
+		c.warn("run `jeeves update` on the item to retry the download")
+		return
+	}
+	// Under another name, the cover still competes in its original size.
+	name := c.out.Files[0].Name
+	free := "front" + extension(name)
+	step := "rename the item's " + name + " to " + free
+	for other := range c.folder.Others {
+		if strings.EqualFold(other, free) &&
+			!slices.ContainsFunc(c.out.LeftOut, func(f core.NewFile) bool {
+				return f.Name == other
+			}) {
+			step = "move " + name + " out of the item"
+		}
+	}
+	c.warn("to retry the download, %s and run `jeeves update`", step)
 }
 
 // keep leaves a file's pictures as they are.
@@ -300,7 +346,8 @@ func frontCovers(file core.File) []core.Data {
 }
 
 // candidates are the cover file of a folder to import, other files named like
-// a cover, and the front covers that the media embeds, in that order.
+// a cover, the front covers that the media embeds, and the one that the
+// metadata source has, in that order.
 func (c *covers) candidates() []candidate {
 	var out []candidate
 	var names []string
@@ -354,21 +401,32 @@ func (c *covers) candidates() []candidate {
 			},
 		})
 	}
+	if offer := c.folder.Offered; offer != nil {
+		out = append(out, offered("the cover from "+offer.From, offer))
+	}
 	return out
 }
 
+func offered(from string, offer *core.Offer) candidate {
+	return candidate{from: from, short: offer.From, path: offer.From,
+		read: offer.Read}
+}
+
+type ranked struct {
+	info picture.Info
+	data core.Data
+	candidate
+}
+
 // choose makes the largest candidate that can be read the cover file, and
-// returns the copy of it to embed. The first one wins a tie. An import leaves
-// out the file it is made from, and the cover file that it replaces.
+// returns the copy of it to embed. The first one wins a tie, and the user's
+// choice always wins. An import leaves out the file it is made from, and the
+// cover file that it replaces.
 func (c *covers) choose(held func(core.Data) bool) (core.Data, bool, error) {
 	skipped := false
 	skip := func(from string, err error) {
 		c.warn("%s isn't used, since it can't be read: %v", from, err)
 		skipped = true
-	}
-	type ranked struct {
-		info picture.Info
-		candidate
 	}
 	var found []ranked
 	for _, each := range c.candidates() {
@@ -378,17 +436,35 @@ func (c *covers) choose(held func(core.Data) bool) (core.Data, bool, error) {
 			info, err = picture.Inspect(data)
 		}
 		if err != nil {
-			skip(each.from, err)
+			// What is wrong with a cover file that is replaced is said
+			// when it is left out.
+			if c.folder.Chosen == nil || !isCoverFile(each.file) {
+				skip(each.from, err)
+			}
 			continue
 		}
-		found = append(found, ranked{info, each})
+		found = append(found, ranked{info, described(data), each})
 	}
 	slices.SortStableFunc(found, func(a, b ranked) int {
 		return cmp.Compare(b.info.ShorterSide(), a.info.ShorterSide())
 	})
+	chosen := c.folder.Chosen
+	if chosen != nil {
+		data, err := chosen.Read()
+		var info picture.Info
+		if err == nil {
+			info, err = picture.Inspect(data)
+		}
+		if err != nil {
+			return core.Data{}, false, unreadable(chosen.From, err)
+		}
+		first := ranked{info, described(data), offered(chosen.From, chosen)}
+		first.file = chosenFile(chosen.Path, first.data.Hash, found)
+		found = slices.Insert(found, 0, first)
+	}
 
 	// Damage only shows when decoding, so the next largest may be needed.
-	for _, best := range found {
+	for n, best := range found {
 		data, err := best.read()
 		var made core.Data
 		var original core.ContentHash
@@ -404,6 +480,8 @@ func (c *covers) choose(held func(core.Data) bool) (core.Data, bool, error) {
 			best.info, err = picture.Inspect(data)
 		}
 		switch {
+		case err != nil && chosen != nil:
+			return made, false, unreadable(best.from, err)
 		case err != nil && isCoverFile(best.file):
 			// With art = "track", it isn't used.
 			return made, false, &core.OverridableError{
@@ -417,6 +495,7 @@ func (c *covers) choose(held func(core.Data) bool) (core.Data, bool, error) {
 				return made, false, err
 			}
 		}
+		c.out.Unused = unused(original, found[n+1:])
 		added := core.NewData(data,
 			picture.Describe(data)+", from "+best.short)
 		c.serve(added, again)
@@ -430,6 +509,48 @@ func (c *covers) choose(held func(core.Data) bool) (core.Data, bool, error) {
 	return core.Data{}, false, nil
 }
 
+// chosenFile is the name of the input's image that the user chose: that very
+// file, or else one that holds the same.
+func chosenFile(path string, hash core.ContentHash, found []ranked) string {
+	info, err := os.Stat(path)
+	same := func(r ranked) bool {
+		other, otherErr := os.Stat(r.path)
+		return err == nil && otherErr == nil && os.SameFile(info, other)
+	}
+	for _, matches := range []func(ranked) bool{
+		func(r ranked) bool { return r.path == path },
+		same,
+		func(r ranked) bool { return r.data.Hash == hash },
+	} {
+		for _, each := range found {
+			if each.file != "" && matches(each) {
+				return each.file
+			}
+		}
+	}
+	return ""
+}
+
+// unused lists the images that lost to the one with this hash, each once.
+func unused(chosen core.ContentHash, lost []ranked) []core.Unused {
+	var out []core.Unused
+	for _, each := range lost {
+		if each.data.Hash == chosen {
+			continue
+		}
+		at := slices.IndexFunc(out, func(u core.Unused) bool {
+			return u.Data.Hash == each.data.Hash
+		})
+		if at < 0 {
+			out = append(out, core.Unused{
+				Name: coverField, From: each.short, Data: each.data})
+		} else {
+			out[at].From += ", " + each.short
+		}
+	}
+	return out
+}
+
 // leaveOut keeps the input's cover file, and the file that was chosen, whose
 // content is kept, from being copied.
 func (c *covers) leaveOut(chosen string, kept []byte) error {
@@ -440,19 +561,30 @@ func (c *covers) leaveOut(chosen string, kept []byte) error {
 		}
 	}
 	slices.Sort(names)
+	by := "a larger image"
+	if c.folder.Chosen != nil {
+		by = "the chosen cover"
+	}
+	replaced := func(name string, err error) {
+		c.warn("%s can't be read, and is replaced by %s: %v", name, by, err)
+	}
 	for _, name := range names {
 		data := kept
 		if name != chosen {
 			var err error
-			if data, err = readRegular(c.folder.Others[name]); err != nil {
+			data, err = readRegular(c.folder.Others[name])
+			switch {
+			case c.folder.Chosen != nil && errors.Is(err, fs.ErrPermission):
+				replaced(name, fs.ErrPermission)
+				c.out.LeftOut = append(c.out.LeftOut, core.NewFile{
+					Name: name, Data: core.Data{Label: "unreadable"}})
+				continue
+			case err != nil:
 				return unreadable(name, err)
 			}
-		}
-		// Damage in a smaller one wasn't noticed yet.
-		if name != chosen {
+			// Damage in a smaller one wasn't noticed yet.
 			if _, err := picture.Baseline(data, coverSide, 0); err != nil {
-				c.warn("%s can't be read, and is replaced by a larger "+
-					"image: %v", name, err)
+				replaced(name, err)
 			}
 		}
 		c.out.LeftOut = append(c.out.LeftOut,
@@ -494,7 +626,8 @@ func (c *covers) copyOf(
 	}
 	if note, ok := c.folder.Cache.Recall(key); ok {
 		hash, label, _ := strings.Cut(note, " ")
-		known := core.Data{Hash: core.ContentHash(hash), Label: label}
+		known := core.Data{
+			Hash: core.ContentHash(hash), Label: label, Of: original}
 		if held(known) {
 			c.serve(known, checked(known))
 			c.copies[original] = known
@@ -506,6 +639,7 @@ func (c *covers) copyOf(
 		return core.Data{}, err
 	}
 	made := described(data)
+	made.Of = original
 	c.folder.Cache.Note(key, string(made.Hash)+" "+made.Label)
 	c.serve(made, checked(made))
 	c.copies[original] = made

@@ -21,6 +21,11 @@ type Plan struct {
 	Unmanaged []string
 	// Warnings are about what the changes don't settle.
 	Warnings []string
+	// Unused is what lost to a file that is added.
+	Unused []Unused
+
+	// asked is what the metadata source gave for this plan.
+	asked asked
 
 	// content has the bytes of the Data that the changes add.
 	content Content
@@ -123,12 +128,14 @@ func (l *Library) Plan(item string) (*Plan, error) {
 
 // plan does the work of Plan for a caller that has the item's guard.
 func (l *Library) plan(item string) (*Plan, error) {
-	return l.planWith(item, nil)
+	return l.planWith(item, nil, asked{})
 }
 
 // planWith plans as if the item's lockfile and overrides were after, unless
-// that is nil.
-func (l *Library) planWith(item string, after *texts) (*Plan, error) {
+// that is nil, with what the metadata source gave, if it was asked.
+func (l *Library) planWith(
+	item string, after *texts, got asked,
+) (*Plan, error) {
 	folder := filepath.Join(l.Root, item)
 	if err := checkInterrupted(folder, item); err != nil {
 		return nil, err
@@ -178,6 +185,7 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 	settings := schema.settings(l.normalize, overridden.normalize)
 	completion, err := l.complete(&desired, item, audio, Folder{
 		Current: current.Files, Paths: paths, Others: others,
+		Offered: got.offer, Unavailable: got.err != nil,
 	}, settings)
 	if err != nil {
 		return nil, err
@@ -191,6 +199,8 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 		Item:     item,
 		Changes:  changes,
 		Warnings: completion.Warnings,
+		Unused:   completion.Unused,
+		asked:    got,
 		content:  completion.Content,
 		texts:    read,
 		after:    after,

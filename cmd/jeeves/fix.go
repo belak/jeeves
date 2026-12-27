@@ -44,8 +44,10 @@ func (a *app) fix(o options) (bool, error) {
 	for _, plan := range plans {
 		total += len(plan.Changes)
 		fmt.Fprintln(a.stdout, core.Render(
-			library.Kind.Schema(), plan.Item, plan.Changes, o.all))
+			library.Kind.Schema(), plan.Item, plan.Changes, plan.Unused, o.all))
+		a.draw(plan)
 	}
+	fmt.Fprint(a.stdout, a.previews.Rest())
 	switch {
 	case len(plans) == 0:
 		fmt.Fprintln(a.stdout, "no changes")

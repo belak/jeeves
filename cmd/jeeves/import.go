@@ -20,6 +20,20 @@ func (a *app) importItem(o options) (bool, error) {
 		return false, err
 	}
 	library.Progress = a.progress.show
+	// Checked before anything else.
+	var cover *core.Offer
+	if o.cover != "" {
+		editable := !o.dryRun && !o.yes && a.isTerminal()
+		chooser, ok := library.Kind.(core.Chooser)
+		if !ok {
+			return false, fmt.Errorf("%s: this kind of library has no covers",
+				core.Escape(o.cover))
+		}
+		cover, err = library.ReadChoice(chooser, o.cover, editable)
+		if err != nil {
+			return false, err
+		}
+	}
 	source, err := library.Source()
 	if err != nil {
 		return false, err
@@ -34,6 +48,7 @@ func (a *app) importItem(o options) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	input.Choose(cover)
 
 	keep := o.keepTags
 	if !keep && id == "" {
@@ -150,7 +165,7 @@ func (a *app) review(
 		if o.dryRun {
 			return true, nil
 		}
-		changed, done, err := a.agree(o, draft)
+		changed, done, err := a.agree(o, draft, plan)
 		if err != nil {
 			return false, a.keepEdits(draft, err)
 		}
@@ -178,7 +193,7 @@ func (a *app) review(
 // agree asks about an import that was shown. changed means that the overrides
 // were edited, and done that the answer was no.
 func (a *app) agree(
-	o options, draft *core.Draft,
+	o options, draft *core.Draft, plan *core.Import,
 ) (changed, done bool, err error) {
 	if o.yes {
 		return false, false, nil
@@ -192,6 +207,10 @@ func (a *app) agree(
 			return false, false, nil
 		case no:
 			fmt.Fprintln(a.stdout, "nothing was changed")
+			if o.cover == "" && plan.AddsFiles() {
+				fmt.Fprintln(a.stdout,
+					"help: choose another cover with --cover FILE")
+			}
 			if draft.Edited() {
 				if err := a.hold(draft.Overrides); err != nil {
 					return false, false, err
@@ -275,9 +294,11 @@ func (a *app) show(o options, library *core.Library, plan *core.Import) {
 		warn("no file for " + strings.Join(keys, ", "))
 	}
 	fmt.Fprintln(a.stdout, core.Render(
-		library.Kind.Schema(), plan.Target, plan.Changes, o.all))
+		library.Kind.Schema(), plan.Target, plan.Changes, plan.Unused, o.all))
 	a.encodes(plan.Converted, "converted to FLAC")
 	a.encodes(plan.Compressed, "recompressed")
+	a.progress.clear()
+	fmt.Fprint(a.stdout, a.previews.Import(plan), a.previews.Rest())
 }
 
 // encodes says how many files an import will encode, and how.

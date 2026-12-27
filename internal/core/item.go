@@ -26,12 +26,14 @@ type (
 type Data struct {
 	Hash  ContentHash
 	Label string // what a review shows, such as "600x600 JPEG, 81234 bytes"
+	// Of is set on a copy, to the hash of what it looks the same as.
+	Of ContentHash
 }
 
 // NewData describes content.
 func NewData(content []byte, label string) Data {
 	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(content))
-	return Data{ContentHash(hash), label}
+	return Data{Hash: ContentHash(hash), Label: label}
 }
 
 func (t Text) empty() bool { return t == "" }

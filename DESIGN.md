@@ -732,7 +732,8 @@ replaces.
     Cover Art Archive's. The named image stays where it is.
   - On `import`, the input's `cover.jpg` or `cover.png` is only the first of these,
     so a larger image replaces it. The input's cover file and the image that is
-    chosen aren't copied, only written as the new cover file. Other images are
+    chosen aren't copied, only written as the new cover file. A folder with that name
+    is an error, even with `--cover`. Other images are
     copied like any other file.
   - `import --cover FILE` wins over all of these, so problems with the input's
     cover files are only warnings then. If the file is one of the images above,
@@ -756,7 +757,7 @@ replaces.
     both, also in an input. The exception is a damaged one in an input that has
     readable dimensions and loses to a larger image: it is replaced, with a
     warning.
-  - If the archive can't be asked, or its image can't be stored until approval,
+  - If the archive can't be asked, or its image can't be read or stored until approval,
     `update` leaves the item's pictures alone and makes no cover file, since it
     would never ask again with one. `import` chooses from the rest, and says how to
     retry: rename the cover file to something like `front.jpg`, so that it still
@@ -797,7 +798,8 @@ changes. After that it stays settled.
 - An MP3 of a hidden track 0 gets track number 0, which turnip can't write.
 - MusicBrainz dates with unknown parts keep the known start: `1988-??-02` becomes
   `1988`, and `????-03-05` is left out. Turnip writes them as they are.
-- The largest cover has the longest shorter side, not the most pixels. `fix` never
+- The largest cover has the longest shorter side, not the most pixels, and every front
+  cover in a file competes, not only the first. `fix` never
   asks the Cover Art Archive.
 - A damaged cover file is an error, even if it could be embedded as it is.
 - `import` keeps every recompressed FLAC, even a larger one, and `fix` never
@@ -1000,7 +1002,9 @@ write the files, save their new hashes, then rename them. New files come first
 because a cover file can hold what writing the others removes from them, or a
 download that `fix` couldn't get again. After a crash, `fix` carries on from the
 new lockfile if that was saved. If only the new files were added, they sit beside
-the old lockfile, and running the same command again finishes the job. After
+the old lockfile, and running the same command again finishes the job. If that was
+`update` and the metadata is the same, `fix` does, since the item has its cover file
+now. After
 `update --metadata`, `fix` would embed the new release's cover in the old one's
 files instead. Writing music tags doesn't change the hashes, so there is nothing
 to save for music. `rm` deletes the files first and changes the lockfile last, so

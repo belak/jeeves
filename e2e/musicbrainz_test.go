@@ -59,6 +59,9 @@ type server struct {
 	lookups map[string]answer
 	// merged releases redirect to others.
 	merged map[string]string
+	// covers is what the Cover Art Archive answers, by path below /caa/.
+	covers      map[string]http.HandlerFunc
+	coversAsked []string
 }
 
 type answer struct {
@@ -75,6 +78,7 @@ func newServer(t *testing.T) *server {
 		},
 		lookups: map[string]answer{},
 		merged:  map[string]string{},
+		covers:  map[string]http.HandlerFunc{},
 	}
 	fake := httptest.NewServer(http.HandlerFunc(s.answer))
 	t.Cleanup(fake.Close)
@@ -84,8 +88,25 @@ func newServer(t *testing.T) *server {
 
 func (s *server) answer(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
 	agent := "jeeves/0.1.0 ( https://github.com/belak/jeeves )"
+	if path, ok := strings.CutPrefix(r.URL.Path, "/caa/"); ok {
+		s.coversAsked = append(s.coversAsked, path)
+		if h, ok := s.covers[path]; ok && r.UserAgent() == agent {
+			// One can hang, which mustn't stop the others.
+			s.mu.Unlock()
+			locked = false
+			h(w, r)
+		} else {
+			http.NotFound(w, r)
+		}
+		return
+	}
 	if r.UserAgent() != agent || r.URL.Query().Get("fmt") != "json" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -145,13 +166,19 @@ func (s *server) requests() []string {
 	return out
 }
 
-func (s *server) env() string {
-	return "JEEVES_MUSICBRAINZ_URL=" + s.url + "/ws/2"
+// envs point jeeves at this server.
+func (s *server) envs() []string {
+	return []string{
+		"JEEVES_MUSICBRAINZ_URL=" + s.url + "/ws/2",
+		"JEEVES_COVERART_URL=" + s.url + "/caa",
+	}
 }
 
 // command runs jeeves in a library, using this server.
 func (s *server) command(l library, args ...string) *exec.Cmd {
-	return l.env(s.env(), args...)
+	cmd := l.env(s.envs()[0], args...)
+	cmd.Env = append(cmd.Env, s.envs()[1:]...)
+	return cmd
 }
 
 // run returns what a command printed, and fails the test if it failed.
@@ -200,7 +227,7 @@ func (s *server) typedCode(
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", append(script, args...)...)
-	cmd.Env = append(os.Environ(), s.env(), "TERM=dumb")
+	cmd.Env = append(append(os.Environ(), s.envs()...), "TERM=dumb")
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.Output()
 	var exit *exec.ExitError

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Update is new metadata for an item, for review.
@@ -94,10 +95,23 @@ func (l *Library) Update(item, id string) (*Update, error) {
 	sameID := func(a, b lockEntry) bool {
 		return a.table["metadata_id"] == b.table["metadata_id"]
 	}
-	if new.metadata == raw.metadata &&
+	same := new.metadata == raw.metadata &&
 		reflect.DeepEqual(newLocked.item, locked.item) &&
-		slices.EqualFunc(raw.files, new.files, sameID) {
-		return out, nil
+		slices.EqualFunc(raw.files, new.files, sameID)
+	got, err := l.askFor(item, locked.item, o, entry.ID)
+	if err != nil {
+		return nil, err
+	}
+	if got.err != nil {
+		out.Warnings = append(out.Warnings, got.err.Error(),
+			"run `jeeves update` again to retry the download")
+	}
+	// The same metadata only matters if there is something new to add.
+	if same {
+		if got.offer == nil {
+			return out, nil
+		}
+		return out, l.offerOnly(out, item, before, got)
 	}
 	year, month, day := time.Now().UTC().Date()
 	new.fetched = toml.LocalDate{Year: year, Month: int(month), Day: day}
@@ -120,18 +134,10 @@ func (l *Library) Update(item, id string) (*Update, error) {
 		}
 	}
 
-	g, err := shareItem(folder)
+	out.Plan, err = l.planRead(item, before,
+		&texts{lock: new.encode(l.Kind.Schema()), overrides: text}, got)
 	if err != nil {
 		return nil, err
-	}
-	defer g.Close()
-	out.Plan, err = l.planWith(item,
-		&texts{lock: new.encode(l.Kind.Schema()), overrides: text})
-	if err != nil {
-		return nil, err
-	}
-	if !out.Plan.texts.equal(before) {
-		return nil, &ChangedError{item}
 	}
 	if entry.ID == raw.metadata {
 		return out, nil
@@ -158,6 +164,71 @@ func (l *Library) Update(item, id string) (*Update, error) {
 		}
 	}
 	return out, nil
+}
+
+// askFor asks a source for more than the entry's values, if the item could use
+// it.
+func (l *Library) askFor(
+	item string, locked Item, o overrides, id string,
+) (asked, error) {
+	supplier, ok := l.Kind.(Supplier)
+	if !ok {
+		return asked{}, nil
+	}
+	others, err := list(filepath.Join(l.Root, item))
+	if err != nil {
+		return asked{}, err
+	}
+	for _, file := range locked.Files {
+		delete(others, norm.NFC.String(file.Name))
+	}
+	settings := l.Kind.Schema().settings(l.normalize, o.normalize)
+	if !supplier.Wants(Folder{Others: others}, settings) {
+		return asked{}, nil
+	}
+	l.progress("downloading for " + escape(item))
+	return l.ask(supplier, id), nil
+}
+
+// offerOnly plans for an item whose metadata is the same. It is only touched if
+// that adds a file.
+func (l *Library) offerOnly(
+	out *Update, item string, before texts, got asked,
+) error {
+	plan, err := l.planRead(item, before, nil, got)
+	if err != nil {
+		return err
+	}
+	adds := slices.ContainsFunc(plan.Changes, func(c Change) bool {
+		_, ok := c.(Add)
+		return ok
+	})
+	if adds {
+		out.Plan = plan
+	} else {
+		out.Warnings = append(out.Warnings, plan.Warnings...)
+	}
+	return nil
+}
+
+// planRead plans with the guard held, and refuses texts that changed since
+// they were read.
+func (l *Library) planRead(
+	item string, before texts, after *texts, got asked,
+) (*Plan, error) {
+	g, err := shareItem(filepath.Join(l.Root, item))
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	plan, err := l.planWith(item, after, got)
+	if err != nil {
+		return nil, err
+	}
+	if !plan.texts.equal(before) {
+		return nil, &ChangedError{item}
+	}
+	return plan, nil
 }
 
 // matchParts finds the part that each file is: the one it was before, or else

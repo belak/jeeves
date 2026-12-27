@@ -4,6 +4,7 @@ package music
 
 import (
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -16,3 +17,17 @@ func mbServer() (string, time.Duration, error) {
 	}
 	return "https://musicbrainz.org/ws/2", time.Second, nil
 }
+
+// caaServer returns where the Cover Art Archive is. A unit test doesn't get it.
+func caaServer() (string, error) {
+	if testing.Testing() {
+		return "", errors.New("tests can't use the real Cover Art Archive")
+	}
+	return "https://coverartarchive.org", nil
+}
+
+// caaAllows says whether the archive can send a request there.
+func caaAllows(*url.URL) bool { return true }
+
+// caaTimeout is how long a download can take.
+func caaTimeout(within time.Duration) time.Duration { return within }

@@ -50,7 +50,9 @@ func (a *app) edit(o options) (bool, error) {
 		fmt.Fprintln(a.stdout, "no changes to the files")
 	} else {
 		fmt.Fprintln(a.stdout, core.Render(
-			library.Kind.Schema(), plan.Item, plan.Changes, o.all))
+			library.Kind.Schema(), plan.Item, plan.Changes, plan.Unused, o.all))
+		a.draw(plan)
+		fmt.Fprint(a.stdout, a.previews.Rest())
 	}
 	if o.dryRun {
 		a.sayKept(a.editor)

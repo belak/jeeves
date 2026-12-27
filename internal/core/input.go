@@ -23,7 +23,12 @@ type Input struct {
 	hidden []string
 	// warnings are about single files.
 	warnings []string
+	// chosen is what the user chose for the new item, if anything.
+	chosen *Offer
 }
+
+// Choose makes what ReadChoice returned part of the input.
+func (in *Input) Choose(chosen *Offer) { in.chosen = chosen }
 
 // inputMedia is what core needs to know of a file besides its fields.
 type inputMedia struct {
@@ -125,13 +130,8 @@ func (l *Library) checkPlace(dir string) error {
 			}
 		}
 	}
-	for above := dir; ; above = filepath.Dir(above) {
-		if err := refuseSynced(above); err != nil {
-			return err
-		}
-		if above == filepath.Dir(above) {
-			break
-		}
+	if err := refuseSyncedAbove(dir); err != nil {
+		return err
 	}
 	info, err := os.Stat(dir)
 	switch {
@@ -145,6 +145,19 @@ func (l *Library) checkPlace(dir string) error {
 		return invalid(dir, errors.New("holds the library"))
 	}
 	return nil
+}
+
+// refuseSyncedAbove refuses what is in a synced library. The path must be
+// resolved.
+func refuseSyncedAbove(dir string) error {
+	for above := dir; ; above = filepath.Dir(above) {
+		if err := refuseSynced(above); err != nil {
+			return err
+		}
+		if above == filepath.Dir(above) {
+			return nil
+		}
+	}
 }
 
 // refuseSynced refuses the root of a synced library, even one whose settings

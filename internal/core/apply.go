@@ -22,7 +22,7 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 	}
 	defer g.Close()
 
-	now, err := l.planWith(approved.Item, approved.after)
+	now, err := l.planWith(approved.Item, approved.after, approved.asked)
 	if err != nil {
 		return "", err
 	}

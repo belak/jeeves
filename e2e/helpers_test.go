@@ -34,10 +34,14 @@ func runMain(m *testing.M) int {
 		panic(err)
 	}
 
-	// Nor the real MusicBrainz, whatever a test forgets.
+	// Nor the real services, whatever a test forgets.
 	dead := "http://127.0.0.1:1"
-	if err := os.Setenv("JEEVES_MUSICBRAINZ_URL", dead); err != nil {
-		panic(err)
+	for _, name := range []string{
+		"JEEVES_MUSICBRAINZ_URL", "JEEVES_COVERART_URL",
+	} {
+		if err := os.Setenv(name, dead); err != nil {
+			panic(err)
+		}
 	}
 
 	jeeves = filepath.Join(dir, "jeeves")

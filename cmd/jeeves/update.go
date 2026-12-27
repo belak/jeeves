@@ -60,11 +60,14 @@ func (a *app) update(o options) (bool, error) {
 				core.Printable(plan.Item))
 		} else {
 			fmt.Fprint(a.stdout, core.Render(
-				library.Kind.Schema(), plan.Item, plan.Changes, o.all))
+				library.Kind.Schema(), plan.Item, plan.Changes, plan.Unused,
+				o.all))
 		}
 		fmt.Fprintln(a.stdout, core.RenderMasked(update.Masked))
+		a.draw(plan)
 		plans = append(plans, plan)
 	}
+	fmt.Fprint(a.stdout, a.previews.Rest())
 	if len(plans) == 0 {
 		fmt.Fprintln(a.stdout, "no changes")
 		return ok, nil

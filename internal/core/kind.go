@@ -64,6 +64,12 @@ type Folder struct {
 	// Importing is set for the folder of an input.
 	Importing bool
 	Cache     Notes
+	// Chosen is what the user chose for an import, if anything.
+	Chosen *Offer
+	// Offered is what the metadata source has, if it was asked. Unavailable
+	// means that it was, but nothing could be got.
+	Offered     *Offer
+	Unavailable bool
 }
 
 // Notes remembers what is slow to work out. Losing them only costs time.
@@ -77,10 +83,19 @@ type Completion struct {
 	// Files are to be added to the folder.
 	Files []NewFile
 	// LeftOut are files of an input that aren't copied.
-	LeftOut  []NewFile
+	LeftOut []NewFile
+	// Unused is what lost to one of the Files, best first.
+	Unused   []Unused
 	Warnings []string
 	// Content has the bytes of the Data in Files and in the fields it set.
 	Content Content
+}
+
+// Unused is content that lost to what an item gets.
+type Unused struct {
+	Name string // what it would have been, such as "cover"
+	From string
+	Data Data
 }
 
 // NewFile is a file in an item's folder.

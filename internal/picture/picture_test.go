@@ -397,3 +397,26 @@ func TestAVeryNarrowImageIsNotScaled(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "pixels are too many to decode")
 }
+
+func TestThumbnailsAreSmallUprightPNGs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		data []byte
+		want [2]int
+	}{
+		{asJPEG(t, gradient(1200, 600)), [2]int{480, 240}},
+		{asPNG(t, gradient(30, 20)), [2]int{30, 20}},
+		// Orientation 6 is on its side.
+		{oriented(asJPEG(t, gradient(40, 20)), 6), [2]int{20, 40}},
+	} {
+		small, width, height, err := Thumbnail(c.data, 480)
+		assert.NoError(t, err)
+		info, err := Inspect(small)
+		assert.NoError(t, err)
+		assert.Equal(t, PNG, info.Format)
+		assert.Equal(t, c.want, [2]int{width, height})
+		assert.Equal(t, c.want, [2]int{info.Width, info.Height})
+	}
+	_, _, _, err := Thumbnail([]byte("\x1b[31m"), 480)
+	assert.Error(t, err)
+}

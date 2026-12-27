@@ -29,7 +29,7 @@ func TestCopiesOfAValueAreNotLost(t *testing.T) {
 		{"gain", List{"-1 dB", "-3 dB"}, "-2 dB", true},
 	} {
 		change := Set{File: "1", Field: c.field, Before: c.before, After: c.after}
-		out := Render(schema, "item", []Change{change}, false)
+		out := Render(schema, "item", []Change{change}, nil, false)
 		assert.NotEqual(t, c.shown, contains(out, "not shown"), "%s", out)
 		assert.Equal(t, c.shown, contains(out, c.field), "%s", out)
 	}
@@ -49,7 +49,7 @@ func TestRenderingGroupsFiles(t *testing.T) {
 		Drop{File: "1\x07", Name: "K\x1b", Value: Text("v\nw")},
 		Rename{File: "1", From: "a", To: "b"},
 		Rename{From: "c", To: "d"},
-	}, false)
+	}, nil, false)
 	assert.Equal(t, `a
       b
   album:

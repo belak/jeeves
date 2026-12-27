@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	"go.senan.xyz/taglib"
 
@@ -312,7 +313,8 @@ func writeMP3(
 	if err := os.WriteFile(path, original.audio, 0o600); err != nil {
 		return err
 	}
-	if err := taglib.WriteTags(path, tags, taglib.Clear); err != nil {
+	given, number := zeroNumber(tags)
+	if err := taglib.WriteTags(path, given, taglib.Clear); err != nil {
 		return fmt.Errorf("writing tags: %w", err)
 	}
 	for i, p := range pictures {
@@ -330,11 +332,42 @@ func writeMP3(
 	if written.front != 1 || written.id3v2[0][3] != 4 {
 		return errors.New("its tags weren't written")
 	}
+	if number != "" {
+		if err := restoreZero(written.id3v2[0], number); err != nil {
+			return err
+		}
+	}
 	out := slices.Concat(written.id3v2[0], original.audio)
 	if err := os.WriteFile(path, out, 0o600); err != nil {
 		return err
 	}
 	return checkMP3(path, original.audio, pictures)
+}
+
+// zeroNumber works around TagLib not writing a track number that starts with
+// 0, as that of a hidden track does. It returns tags with a 1 there instead,
+// and the number that was replaced, if any.
+func zeroNumber(tags map[string][]string) (map[string][]string, string) {
+	values := tags["TRACKNUMBER"]
+	if len(values) != 1 || !strings.HasPrefix(values[0], "0") {
+		return tags, ""
+	}
+	out := maps.Clone(tags)
+	out["TRACKNUMBER"] = []string{"1" + values[0][1:]}
+	return out, "1" + values[0][1:]
+}
+
+// restoreZero puts the 0 back in the frame that TagLib wrote with number.
+func restoreZero(tag []byte, number string) error {
+	// The name, size, flags, and UTF-8 of an ID3v2.4 text frame.
+	frame := append([]byte{'T', 'R', 'C', 'K',
+		0, 0, 0, byte(len(number) + 1), 0, 0, 3}, number...)
+	at := bytes.Index(tag, frame)
+	if at < 0 || bytes.Count(tag, frame) != 1 {
+		return errors.New("its track number wasn't written")
+	}
+	tag[at+len(frame)-len(number)] = '0'
+	return nil
 }
 
 // checkMP3 reads a written file back, and compares the audio and pictures.

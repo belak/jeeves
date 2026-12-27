@@ -545,7 +545,7 @@ func TestImportUsage(t *testing.T) {
 func TestATargetThatIsTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	l, s := rip(t), newServer(t)
-	meanwhile := s.env() + " " + jeeves + " -C '" + l.root +
+	meanwhile := strings.Join(s.envs(), " ") + " " + jeeves + " -C '" + l.root +
 		"' import --yes --metadata " + releaseID + " '" + l.path("../rip") + "'"
 	out := s.typed(l, meanwhile, "y\n",
 		"import", "--metadata", releaseID, "../rip")

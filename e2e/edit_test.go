@@ -481,7 +481,7 @@ func TestAKillWhileUpdatingIsRecoveredFrom(t *testing.T) {
 		l.write(target+"/.jeeves/overrides.toml", old)
 		l.fix(".")
 		s.set(releaseID, updated)
-		killed := l.crash(at, []string{s.env()}, "update", "--yes")
+		killed := l.crash(at, s.envs(), "update", "--yes")
 		text := l.read(albumOf(t, l) + "/.jeeves/overrides.toml")
 		if strings.Contains(text, "date") {
 			assert.Equal(t, old, text, "%d", at)
@@ -516,7 +516,7 @@ func TestAKillWhileSwitchingReleasesIsRecoveredFrom(t *testing.T) {
 		l := imported(t, s)
 		s.run(l, "rm", "--yes", target+"/2.01. Third.flac")
 		l.yes()
-		killed := l.crash(at, []string{s.env()}, switching...)
+		killed := l.crash(at, s.envs(), switching...)
 		saved := strings.Contains(
 			l.read(albumOf(t, l)+"/.jeeves/lock.toml"), otherID)
 		l.yes()

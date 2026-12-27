@@ -91,7 +91,7 @@ func (e *Edit) Plan(saved []byte) (*Plan, error) {
 	}
 	defer g.Close()
 	plan, err := e.library.planWith(
-		e.item, &texts{lock: e.before.lock, overrides: text})
+		e.item, &texts{lock: e.before.lock, overrides: text}, asked{})
 	if err != nil {
 		return nil, err
 	}

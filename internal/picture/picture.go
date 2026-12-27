@@ -136,29 +136,12 @@ func Describe(data []byte) string {
 // as it is. Anything else is encoded again, upright, and on black where it is
 // transparent. An image is never scaled up.
 func Baseline(data []byte, most, maxBytes int) ([]byte, error) {
-	info, err := Inspect(data)
-	if err != nil {
-		return nil, err
-	}
-	need := memory(info, most)
-	if need > maxDecoded {
-		return nil, fmt.Errorf("%dx%d pixels are too many to decode",
-			info.Width, info.Height)
-	}
-	if need > largeDecode {
-		large.Lock()
-		defer large.Unlock()
-	}
 	// Decoded even if it is used as it is, to find damage.
-	var img image.Image
-	if info.Format == PNG {
-		img, err = png.Decode(bytes.NewReader(data))
-	} else {
-		img, err = jpeg.Decode(bytes.NewReader(data))
-	}
+	info, img, done, err := decode(data, most)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	if info.Format == JPEG && frame(data) == 0xc0 &&
 		max(info.Width, info.Height) <= most &&
 		(maxBytes == 0 || len(data) <= maxBytes) {
@@ -171,6 +154,53 @@ func Baseline(data []byte, most, maxBytes int) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// Thumbnail returns an upright PNG of an image with no side over most, and its
+// width and height.
+func Thumbnail(data []byte, most int) ([]byte, int, int, error) {
+	_, img, done, err := decode(data, most)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer done()
+	var out bytes.Buffer
+	upright := turn(fit(img, most), orientation(data))
+	if err := png.Encode(&out, upright); err != nil {
+		return nil, 0, 0, err
+	}
+	size := upright.Bounds()
+	return out.Bytes(), size.Dx(), size.Dy(), nil
+}
+
+// decode reads an image that is to be scaled to most, within the memory limit.
+// done has to be called once it isn't needed.
+func decode(data []byte, most int) (Info, image.Image, func(), error) {
+	info, err := Inspect(data)
+	if err != nil {
+		return info, nil, nil, err
+	}
+	need := memory(info, most)
+	if need > maxDecoded {
+		return info, nil, nil, fmt.Errorf("%dx%d pixels are too many to decode",
+			info.Width, info.Height)
+	}
+	done := func() {}
+	if need > largeDecode {
+		large.Lock()
+		done = large.Unlock
+	}
+	var img image.Image
+	if info.Format == PNG {
+		img, err = png.Decode(bytes.NewReader(data))
+	} else {
+		img, err = jpeg.Decode(bytes.NewReader(data))
+	}
+	if err != nil {
+		done()
+		return info, nil, nil, err
+	}
+	return info, img, done, nil
 }
 
 // memory is how much decoding and scaling an image holds at once, or more than

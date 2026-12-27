@@ -45,7 +45,9 @@ type Draft struct {
 	// Overrides is the text of the new item's overrides.toml, or nil.
 	Overrides []byte
 
-	edited   bool
+	edited bool
+	// asked is what the metadata source gave, once it was asked.
+	asked    *asked
 	lengths  []LengthGap
 	absent   []FileKey
 	warnings []string
@@ -66,6 +68,8 @@ type Import struct {
 	Lengths  []LengthGap
 	Absent   []FileKey // parts of the entry that no file is
 	Warnings []string
+	// Unused is what lost to a file that is added.
+	Unused []Unused
 
 	library   *Library
 	input     *Input
@@ -362,9 +366,16 @@ func (d *Draft) Plan() (*Import, error) {
 	for _, name := range beside {
 		others[name] = d.input.path(name)
 	}
-	added, err := l.complete(&desired, d.input.dir, audio, Folder{
+	settings := schema.settings(l.normalize, o.normalize)
+	folder := Folder{
 		Current: current.Files, Paths: paths, Others: others, Importing: true,
-	}, schema.settings(l.normalize, o.normalize))
+		Chosen: d.input.chosen,
+	}
+	got, err := d.ask(&folder, settings)
+	if err != nil {
+		return nil, err
+	}
+	added, err := l.complete(&desired, d.input.dir, audio, folder, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -386,6 +397,9 @@ func (d *Draft) Plan() (*Import, error) {
 		warnings = append(warnings, "not copied, since it is hidden: "+name)
 	}
 	warnings = append(warnings, d.input.warnings...)
+	if got.err != nil {
+		warnings = append(warnings, got.err.Error())
+	}
 	warnings = append(warnings, added.Warnings...)
 	found, _ := l.recall(audio)
 	out := &Import{
@@ -396,6 +410,7 @@ func (d *Draft) Plan() (*Import, error) {
 		Lengths:   d.lengths,
 		Absent:    d.absent,
 		Warnings:  append(warnings, d.warnings...),
+		Unused:    added.Unused,
 		library:   l,
 		input:     d.input,
 		lock:      d.lock,
@@ -413,6 +428,31 @@ func (d *Draft) Plan() (*Import, error) {
 		}
 	}
 	return out, nil
+}
+
+// ask fills in what the metadata source has for the new item. It is asked at
+// most once, and only if the settings need it and the user chose nothing.
+func (d *Draft) ask(folder *Folder, settings Settings) (asked, error) {
+	l := d.library
+	if chooser, ok := l.Kind.(Chooser); ok && folder.Chosen != nil {
+		if err := chooser.AllowsChoice(settings); err != nil {
+			return asked{},
+				&OverridableError{invalid(folder.Chosen.From, err)}
+		}
+	}
+	supplier, ok := l.Kind.(Supplier)
+	if !ok || folder.Chosen != nil || d.lock.metadata == noMetadata ||
+		!supplier.Wants(*folder, settings) {
+		return asked{}, nil
+	}
+	if d.asked == nil {
+		l.progress("downloading")
+		got := l.ask(supplier, d.lock.metadata)
+		d.asked = &got
+	}
+	folder.Offered = d.asked.offer
+	folder.Unavailable = d.asked.err != nil
+	return *d.asked, nil
 }
 
 // holdsFile says whether files has one with this name and content.
@@ -984,3 +1024,7 @@ func flushFolders(root string) error {
 			return flush(path)
 		})
 }
+
+// AddsFiles says whether the import writes files besides the input's, such as
+// a cover file.
+func (i *Import) AddsFiles() bool { return len(i.added.Files) > 0 }

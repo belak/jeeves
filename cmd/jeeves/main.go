@@ -27,7 +27,8 @@ const usage = `usage: jeeves [-C DIR] COMMAND
                   list the items that are out of date
   fix [--dry-run|--yes] [--all] [PATH...]
                   make files match their lockfile and overrides
-  import [--metadata ID] [--keep-tags] [--dry-run|--yes] [--all] INPUT
+  import [--metadata ID] [--keep-tags] [--cover FILE] [--dry-run|--yes]
+         [--all] INPUT
                   add a folder of files to the library
 
   edit [--dry-run|--yes] [--all] [ITEM]
@@ -45,6 +46,8 @@ const usage = `usage: jeeves [-C DIR] COMMAND
              the release to use, as an ID or URL
   --keep-tags
              use no release, and keep the files' tags as overrides
+  --cover FILE
+             the JPEG or PNG to use as the cover
 `
 
 func main() {
@@ -57,6 +60,7 @@ type options struct {
 	all          bool
 	keepTags     bool
 	metadata     string
+	cover        string
 	// args is the kind for init, the input for import, the files for rm, and
 	// otherwise the paths to look in.
 	args []string
@@ -92,6 +96,13 @@ func parse(args []string) (options, error) {
 	case "fix", "import", "edit", "update", "rm":
 		if o.command == "import" {
 			set.BoolVar(&o.keepTags, "keep-tags", false, "")
+			set.Func("cover", "", func(file string) error {
+				if file == "" {
+					return errors.New("empty file name")
+				}
+				o.cover = file
+				return nil
+			})
 		}
 		if o.command == "import" || o.command == "update" {
 			set.Func("metadata", "", func(id string) error {
@@ -159,6 +170,7 @@ type app struct {
 	lines          *bufio.Reader // of stdin, once something is asked
 	editor         *editor       // holds text that isn't saved yet
 	progress       *progress
+	previews       *core.Previews // nil if the terminal can't draw
 }
 
 func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
@@ -172,7 +184,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return 2
 	}
 	a := &app{stdin: stdin, stdout: stdout, stderr: stderr,
-		progress: newProgress(stderr)}
+		progress: newProgress(stderr), previews: newPreviews(stdout)}
 	ok, err := a.run(o)
 	a.progress.clear()
 	if err != nil {

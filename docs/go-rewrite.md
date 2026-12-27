@@ -56,16 +56,16 @@ its code, and tick it here with anything the next session has to know.
   - Hashing a FLAC without an MD5 needs `/dev/fd`, which was only tried on macOS.
   - TagLib is the only library for ID3v2. Kaleb accepted that frames its Go wrapper
     doesn't report, such as `POPM`, `PRIV`, and `GEOB`, are removed without being shown.
-- [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
+- [x] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.
-  - Done: loudness, compressing, converting, and covers from local files. Left: the Cover
-    Art Archive, `--cover`, the list of covers that lost, and previews.
+  - A FLAC with neither an MD5 nor a length is imported with a warning, since what is
+    missing from it can't be known.
   - A cover that is right but has the wrong image type, or sits in a FLAC comment, is left
     as it is. A FLAC whose only picture is an icon without dimensions fails to import after
     approval, since `flac` refuses it. Both are rare, and Kaleb should hear of them.
-  - A FLAC with neither an MD5 nor a length is imported with a warning, since what is
-    missing from it can't be known.
+  - TagLib doesn't write a track number that starts with 0, so `writeMP3` gives it a 1 and
+    changes that byte. `sync` needs this for `0/12` too.
 - [ ] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
   library, then devices. Done when a random
   series of changes gives the same library as a new sync. Tests: `sync`, `fill`, `mp3`,
@@ -114,11 +114,9 @@ Not tried yet: running on Linux, and on FAT and exFAT.
 
 ## Where it stands
 
-Next is the rest of step 4: the Cover Art Archive, `--cover`, and previews. Briefs for the
-subagents and a log of decisions (`progress.md`) are in `.git/jeeves-go-briefs`, which is
-only on the machine it was made on. After that, run
-`.git/jeeves-turnip-compare/run.sh` to finish the step. It still builds and runs the Rust
-version, so point it at the Go one first (`just build` makes `tmp/jeeves`).
+Next is step 5. Briefs for the subagents (`sync-1.md`, `sync-2.md`) and a log of decisions
+(`progress.md`) are in `.git/jeeves-go-briefs`, which is only on the machine it was made on.
+`.git/jeeves-turnip-compare/run.sh DIR` compares the Go version with turnip in a minute.
 
 Nothing has talked to the real MusicBrainz yet. Kaleb will try real albums once Jeeves is
 about ready to replace turnip, so don't ask before then. List it as open when step 6 is

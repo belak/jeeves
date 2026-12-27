@@ -17,8 +17,11 @@ type entry struct {
 
 // Render draws the changes to one item: those to all of it, then those that
 // several files share, then the rest by file. Bookkeeping is only counted,
-// unless all is set or a value would be lost.
-func Render(schema *Schema, item string, changes []Change, all bool) string {
+// unless all is set or a value would be lost. What lost to a new file is listed
+// below them.
+func Render(
+	schema *Schema, item string, changes []Change, unused []Unused, all bool,
+) string {
 	var entries []entry
 	hidden := 0
 	for _, change := range changes {
@@ -78,12 +81,35 @@ func Render(schema *Schema, item string, changes []Change, all bool) string {
 			out.WriteString("    + " + Printable(value) + "\n")
 		}
 	}
+	renderUnused(&out, unused, all)
 	out.WriteString("\n" + Count(len(changes), "change"))
 	if hidden > 0 {
 		fmt.Fprintf(&out, ", %d not shown (use --all)", hidden)
 	}
 	out.WriteString("\n")
 	return out.String()
+}
+
+// unusedShown is how many of what lost are listed without all.
+const unusedShown = 5
+
+func renderUnused(out *strings.Builder, unused []Unused, all bool) {
+	shown := unused
+	if !all {
+		shown = unused[:min(len(unused), unusedShown)]
+	}
+	name := ""
+	for _, u := range shown {
+		if u.Name != name {
+			name = u.Name
+			out.WriteString("  " + Printable(name) + " not used:\n")
+		}
+		out.WriteString("    " + Printable(u.Data.Label) +
+			", from " + Printable(u.From) + "\n")
+	}
+	if more := len(unused) - len(shown); more > 0 {
+		fmt.Fprintf(out, "    %d more (use --all)\n", more)
+	}
 }
 
 // RenderMasked draws the changes in the metadata source that overrides hide.

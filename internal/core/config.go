@@ -34,6 +34,8 @@ type Library struct {
 	cache     cache
 	// measured keeps what was measured in this run, also without a cache.
 	measured *sync.Map
+	// spool holds downloads until they are written.
+	spool *spool
 
 	// Progress is told about slow work as it starts, if set. It can be called
 	// from several goroutines.
@@ -142,6 +144,7 @@ func load(root string, kinds map[string]Kind) (*Library, error) {
 		Root: root, Kind: kind, kindName: name, normalize: normalize,
 		names: compiled, cache: userCache(),
 		measured: &sync.Map{},
+		spool:    &spool{},
 	}, nil
 }
 

@@ -716,7 +716,7 @@ func TestImportsCoverFileCanLose(t *testing.T) {
 		"  Cover.JPG:\n    - 100x100 JPEG, %d bytes\n", len(small)))
 	assert.Contains(t, out.stdout, fmt.Sprintf(
 		"  front.png:\n    - 500x500 PNG, %d bytes\n", len(large)))
-	assert.NotContains(t, out.stdout, "folder.jpg")
+	assert.NotContains(t, out.stdout, "folder.jpg:")
 	assert.False(t, l.exists(ripped+"Cover.JPG"))
 	assert.False(t, l.exists(ripped+"front.png"))
 	assert.Equal(t, large, l.read(ripped+"cover.png"))
