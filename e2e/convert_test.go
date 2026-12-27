@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Converting WAV and AIFF files, and compressing FLACs, on import: that every

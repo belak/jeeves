@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Synced libraries on SD cards and such, whose filesystems know less, and
@@ -5,7 +7,6 @@ package e2e
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -321,7 +322,7 @@ func TestASourceThatGoesAwayWhileItIsRead(t *testing.T) {
 	env := append(s.broken("rsgain", "chmod 0 '"+settings+"'\n"+
 		"exec $(which -a rsgain | sed -n 2p) \"$@\""),
 		"XDG_CACHE_HOME="+t.TempDir())
-	cmd := exec.Command(jeeves, "status")
+	cmd := jeevesCommand("status")
 	cmd.Dir, cmd.Env = s.dst.root, append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	assert.Error(t, err, "%s", out)

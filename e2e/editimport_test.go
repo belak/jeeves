@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Edits overrides from the review of an import, in a terminal and with a script

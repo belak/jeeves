@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -31,7 +32,7 @@ func (l library) mp3(path string, tone int) string {
 // taglib runs Python's TagLib on a file.
 func (l library) taglib(command, path string, args ...string) []string {
 	l.t.Helper()
-	script := []string{"-I", "testdata/taglib.py", command, l.path(path)}
+	script := []string{"-I", filepath.Join(scripts, "taglib.py"), command, l.path(path)}
 	out := run(l.t, "python3", append(script, args...)...)
 	if out == "" {
 		return nil
@@ -396,7 +397,7 @@ func cacheFile(t *testing.T, folder string) string {
 
 // jeevesEnv runs a command with more in its environment.
 func (l library) jeevesEnv(env []string, args ...string) (string, error) {
-	cmd := exec.Command(jeeves, args...)
+	cmd := jeevesCommand(args...)
 	cmd.Dir = l.root
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()

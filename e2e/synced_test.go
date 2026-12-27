@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // What the sync tests share. Every run in a synced library checks that the one
@@ -94,7 +96,7 @@ func newSyncedAs(t *testing.T, src library, name, extra string) synced {
 func (s synced) run(env []string, stdin string, args ...string) output {
 	s.t.Helper()
 	before := stamped(s.t, s.src.root)
-	cmd := exec.Command(jeeves, args...)
+	cmd := jeevesCommand(args...)
 	cmd.Dir = s.dst.root
 	cmd.Env = append(slices.Clone(s.env), env...)
 	cmd.Stdin = strings.NewReader(stdin)

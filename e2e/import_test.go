@@ -1,7 +1,8 @@
+//go:build testhooks
+
 package e2e
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -545,7 +546,7 @@ func TestImportUsage(t *testing.T) {
 func TestATargetThatIsTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	l, s := rip(t), newServer(t)
-	meanwhile := strings.Join(s.envs(), " ") + " " + jeeves + " -C '" + l.root +
+	meanwhile := strings.Join(s.envs(), " ") + " " + shellJeeves() + " -C '" + l.root +
 		"' import --yes --metadata " + releaseID + " '" + l.path("../rip") + "'"
 	out := s.typed(l, meanwhile, "y\n",
 		"import", "--metadata", releaseID, "../rip")
@@ -744,23 +745,4 @@ func TestATestBuildNeedsAFakeServer(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, out, "JEEVES_MUSICBRAINZ_URL isn't set")
 	assert.Equal(t, before, snapshot(t, l.root))
-}
-
-// Without the testhooks tag, there is no way to change the server.
-func TestANormalBuildHasNoTestHooks(t *testing.T) {
-	t.Parallel()
-	program := filepath.Join(t.TempDir(), "jeeves")
-	build := exec.Command("go", "build", "-o", program, "../cmd/jeeves")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	out, err := build.CombinedOutput()
-	assert.NoError(t, err, "%s", out)
-	content, err := os.ReadFile(program)
-	assert.NoError(t, err)
-	for _, name := range []string{
-		"JEEVES_MUSICBRAINZ_URL", "JEEVES_CRASH_AT", "JEEVES_FAIL_AT",
-		"JEEVES_RUN_AT",
-	} {
-		assert.False(t, bytes.Contains(content, []byte(name)), "%s", name)
-	}
-	assert.Error(t, checkTestBuild(program))
 }

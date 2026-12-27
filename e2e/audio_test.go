@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Generated audio, and what the gain and conversion tests share.

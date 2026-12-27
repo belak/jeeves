@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // A fake MusicBrainz on 127.0.0.1.
@@ -11,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -222,7 +225,8 @@ func (s *server) typedCode(
 	l library, env []string, answers string, args ...string,
 ) (string, int) {
 	l.t.Helper()
-	script := []string{"-I", "testdata/pty.py", answers, jeeves, "-C", l.root}
+	script := []string{"-I", filepath.Join(scripts, "pty.py"), answers,
+		jeeves, cliMode, "-C", l.root}
 	// A prompt that isn't answered must not hang the tests.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

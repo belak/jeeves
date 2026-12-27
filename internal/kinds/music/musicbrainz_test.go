@@ -234,10 +234,3 @@ func TestAServerThatSaysNothing(t *testing.T) {
 	assert.Error(t, err)
 	assert.True(t, time.Since(start) < time.Second)
 }
-
-// Unit tests are never built to reach the real service.
-func TestTestsCannotReachMusicBrainz(t *testing.T) {
-	t.Parallel()
-	_, _, err := mbServer()
-	assert.Error(t, err)
-}

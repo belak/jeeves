@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // A sync that is killed at any point, and then run again, gives what a new
@@ -19,7 +21,7 @@ import (
 // got that far.
 func (s synced) killedAt(n int) bool {
 	s.t.Helper()
-	cmd := exec.Command(jeeves, "sync", "--yes")
+	cmd := jeevesCommand("sync", "--yes")
 	cmd.Dir = s.dst.root
 	cmd.Env = append(append([]string{}, s.env...),
 		fmt.Sprintf("JEEVES_CRASH_AT=%d", n))

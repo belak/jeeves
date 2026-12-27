@@ -15,9 +15,14 @@ build:
 clean:
     rm -rf tmp/
 
-# Run all tests
+# Run the suite with subprocess test hooks
 [group('check')]
 test *args="./...":
+    CGO_ENABLED=0 go test -tags testhooks {{ args }}
+
+# Run package tests with production behavior
+[group('check')]
+test-unit *args="./...":
     CGO_ENABLED=0 go test {{ args }}
 
 # Run linting checks, also on what only test builds have
@@ -33,7 +38,7 @@ fmt *args:
 
 # Check formatting, lint, and tests before committing
 [group('check')]
-check: (fmt "--ci") lint test
+check: (fmt "--ci") lint test-unit test
 
 # Run jeeves from source (just run fix --dry-run)
 [group('dev')]

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Choosing covers and embedding them in the files of a library.

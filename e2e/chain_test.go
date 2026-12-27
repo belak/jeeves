@@ -1,10 +1,11 @@
+//go:build testhooks
+
 package e2e
 
 // A synced library as the source of another: library -> ipod -> dap.
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -529,7 +530,7 @@ func TestAMiddleLibraryThatStartsSyncingDuringTheReview(t *testing.T) {
 	s.sync()
 	before := dap.media()
 	// Not through run, which would see the middle one change.
-	cmd := exec.Command(jeeves, "sync", "--yes")
+	cmd := jeevesCommand("sync", "--yes")
 	cmd.Dir = dap.dst.root
 	cmd.Env = append(os.Environ(), "JEEVES_FAT="+s.dst.root,
 		"JEEVES_RUN_AT=approved:touch '"+s.dst.path(".jeeves/syncing")+"'")

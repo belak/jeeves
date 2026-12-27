@@ -1,25 +1,36 @@
-// Package e2e runs the built binary on libraries of generated media.
+//go:build testhooks
+
+// Package e2e runs the CLI in subprocesses on libraries of generated media.
 package e2e
 
 import (
 	"bytes"
-	"debug/buildinfo"
+	"embed"
 	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
+
+	"github.com/belak/jeeves/internal/cli"
 )
 
-var jeeves string
+const cliMode = "--jeeves-test-command"
+
+var jeeves, scripts string
+
+//go:embed testdata/*.py
+var pythonScripts embed.FS
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == cliMode {
+		os.Exit(cli.Run(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	os.Exit(runMain(m))
 }
 
@@ -44,34 +55,31 @@ func runMain(m *testing.M) int {
 		}
 	}
 
-	jeeves = filepath.Join(dir, "jeeves")
-	build := exec.Command(
-		"go", "build", "-tags", "testhooks", "-o", jeeves, "../cmd/jeeves")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	build.Stdout, build.Stderr = os.Stderr, os.Stderr
-	if err := build.Run(); err != nil {
+	jeeves, err = os.Executable()
+	if err != nil {
 		panic(err)
 	}
-	if err := checkTestBuild(jeeves); err != nil {
-		panic(err)
+	scripts = dir
+	for _, name := range []string{"pty.py", "taglib.py"} {
+		body, err := pythonScripts.ReadFile("testdata/" + name)
+		if err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(scripts, name), body, 0o600); err != nil {
+			panic(err)
+		}
 	}
 	return m.Run()
 }
 
-// checkTestBuild refuses a program without the testhooks tag, since the crash
-// tests would pass without testing anything.
-func checkTestBuild(program string) error {
-	info, err := buildinfo.ReadFile(program)
-	if err != nil {
-		return err
-	}
-	for _, setting := range info.Settings {
-		if setting.Key == "-tags" &&
-			slices.Contains(strings.Split(setting.Value, ","), "testhooks") {
-			return nil
-		}
-	}
-	return errors.New("jeeves wasn't built with the testhooks tag")
+// jeevesCommand reexecs the Go test binary in CLI mode.
+func jeevesCommand(args ...string) *exec.Cmd {
+	return exec.Command(jeeves, append([]string{cliMode}, args...)...)
+}
+
+// shellJeeves names the same entry point in test hook scripts.
+func shellJeeves() string {
+	return "'" + strings.ReplaceAll(jeeves, "'", "'\\''") + "' " + cliMode
 }
 
 const music = `
@@ -129,7 +137,7 @@ type output struct {
 // jeeves runs a command from the library's root.
 func (l library) jeeves(args ...string) output {
 	l.t.Helper()
-	cmd := exec.Command(jeeves, args...)
+	cmd := jeevesCommand(args...)
 	cmd.Dir = l.root
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 import (
@@ -90,7 +92,7 @@ func (l library) assertSettled() {
 
 // env runs a command with more in its environment.
 func (l library) env(env string, args ...string) *exec.Cmd {
-	cmd := exec.Command(jeeves, args...)
+	cmd := jeevesCommand(args...)
 	cmd.Dir = l.root
 	cmd.Env = append(os.Environ(), env)
 	return cmd
@@ -330,7 +332,7 @@ func TestAsksBeforeChangingAnything(t *testing.T) {
 	answer := func(input string) string {
 		cmd := exec.Command("python3", "-I", "-c",
 			"import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)",
-			jeeves, "fix")
+			jeeves, cliMode, "fix")
 		cmd.Dir = l.root
 		cmd.Stdin = strings.NewReader(input)
 		out, err := cmd.Output()

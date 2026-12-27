@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // What sync protects, and what it says.

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Choosing covers on import and update, with a fake Cover Art Archive.

@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package e2e
 
 import (
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -209,7 +210,7 @@ func TestASignalWhileTheEditorRunsIsWaitedOut(t *testing.T) {
 		script := l.editorScript("touch \"$0.running\"\n" +
 			"while [ ! -e \"$0.go\" ]; do sleep 0.02; done\n" +
 			"printf '[item]\\ngenre = \"Jazz\"\\n' > \"$1\"")
-		cmd := exec.Command(jeeves, "edit", "--yes", album)
+		cmd := jeevesCommand("edit", "--yes", album)
 		cmd.Dir = l.root
 		cmd.Env = append(os.Environ(),
 			"VISUAL="+script, "TMPDIR="+l.temporary())

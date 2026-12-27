@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Covers, encoders that don't work, and audio that an MP3 can't hold.

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 import (
@@ -262,7 +264,7 @@ func TestOneSyncOfALibraryAtATime(t *testing.T) {
 	t.Parallel()
 	s := newSynced(t, archive(t), "")
 	// The second runs while the first copies.
-	out := s.dst.run(t, "JEEVES_RUN_AT=made:"+jeeves+" sync --yes 2>>locked; true",
+	out := s.dst.run(t, "JEEVES_RUN_AT=made:"+shellJeeves()+" sync --yes 2>>locked; true",
 		"sync", "--yes")
 	assert.Equal(t, 0, out.code, "%s", out.stderr)
 	assert.Contains(t, s.dst.read("locked"), "another run of jeeves")

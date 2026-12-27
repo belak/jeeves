@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // ReplayGain: that values agree with rsgain, and when they are measured.

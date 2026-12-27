@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -123,7 +123,7 @@ func TestLocalImportAndCopySync(t *testing.T) {
 		assert.NoError(t, err)
 		defer func() { assert.NoError(t, os.Chdir(previous)) }()
 		var stdout, stderr bytes.Buffer
-		code := run(append([]string{"-C", dir}, args...), os.Stdin, &stdout, &stderr)
+		code := Run(append([]string{"-C", dir}, args...), os.Stdin, &stdout, &stderr)
 		assert.Equal(t, want, code, "%s%s", stdout.String(), stderr.String())
 		return stdout.String() + stderr.String()
 	}

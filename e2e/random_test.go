@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Random changes to an archive, with syncs in between, some of them killed,
@@ -11,7 +13,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -273,7 +274,7 @@ func (w *world) settings() {
 func (w *world) killed(s synced) {
 	w.t.Helper()
 	at := 1 + w.r.IntN(30)
-	cmd := exec.Command(jeeves, "sync", "--yes")
+	cmd := jeevesCommand("sync", "--yes")
 	cmd.Dir = s.dst.root
 	cmd.Env = append(slices.Clone(s.env), "JEEVES_CRASH_AT="+strconv.Itoa(at))
 	if w.r.IntN(4) == 0 {

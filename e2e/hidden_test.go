@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // The hidden track before the first one, which is number 0.

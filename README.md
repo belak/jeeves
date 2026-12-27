@@ -124,11 +124,14 @@ The Nix dev shell has every tool needed to build and test:
 ```sh
 nix develop
 just build   # makes tmp/jeeves
+just test-unit
+just test    # includes the subprocess tests
 just check   # formatting, lint, and tests
 ```
 
-The tests in `e2e` run the built program on generated media. They never reach MusicBrainz or
-the Cover Art Archive.
+The tests in `e2e` launch the Go test executable in CLI mode on generated
+media. Run them with `just test ./e2e` or `go test -tags testhooks ./e2e`.
+They use local servers for MusicBrainz and the Cover Art Archive.
 
 ## License
 

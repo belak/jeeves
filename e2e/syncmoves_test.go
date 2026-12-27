@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Moves, removals, and what is left alone.
@@ -397,7 +399,7 @@ func TestASourceThatChangesAfterTheReview(t *testing.T) {
 // run runs a command with something set in the environment.
 func (l library) run(t *testing.T, env string, args ...string) output {
 	t.Helper()
-	cmd := exec.Command(jeeves, args...)
+	cmd := jeevesCommand(args...)
 	cmd.Dir = l.root
 	cmd.Env = append(os.Environ(), env)
 	var stdout, stderr bytes.Buffer

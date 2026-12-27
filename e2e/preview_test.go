@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package e2e
 
 // Drawing covers in the review, choosing one with import --cover, and listing

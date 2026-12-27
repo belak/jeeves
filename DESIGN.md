@@ -1178,9 +1178,9 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Portable:** a copied or moved item folder keeps its overrides.
 - **No guessing:** renaming a file outside Jeeves gives an error and changes
   nothing. Restoring the name or running `jeeves rm` fixes it.
-- **Offline:** the addresses of MusicBrainz and the Cover Art Archive can only be
-  changed in a build with the `testhooks` tag. The tests make that build themselves, and
-  refuse any other, since it would reach the real services.
+- **Offline:** the subprocess tests are built with the `testhooks` tag. Go links
+  the CLI into the test executable, and each child runs its command entry point.
+  The tag directs MusicBrainz and Cover Art Archive requests to test servers.
 - **Crashes:** killing Jeeves mid-write never damages a file, and the next `fix` or
   `sync` finishes the job.
 - **Sync:** a library that was updated is the same as a new one, also from another synced
