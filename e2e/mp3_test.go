@@ -527,7 +527,7 @@ func TestAKillWithAnMP3IsRecoveredFrom(t *testing.T) {
 		assert.Equal(t, []int{1, 1}, []int{flacs, mp3s}, "%d", at)
 	}
 	pristine := mixed(t)
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := pristine.copy(t)
 		lock := l.read(kob + "/.jeeves/lock.toml")
 		_, rest, _ := strings.Cut(lock, "mpeg-md5:")

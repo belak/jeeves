@@ -142,6 +142,15 @@ func (l library) read(path string) string {
 	return string(content)
 }
 
+// stride is how far apart the points of a recovery sweep are. A short run tries
+// a few, spread over the whole command, and still ends with one that finishes.
+func stride(full int) int {
+	if testing.Short() {
+		return max(full, 7)
+	}
+	return full
+}
+
 type output struct {
 	code           int
 	stdout, stderr string

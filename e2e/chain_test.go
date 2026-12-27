@@ -303,7 +303,7 @@ func TestAKilledMiddleLibrary(t *testing.T) {
 	s.src.write("src/Y/.jeeves/overrides.toml", "[item]\ngenre = \"Jazz\"\n")
 	s.src.addAlbum("src/N", "A", "N", 9)
 	stopped := 0
-	for at := 1; ; at += 3 {
+	for at := 1; ; at += stride(3) {
 		one := s.copyTo(t, filepath.Join(t.TempDir(), "ipod"))
 		if !one.killedAt(at) {
 			break
@@ -462,7 +462,7 @@ func TestAlbumsThatChangePlacesAndAreKilled(t *testing.T) {
 	t.Parallel()
 	s, dap := albumsThatChangePlaces(t, "")
 	had := dap.md5s()
-	for at := 1; ; at += 2 {
+	for at := 1; ; at += stride(2) {
 		one := s.copyTo(t, filepath.Join(t.TempDir(), "ipod"))
 		if !one.killedAt(at) {
 			break

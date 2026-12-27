@@ -158,7 +158,7 @@ func TestFixesTagsNamesAndFolder(t *testing.T) {
 
 func TestAKillAtAnyPointIsRecoveredFrom(t *testing.T) {
 	t.Parallel()
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := messy(t)
 		crash := func(at int) (bool, string) {
 			cmd := l.env("JEEVES_CRASH_AT="+strconv.Itoa(at), "fix", "--yes")
@@ -186,7 +186,7 @@ func TestAKillAtAnyPointIsRecoveredFrom(t *testing.T) {
 // Every flush failing leaves whole files, and the next fix finishes.
 func TestAFlushThatFailsIsRecoveredFrom(t *testing.T) {
 	t.Parallel()
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := messy(t)
 		env := "JEEVES_FAIL_AT=" + strconv.Itoa(at) + ":" +
 			strconv.Itoa(int(syscall.ENOSPC))
@@ -725,7 +725,7 @@ func decode(t *testing.T, text string) map[string]any {
 func TestAKillWhileChangingLetterCaseIsRecoveredFrom(t *testing.T) {
 	t.Parallel()
 	const changed = "MILES DAVIS/KIND OF BLUE (1959)/"
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := settled(t)
 		// The tracks swap names too.
 		l.write(overridesPath, "[item]\nalbum = \"KIND OF BLUE\"\n"+
@@ -793,7 +793,7 @@ func TestFilesLeftInRenamingStopTheFix(t *testing.T) {
 func TestAKillInAFolderWithAnOddNameIsRecoveredFrom(t *testing.T) {
 	t.Parallel()
 	for _, folder := range []string{`in/AC\DC`, ".incoming/kob"} {
-		for at := 1; ; at++ {
+		for at := 1; ; at += stride(1) {
 			l := kindOfBlue(t, folder, [2]track{
 				{"a.flac", albumTags("1", "So What")},
 				{"b.flac", albumTags("2", "Blue in Green")},
@@ -881,7 +881,7 @@ func TestInitLeavesNoPartialLibrary(t *testing.T) {
 		"JEEVES_CRASH_AT=%d",
 		"JEEVES_FAIL_AT=%d:" + strconv.Itoa(int(syscall.ENOSPC)),
 	} {
-		for at := 1; ; at++ {
+		for at := 1; ; at += stride(1) {
 			l := library{t: t, root: t.TempDir()}
 			err := l.env(fmt.Sprintf(env, at), "init", "music").Run()
 			config := l.path(".jeeves/library.toml")

@@ -314,7 +314,7 @@ func TestAKillWhileEditingIsRecoveredFrom(t *testing.T) {
 	pristine := settled(t)
 	pristine.write(overridesPath2, old)
 	pristine.fix(album)
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := pristine.copy(t)
 		env := []string{"VISUAL=" + l.editorScript(
 			`printf '\n[names]\nalbum = "KoB"\n' >> "$1"`)}
@@ -482,7 +482,7 @@ func TestAKillWhileUpdatingIsRecoveredFrom(t *testing.T) {
 	pristine.write(target+"/.jeeves/overrides.toml", old)
 	pristine.fix(".")
 	s.set(releaseID, updated)
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := pristine.copy(t)
 		killed := l.crash(at, s.envs(), "update", "--yes")
 		text := l.read(albumOf(t, l) + "/.jeeves/overrides.toml")
@@ -518,7 +518,7 @@ func TestAKillWhileSwitchingReleasesIsRecoveredFrom(t *testing.T) {
 	pristine := imported(t, s)
 	s.run(pristine, "rm", "--yes", target+"/2.01. Third.flac")
 	pristine.yes()
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := pristine.copy(t)
 		killed := l.crash(at, s.envs(), switching...)
 		saved := strings.Contains(
@@ -638,7 +638,7 @@ func TestAKillWhileRemovingIsRecoveredFrom(t *testing.T) {
 		"[file.\"1-02\"]\ncomposer = \"B\"\n\n"+
 		"# kept\n[file.\"2-01\"]\ncomposer = \"C\"\n")
 	pristine.fix(".")
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := pristine.copy(t)
 		killed := l.crash(at, nil, "rm", "--yes", one, two)
 		assert.Contains(t, l.read(path), "composer = \"C\"", "%d", at)

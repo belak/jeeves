@@ -91,12 +91,13 @@ func killedEverywhere(t *testing.T, s synced, change func()) {
 	want := newer.media()
 
 	// Several at once, until one gets to its end.
-	const batch = 12
+	step := stride(1)
+	batch := 12 * step
 	var done atomic.Bool
 	for first := 1; !done.Load(); first += batch {
 		assert.True(t, first < 300, "it never ends")
 		t.Run(fmt.Sprint(first), func(t *testing.T) {
-			for n := first; n < first+batch; n++ {
+			for n := first; n < first+batch; n += step {
 				t.Run(fmt.Sprint(n), func(t *testing.T) {
 					t.Parallel()
 					one := s.copyTo(t, filepath.Join(t.TempDir(), "ipod"))

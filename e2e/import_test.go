@@ -132,7 +132,7 @@ func TestARipBecomesASettledItem(t *testing.T) {
 func TestAKillWhileImportingLeavesAllOrNothing(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := rip(t)
 		before := l.input()
 		cmd := s.command(l, importRip...)
@@ -157,7 +157,7 @@ func TestAKillWhileImportingLeavesAllOrNothing(t *testing.T) {
 func TestAFullDiskWhileImporting(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := rip(t)
 		before := l.input()
 		cmd := s.command(l, importRip...)

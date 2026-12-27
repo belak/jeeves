@@ -402,6 +402,9 @@ func TestRandomChanges(t *testing.T) {
 	}
 	var long time.Duration
 	seeds, atOnce := uint64(3), uint64(3)
+	if testing.Short() {
+		seeds, atOnce = 1, 1
+	}
 	if text := os.Getenv("JEEVES_RANDOM"); text != "" {
 		var err error
 		long, err = time.ParseDuration(text)

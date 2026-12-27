@@ -174,7 +174,7 @@ func TestAFullOrMissingDiskStopsEverything(t *testing.T) {
 		{syscall.EIO, "can't be written to any more", 7},
 	} {
 		stopped := 0
-		for at := 1; ; at += c.step {
+		for at := 1; ; at += stride(c.step) {
 			one := s.copyTo(t, filepath.Join(t.TempDir(), "ipod"))
 			out := one.run([]string{"JEEVES_FAIL_AT=" + strconv.Itoa(at) + ":" +
 				strconv.Itoa(int(c.code))}, "", "sync", "--yes")

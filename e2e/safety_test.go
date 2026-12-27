@@ -17,7 +17,7 @@ import (
 func TestRmAfterInterruptedRenamesRemovesNothing(t *testing.T) {
 	t.Parallel()
 	swapped := 0
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := settled(t)
 		l.write(overridesPath,
 			"[file.\"1-01\"]\nnumber = 2\ntitle = \"Blue in Green\"\n"+
@@ -39,7 +39,8 @@ func TestRmAfterInterruptedRenamesRemovesNothing(t *testing.T) {
 		assert.Contains(t, lock, "1-02")
 		l.assertSettled()
 	}
-	assert.True(t, swapped > 3, "only %d interrupted points", swapped)
+	assert.True(t, swapped > 3 || testing.Short() && swapped > 0,
+		"only %d interrupted points", swapped)
 }
 
 func TestALinkedLockfileOrOverridesIsRefused(t *testing.T) {

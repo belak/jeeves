@@ -325,7 +325,7 @@ func TestAFileThatTheEditorDeletesIsWrittenAgain(t *testing.T) {
 func TestAKillAfterAnEditLeavesAllOrNothing(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	for at := 1; ; at++ {
+	for at := 1; ; at += stride(1) {
 		l := plainRip(t)
 		path := l.editorScript(uncomment("genre", `"Jazz"`))
 		out := s.typedEnv(l, []string{

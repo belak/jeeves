@@ -612,7 +612,7 @@ func TestAKillWithTheArchiveNeverLeavesAnotherCover(t *testing.T) {
 		t.Parallel()
 		s := newServer(t)
 		s.setCover(otherID, large)
-		for at := 1; ; at++ {
+		for at := 1; ; at += stride(1) {
 			l := bare(t, map[string]string{"cover.jpg": small})
 			// Nothing is left of the download.
 			tmp := l.temporary()
@@ -643,7 +643,7 @@ func TestAKillWithTheArchiveNeverLeavesAnotherCover(t *testing.T) {
 		s := newServer(t)
 		pristine := s.embeddedOnly(t, small)
 		s.setCover(otherID, large)
-		for at := 1; ; at++ {
+		for at := 1; ; at += stride(1) {
 			l := pristine.copy(t)
 			done := kill(s, l, at, update)
 			// Unless nothing was done yet, fix goes on with the same cover.
@@ -667,7 +667,7 @@ func TestAKillWithTheArchiveNeverLeavesAnotherCover(t *testing.T) {
 		s.setCover(releaseID, large)
 		onlyCover := false
 		pristine := s.embeddedOnly(t, small)
-		for at := 1; ; at++ {
+		for at := 1; ; at += stride(1) {
 			l := pristine.copy(t)
 			lock := l.read(caaItem + "/.jeeves/lock.toml")
 			done := kill(s, l, at, switching)
@@ -696,7 +696,9 @@ func TestAKillWithTheArchiveNeverLeavesAnotherCover(t *testing.T) {
 				break
 			}
 		}
-		assert.True(t, onlyCover, "never killed between cover and lockfile")
+		// A short run can step over the one point that is between them.
+		assert.True(t, onlyCover || testing.Short(),
+			"never killed between cover and lockfile")
 	})
 }
 

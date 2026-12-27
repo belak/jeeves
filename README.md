@@ -126,12 +126,17 @@ nix develop
 just build   # makes tmp/jeeves
 just test-unit
 just test    # includes the subprocess tests
+just test -short ./...    # the same, with fewer recovery points
 just check   # formatting, lint, and tests
 ```
 
 The tests in `e2e` launch the Go test executable in CLI mode on generated
 media. Run them with `just test ./e2e` or `go test -tags testhooks ./e2e`.
 They use local servers for MusicBrainz and the Cover Art Archive.
+
+With `-short`, the recovery tests interrupt a command at a few points instead
+of at every one, and the randomized test runs one seed. Run the full suite
+before committing.
 
 ## License
 
