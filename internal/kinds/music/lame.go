@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 
 	"go.senan.xyz/taglib"
 )
@@ -16,21 +17,34 @@ import (
 // length without failing.
 const minRate, maxRate = 8000, 192_000
 
-// Check refuses a FLAC that can't become an MP3.
-func (target) Check(path string) error {
+// The bitrates that LAME's -V levels average, in bits a second.
+var bitrates = []uint64{245_000, 225_000, 190_000, 175_000, 165_000,
+	130_000, 115_000, 100_000, 85_000, 65_000}
+
+// Check refuses a FLAC that can't become an MP3, and returns about how large
+// the MP3 gets, counting the pictures of the FLAC as they are.
+func (t target) Check(path string) (int64, error) {
 	head, err := readHeader(path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	switch {
 	case head.channels > 2:
-		return fmt.Errorf("has %d channels, but an MP3 can only have 2",
+		return 0, fmt.Errorf("has %d channels, but an MP3 can only have 2",
 			head.channels)
 	case head.rate < minRate || head.rate > maxRate:
-		return fmt.Errorf("has a sample rate of %d Hz, but lame can only "+
+		return 0, fmt.Errorf("has a sample rate of %d Hz, but lame can only "+
 			"convert %d to %d Hz", head.rate, minRate, maxRate)
 	}
-	return nil
+	quality, err := strconv.Atoi(t.quality)
+	if err != nil {
+		return 0, err
+	}
+	size := int64(head.samples * bitrates[quality] / 8 / uint64(head.rate))
+	for _, p := range head.pictures {
+		size += int64(len(p.data))
+	}
+	return size, nil
 }
 
 // Convert makes an MP3 of a FLAC, and decodes it to check its length.

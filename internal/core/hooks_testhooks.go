@@ -52,6 +52,18 @@ func failPoint() error {
 	return nil
 }
 
+// refusedByFAT returns what a call for path that FAT can't do gives: err, or
+// that it isn't supported if JEEVES_FAT holds path.
+func refusedByFAT(path string, err error) error {
+	if pretendFAT(path) {
+		return syscall.ENOTSUP
+	}
+	return err
+}
+
+// pretendFree is what JEEVES_FREE says is free on the disk, if anything.
+func pretendFree() string { return os.Getenv("JEEVES_FREE") }
+
 // pretendFAT says whether JEEVES_FAT names a folder holding path.
 func pretendFAT(path string) bool {
 	folder := os.Getenv("JEEVES_FAT")

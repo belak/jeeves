@@ -232,8 +232,9 @@ func TestSyncReviewAndStatus(t *testing.T) {
 	t.Parallel()
 	s := newSynced(t, archive(t), "")
 	before := s.dst.read(".jeeves/library.toml")
-	assert.Equal(t, "A/X: copy 2 files\nB/Y: copy 1 file\n",
-		s.run(nil, "", "sync", "--dry-run").stdout)
+	assert.Equal(t, "A/X: copy 2 files\nB/Y: copy 1 file\n"+
+		"needs about 93 kB of space, 1.0 MB free\n",
+		s.run([]string{"JEEVES_FREE=1000000"}, "", "sync", "--dry-run").stdout)
 	assert.Equal(t, before, s.dst.read(".jeeves/library.toml"))
 	assert.Equal(t, []string(nil), s.files())
 	all := s.run(nil, "", "sync", "--dry-run", "--all").stdout

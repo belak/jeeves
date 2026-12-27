@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 
+	"github.com/dustin/go-humanize"
+
 	"github.com/belak/jeeves/internal/core"
 )
 
@@ -21,6 +23,10 @@ func (a *app) planSync(
 		unlock()
 		return nil, nil, err
 	}
+	release := func() {
+		plan.Close()
+		unlock()
+	}
 	a.progress.clear()
 	for _, warning := range plan.Warnings {
 		fmt.Fprintf(a.stderr, "warning: %s\n", core.Escape(warning))
@@ -28,7 +34,7 @@ func (a *app) planSync(
 	for _, err := range plan.ErrorsIn(folders) {
 		a.report(err)
 	}
-	return plan, unlock, nil
+	return plan, release, nil
 }
 
 func (a *app) sync(o options) (bool, error) {
@@ -52,6 +58,7 @@ func (a *app) sync(o options) (bool, error) {
 	if review == "" {
 		fmt.Fprintln(a.stdout, "no changes")
 	}
+	a.showSpace(plan)
 	if o.dryRun {
 		return ok, nil
 	}
@@ -80,6 +87,19 @@ func (a *app) sync(o options) (bool, error) {
 		fmt.Fprintf(a.stdout, "removed %s\n", core.Count(removed, "item"))
 	}
 	return ok, err
+}
+
+// showSpace says how much room the changes need, and warns if there isn't.
+func (a *app) showSpace(plan *core.Sync) {
+	needed, free, known := plan.Space()
+	if !known || needed <= 0 {
+		return
+	}
+	fmt.Fprintf(a.stdout, "needs about %s of space, %s free\n",
+		humanize.Bytes(uint64(needed)), humanize.Bytes(uint64(max(free, 0))))
+	if needed > free {
+		fmt.Fprintln(a.stderr, "warning: the disk may not have room for this")
+	}
 }
 
 func (a *app) statusSynced(

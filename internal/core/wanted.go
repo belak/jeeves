@@ -3,8 +3,15 @@ package core
 // The items of the library synced from, as they should be here.
 
 import (
+	"errors"
+	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // wanted is an item of the other library as it should be in a synced one.
@@ -36,6 +43,7 @@ type original struct {
 	stat fileStat
 	hash ContentHash
 	made string
+	size int64 // about that of the file made from it
 }
 
 // wantedFrom works out what an item of an archive should be here, as fix
@@ -49,15 +57,11 @@ func (l *Library) wantedFrom(source *Library, item string) (*wanted, error) {
 	desired := clone(plan.desired)
 	for i, file := range plan.files {
 		ext, converts := l.target.Extension(desired.Files[i].Name)
-		made := madeCopy
-		if converts {
-			made = l.Synced.Convert
-			if err := l.target.Check(file.path); err != nil {
-				return nil, invalid(file.path, err)
-			}
+		from, err := l.original(file.path, file.stat, file.hash, converts)
+		if err != nil {
+			return nil, err
 		}
-		out.files = append(out.files,
-			original{file.path, file.stat, file.hash, made})
+		out.files = append(out.files, from)
 		// Templates keep the extension of the name there is.
 		desired.Files[i].Name = "file" + ext
 	}
@@ -71,6 +75,148 @@ func (l *Library) wantedFrom(source *Library, item string) (*wanted, error) {
 	}
 	out.item = desired
 	return out, nil
+}
+
+// original is a file of the other library, which is converted or copied.
+func (l *Library) original(
+	path string, stat fileStat, hash ContentHash, converts bool,
+) (original, error) {
+	out := original{path, stat, hash, madeCopy, stat.size}
+	if !converts {
+		return out, nil
+	}
+	size, err := l.target.Check(path)
+	if err != nil {
+		return out, invalid(path, err)
+	}
+	out.made, out.size = l.Synced.Convert, size
+	return out, nil
+}
+
+// wantedFromManifest is wantedFrom for an item of a synced library, whose
+// manifest says what it is. Its files have to be the recorded ones.
+func (l *Library) wantedFromManifest(
+	source *Library, m *manifest,
+) (*wanted, error) {
+	found, err := source.filesIn(m.path)
+	if err != nil {
+		return nil, err
+	}
+	out := &wanted{source: m.path, names: m.names}
+	desired := Item{Fields: maps.Clone(m.fields)}
+	var paths, missing, changed []string
+	for _, file := range m.files {
+		if file.key == "" {
+			continue // What a setting added there isn't one of the item's.
+		}
+		state, disk, err := source.look(found, file)
+		if err != nil {
+			return nil, err
+		}
+		if state == diskGone {
+			missing = append(missing, file.name)
+			continue
+		}
+		path := found[norm.NFC.String(file.name)]
+		var extra []Extra
+		// The manifest only names what a file holds besides its fields, and
+		// pictures can have been changed in one that was touched.
+		if state == diskTouched || state == diskRecorded && len(file.other) > 0 {
+			data, err := source.readFile(path)
+			if err != nil {
+				return nil, err
+			}
+			extra = data.Extra
+			if !slices.Equal(otherOf(extra), file.other) ||
+				!sameData(source.Kind.Schema(), data.Fields, m.fields, file.fields) {
+				state = diskOther
+			}
+		}
+		if state == diskOther {
+			changed = append(changed, file.name)
+			continue
+		}
+		ext, converts := l.target.Extension(file.name)
+		from, err := l.original(path, disk.stat, file.hash, converts)
+		if err != nil {
+			return nil, err
+		}
+		out.files = append(out.files, from)
+		paths = append(paths, path)
+		desired.Files = append(desired.Files, File{Key: file.key,
+			Name: "file" + ext, Fields: maps.Clone(file.fields), Extra: extra})
+	}
+	if err := notAsSynced(source.Root, missing, changed); err != nil {
+		return nil, invalid(m.path, err)
+	}
+	if len(desired.Files) == 0 {
+		return nil, invalid(m.path, fmt.Errorf("has no files in %s, so run "+
+			"`jeeves sync` there first", source.Root))
+	}
+
+	content := l.contentOf(&desired, paths)
+	if err := l.names.apply(&desired, m.names); err != nil {
+		return nil, invalid(m.path, err)
+	}
+	out.added, out.content, err = l.target.Adapt(&desired, content, l.cache)
+	if err != nil {
+		return nil, about(m.path, err)
+	}
+	out.item = desired
+	return out, nil
+}
+
+func notAsSynced(root string, missing, changed []string) error {
+	var problems []string
+	if len(missing) > 0 {
+		problems = append(problems, "missing: "+strings.Join(missing, ", "))
+	}
+	if len(changed) > 0 {
+		problems = append(problems, "changed: "+strings.Join(changed, ", "))
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("isn't as it was synced to %s, so run `jeeves sync` "+
+		"there first (%s)", root, strings.Join(problems, "; "))
+}
+
+// sameData says whether a file holds the pictures and such of the fields that
+// a manifest records for it.
+func sameData(schema *Schema, holds, item, file Fields) bool {
+	recorded := Item{Fields: item, Files: []File{{Fields: file}}}
+	for _, def := range schema.Fields {
+		if def.Type == TypeData && !valuesEqual(
+			holds[def.Name], recorded.Value(&recorded.Files[0], def.Name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// contentOf reads the pictures and such of an item from the files that hold
+// them, which are in the order of its files.
+func (l *Library) contentOf(item *Item, paths []string) Content {
+	holders := map[ContentHash]string{}
+	for i, file := range item.Files {
+		values := slices.Collect(maps.Values(
+			effective(l.Kind.Schema(), item, i)))
+		for _, extra := range file.Extra {
+			values = append(values, extra.Value)
+		}
+		for _, value := range values {
+			if data, ok := value.(Data); ok {
+				holders[data.Hash] = paths[i]
+			}
+		}
+	}
+	return func(data Data) ([]byte, error) {
+		path, ok := holders[data.Hash]
+		if !ok {
+			return nil, errors.New("no file holds " + string(data.Hash))
+		}
+		return l.target.Content(path, data)
+	}
 }
 
 // effective is what one file of an item holds.

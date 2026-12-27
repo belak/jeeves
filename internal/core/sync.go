@@ -19,7 +19,15 @@ type Sync struct {
 	library, source *Library
 	items           []*syncItem // removals first
 	manifests       int         // how many items the library has
+	// middle are the manifests of a source that is synced itself, by their
+	// path, and unfinished is set if its last sync didn't finish.
+	middle     map[string]*manifest
+	unfinished bool
+	unlock     func()
 }
+
+// Close lets go of the library synced from.
+func (s *Sync) Close() { s.unlock() }
 
 // syncItem is one item here, that the other library has or had.
 type syncItem struct {
@@ -103,8 +111,11 @@ func (s *syncItem) changes() bool {
 }
 
 // PlanSync compares a synced library with the one it is from, which is at from
-// if that isn't empty. It writes nothing but the cache.
-func (l *Library) PlanSync(from string, kinds map[string]Kind) (*Sync, error) {
+// if that isn't empty. It writes nothing but the cache. The result has to be
+// closed.
+func (l *Library) PlanSync(
+	from string, kinds map[string]Kind,
+) (_ *Sync, err error) {
 	if l.Synced == nil {
 		return nil, invalid(l.Root, errors.New("is not a synced library"))
 	}
@@ -119,7 +130,22 @@ func (l *Library) PlanSync(from string, kinds map[string]Kind) (*Sync, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Sync{library: l, source: source}
+	s := &Sync{library: l, source: source, unlock: func() {}}
+	defer func() {
+		if err != nil {
+			s.Close()
+		}
+	}()
+	// One that is synced has no items to guard, so all of it is held.
+	if source.Synced != nil {
+		if s.unlock, err = source.LockSynced(false); err != nil {
+			s.unlock = func() {}
+			return nil, err
+		}
+		if s.unfinished, err = exists(syncingPath(source.Root)); err != nil {
+			return nil, invalid(source.Root, err)
+		}
+	}
 	found, chosen, err := s.walkSource()
 	if err != nil {
 		return nil, err
@@ -133,6 +159,10 @@ func (l *Library) PlanSync(from string, kinds map[string]Kind) (*Sync, error) {
 	s.manifests = len(all)
 
 	items, held := s.pair(found, chosen, all)
+	// What couldn't be read would otherwise be one error for each item.
+	if err := readable(source.Root); err != nil {
+		return nil, err
+	}
 	if err := l.place(items, next); err != nil {
 		return nil, err
 	}

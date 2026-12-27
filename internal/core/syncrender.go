@@ -5,7 +5,10 @@ package core
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Review draws what sync would do: what is removed first, then a line for each
@@ -127,6 +130,49 @@ func (s *Sync) Outdated(folders []string) (lines string, outdated, items int) {
 		}
 	}
 	return shown.Review(false), outdated, items
+}
+
+// Space says about how many bytes Run needs, and how many are free, which
+// isn't always known. Converted files and new pictures make it a guess.
+func (s *Sync) Space() (needed, free int64, known bool) {
+	var used int64
+	for _, one := range s.items { // Removals come first.
+		var add, gone int64
+		for _, p := range one.steps {
+			var old int64
+			if p.old != nil {
+				old = p.old.size
+			}
+			switch p.act {
+			case removeFile:
+				gone += old
+			case retagFile:
+				add, gone = add+old, gone+old
+			case makeFile:
+				gone += old
+				if p.file < len(one.w.files) {
+					add += one.w.files[p.file].size
+				}
+			}
+		}
+		// The old files are still there while the new ones are made.
+		needed = max(needed, used+add)
+		used += add - gone
+	}
+	free, known = freeSpace(s.library.Root)
+	return needed, free, known
+}
+
+func freeSpace(path string) (int64, bool) {
+	if pretend := pretendFree(); pretend != "" {
+		n, err := strconv.ParseInt(pretend, 10, 64)
+		return n, err == nil
+	}
+	var stat unix.Statfs_t
+	if unix.Statfs(path, &stat) != nil {
+		return 0, false
+	}
+	return int64(stat.Bavail) * int64(stat.Bsize), true
 }
 
 // Removals returns how many whole items are removed, and how many there are.

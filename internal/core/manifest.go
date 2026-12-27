@@ -86,7 +86,8 @@ func (l *Library) manifests() (
 	next = 1
 	for _, entry := range entries {
 		number, ok := strings.CutSuffix(entry.Name(), ".toml")
-		if !ok {
+		// macOS keeps junk beside files on FAT.
+		if !ok || isJunk(entry.Name()) {
 			continue
 		}
 		id, err := strconv.Atoi(number)

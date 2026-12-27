@@ -32,7 +32,8 @@ func openGuard(item string) (guard, error) {
 // lock returns false if another run has a lock that conflicts. Not every
 // filesystem has locks.
 func (g guard) lock(how int) (bool, error) {
-	err := unix.Flock(int(g.folder.Fd()), how|unix.LOCK_NB)
+	err := refusedByFAT(g.folder.Name(),
+		unix.Flock(int(g.folder.Fd()), how|unix.LOCK_NB))
 	switch {
 	case err == nil || unsupported(err):
 		return true, nil

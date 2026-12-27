@@ -23,13 +23,24 @@ func (s synced) killedAt(n int) bool {
 	cmd.Dir = s.dst.root
 	cmd.Env = append(append([]string{}, s.env...),
 		fmt.Sprintf("JEEVES_CRASH_AT=%d", n))
-	out, _ := cmd.CombinedOutput()
+	out := killable(cmd)
 	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if ok && status.Signaled() {
 		return true
 	}
 	assert.Equal(s.t, 0, cmd.ProcessState.ExitCode(), "%s", out)
 	return false
+}
+
+// killable runs a command that can be killed, and then kills the programs
+// that it started, which would otherwise go on writing for a moment.
+func killable(cmd *exec.Cmd) []byte {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, _ := cmd.CombinedOutput()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return out
 }
 
 // at is the same synced library in another folder.

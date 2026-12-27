@@ -571,7 +571,8 @@ A disk that isn't mounted must not look like an empty library, so:
 - `--yes` isn't enough to remove more than half of the items. Without it, the usual
   question is.
 - Nothing is removed either if the source is a synced library whose last `sync` didn't
-  finish, since albums can be missing there for the moment. The rest is synced as
+  finish, or that has a manifest that can't be read, since albums can be missing there
+  for the moment. An item that would lose audio stays as it is. The rest is synced as
   usual, with a warning.
 
 **Writing.** Each item is done in this order, so that no journal is needed:
@@ -608,7 +609,7 @@ SD cards and players mostly have FAT32 or exFAT:
 - Without locks, or a way to flush files, `sync` goes on. If a rename can't refuse
   to replace something, that is checked right before.
 - The review says about how much space is needed and how much is free, and warns
-  if that doesn't fit.
+  if that doesn't fit. It is a guess, since nothing is converted yet.
 - A full or unplugged disk stops `sync` with one error. Finished items stay, and
   the next `sync` does the rest.
 
@@ -659,8 +660,9 @@ nothing of it is removed.
 When the source is itself a synced library, its manifests say what its items are, where
 an archive has lockfiles and overrides. Values and `[names]` come from there. Nothing
 else is different: `source` is the audio of the file in that library, wherever that one
-got it from.
-
+got it from. A file there that isn't as its manifest says is an error, which `sync` in that
+library solves. It is locked while another one syncs from it, also during the review, so
+a `sync` there has to wait.
 
 ## Music
 

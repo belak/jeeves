@@ -62,10 +62,12 @@ type onDisk struct {
 	stat  fileStat
 }
 
-// matches says whether a file has the recorded size and time.
+// matches says whether a file has the recorded size and time. Where times are
+// in steps of 2 seconds, one that close is the same.
 func (c claim) matches(stat fileStat) bool {
-	modified := time.Unix(stat.modified.Unix())
-	return stat.size == c.size && modified.Equal(c.modified)
+	off := time.Unix(stat.modified.Unix()).Sub(c.modified).Abs()
+	return stat.size == c.size &&
+		(off == 0 || stat.coarse && off <= 2*time.Second)
 }
 
 func (c claim) with(stat fileStat) claim {
@@ -100,9 +102,14 @@ func (l *Library) look(
 	if err != nil {
 		return 0, onDisk{}, err
 	}
-	out := onDisk{file.with(stat), stat}
+	// What is recorded stays, also if the time here is only close to it.
+	out := onDisk{file.claim, stat}
+	recorded := file.matches(stat)
+	if !recorded {
+		out.claim = file.with(stat)
+	}
 	out.name = filepath.Base(path)
-	if file.matches(stat) {
+	if recorded {
 		return diskRecorded, out, nil
 	}
 	if hash, err := l.hashOf(path); err == nil && hash == file.hash {

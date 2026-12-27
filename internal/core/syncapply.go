@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -51,33 +52,107 @@ func newMarker(path string) error {
 	return nil
 }
 
+// stops returns what an error means for the whole run, if anything: that a
+// library isn't there any more, or that the disk is full or can't be written.
+func (s *Sync) stops(err error) error {
+	for _, root := range []string{s.library.Root, s.source.Root} {
+		if err := readable(root); err != nil {
+			return fmt.Errorf("%w, so `sync` stopped", err)
+		}
+	}
+	written := probe(s.library.Root)
+	full := func(err error) bool {
+		return errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT)
+	}
+	switch {
+	case full(err) || full(written):
+		return invalid(s.library.Root,
+			errors.New("the disk is full, so `sync` stopped"))
+	case written != nil:
+		return invalid(s.library.Root, fmt.Errorf("can't be written to any "+
+			"more, as when its disk is unplugged, so `sync` stopped: %w",
+			written))
+	}
+	return nil
+}
+
+// readable checks that a library is still there.
+func readable(root string) error {
+	if _, err := os.ReadFile(libraryPath(root)); err != nil {
+		return invalid(root,
+			errors.New("isn't there any more, or can't be read"))
+	}
+	return nil
+}
+
+// probe says whether something can still be written to the library. It never
+// writes through a link that is there.
+func probe(root string) error {
+	// Where the next run clears away what a crash leaves.
+	err := os.Mkdir(stagingDir(root), 0o755)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	path := filepath.Join(stagingDir(root), "probe")
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(path) }()
+	_, err = f.Write(make([]byte, 4096))
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return flush(path)
+}
+
+// whole is the error of something that the run can't do without.
+func (s *Sync) whole(err error) error {
+	if stop := s.stops(err); stop != nil {
+		return stop
+	}
+	return err
+}
+
 // Run carries out what was planned, and returns how many items were synced
-// and removed. The errors of single items are reported as they happen.
+// and removed. The errors of single items are reported as they happen, and one
+// that stops the run is returned.
 func (s *Sync) Run(report func(error)) (synced, removed int, err error) {
 	if !s.dirty() {
 		return 0, 0, nil
 	}
 	l := s.library
 	if err := createStaging(l.Root); err != nil {
-		return 0, 0, err
+		return 0, 0, s.whole(err)
 	}
 	marker := syncingPath(l.Root)
 	if err := newMarker(marker); err != nil {
-		return 0, 0, err
+		return 0, 0, s.whole(err)
 	}
 	if err := flush(filepath.Dir(marker)); err != nil {
-		return 0, 0, err
+		return 0, 0, s.whole(err)
 	}
 	crashPoint()
 	runPoint("approved", l.Root)
 
 	// Folders that weren't emptied, where nothing else goes.
 	kept := map[string]bool{}
-	fail := func(one *syncItem, err error) {
+	// item reports the error of an item, unless it stops everything.
+	item := func(err error) error {
+		if stop := s.stops(err); stop != nil {
+			return stop
+		}
 		report(err)
+		return nil
+	}
+	fail := func(one *syncItem, err error) error {
 		if one.from != "" {
 			kept[fold(one.from)] = true
 		}
+		return item(err)
 	}
 	// Asked once, before anything is removed.
 	back, unsure := s.stillThere()
@@ -93,10 +168,10 @@ func (s *Sync) Run(report func(error)) (synced, removed int, err error) {
 		if err == nil {
 			err = s.remove(one)
 		}
-		if err != nil {
-			fail(one, err)
-		} else {
+		if err == nil {
 			removed++
+		} else if err := fail(one, err); err != nil {
+			return synced, removed, err
 		}
 	}
 	parked := map[*syncItem]*parked{}
@@ -107,7 +182,9 @@ func (s *Sync) Run(report func(error)) (synced, removed int, err error) {
 		}
 		p, err := s.park(one)
 		if err != nil {
-			fail(one, err)
+			if err := fail(one, err); err != nil {
+				return synced, removed, err
+			}
 			stuck[one] = true
 			continue
 		}
@@ -125,7 +202,9 @@ func (s *Sync) Run(report func(error)) (synced, removed int, err error) {
 		}
 		switch {
 		case err != nil:
-			report(err)
+			if err := item(err); err != nil {
+				return synced, removed, err
+			}
 		case one.changes():
 			synced++
 		}
@@ -134,18 +213,23 @@ func (s *Sync) Run(report func(error)) (synced, removed int, err error) {
 	for _, one := range s.items {
 		if p := parked[one]; p != nil && !p.spent {
 			if err := s.unpark(one, p); err != nil {
-				report(err)
+				if err := item(err); err != nil {
+					return synced, removed, err
+				}
 			}
 		}
 	}
 
 	if err := clearStaging(l.Root); err != nil {
-		return synced, removed, err
+		return synced, removed, s.whole(err)
 	}
 	if err := os.Remove(marker); err != nil {
-		return synced, removed, invalid(marker, err)
+		return synced, removed, s.whole(invalid(marker, err))
 	}
-	return synced, removed, flush(filepath.Dir(marker))
+	if err := flush(filepath.Dir(marker)); err != nil {
+		return synced, removed, s.whole(err)
+	}
+	return synced, removed, nil
 }
 
 // stillThere reads the other library again, and returns the items of it that
@@ -161,6 +245,13 @@ func (s *Sync) stillThere() (map[string]bool, error) {
 		map[string]Kind{s.source.kindName: s.source.Kind})
 	if err != nil {
 		return nil, err
+	}
+	// Without locks, a sync there can have started since the review.
+	if source.Synced != nil {
+		started, err := exists(syncingPath(source.Root))
+		if err != nil || started {
+			return nil, &ChangedError{Path: source.Root}
+		}
 	}
 	check := Sync{library: s.library, source: source}
 	found, chosen, err := check.walkSource()
@@ -276,14 +367,12 @@ func (s *Sync) park(one *syncItem) (*parked, error) {
 	return p, nil
 }
 
-// unpark puts back the files of an item that failed, as far as their names are
-// still free. Its manifest then names just those, and the next run makes the
-// others again.
+// unpark puts back the files of an item that failed. If one can't be, because
+// it was used or its name is taken, none is, so that its manifest is never
+// left with a part of them. The next run makes them again.
 func (s *Sync) unpark(one *syncItem, p *parked) error {
 	l := s.library
 	folder := filepath.Join(l.Root, one.from)
-	back := *one.m
-	back.files = nil
 	var moves [][2]string
 	for i, step := range one.steps {
 		if step.old == nil {
@@ -299,25 +388,18 @@ func (s *Sync) unpark(one *syncItem, p *parked) error {
 		if err != nil {
 			return err
 		}
-		// One that the item used already stays missing.
-		if !there || taken {
-			continue
-		}
-		moves = append(moves, [2]string{from, to})
-		for _, file := range one.m.files {
-			if norm.NFC.String(file.name) == norm.NFC.String(step.old.name) {
-				back.files = append(back.files, file)
-			}
+		if there && !taken {
+			moves = append(moves, [2]string{from, to})
 		}
 	}
-	if len(moves) == 0 {
+	if len(moves) == 0 || len(moves) != len(one.m.files) {
 		return nil
 	}
 	if err := l.makeFolder(one.from); err != nil {
 		return err
 	}
 	// First, so that none of them is there without being known.
-	if err := l.saveManifest(&back); err != nil {
+	if err := l.saveManifest(one.m); err != nil {
 		return err
 	}
 	for _, move := range moves {
@@ -352,12 +434,12 @@ func (l *Library) makeFolder(folder string) error {
 // moved out of the way already.
 func (s *Sync) update(one *syncItem, p *parked) error {
 	l := s.library
-	g, err := shareItem(filepath.Join(s.source.Root, one.w.source))
+	release, err := s.hold(one.w.source)
 	if err != nil {
 		return err
 	}
-	defer g.Close()
-	w, err := l.wantedFrom(s.source, one.w.source)
+	defer release()
+	w, err := s.wantedNow(one.w.source)
 	if err != nil {
 		return err
 	}

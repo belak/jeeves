@@ -3,6 +3,7 @@ package core
 // Which items here are which ones of the other library, and which are removed.
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -40,6 +41,14 @@ func (s *Sync) pair(
 		m := bySource[norm.NFC.String(item)]
 		delete(bySource, norm.NFC.String(item))
 		switch {
+		case problems[i] == nil && m != nil &&
+			(s.unfinished || s.middle != nil && len(found.Unreadable) > 0) &&
+			lacks(results[i], m):
+			// The files can be missing there for the moment.
+			s.Warnings = append(s.Warnings, m.path+" is left as it is, since "+
+				"files of it are missing in the library synced from for the "+
+				"moment, so run `jeeves sync` there first")
+			held = append(held, m)
 		case problems[i] == nil:
 			one := &syncItem{w: results[i], m: m}
 			items = append(items, one)
@@ -78,17 +87,18 @@ func (s *Sync) pair(
 	everything := func(*manifest) bool { return true }
 	if len(found.Unreadable) > 0 {
 		// Anything could be in there, so there is no pairing either.
-		s.Warnings = append(s.Warnings, "nothing is removed, since a "+
-			"folder of the other library can't be read: "+
+		s.Warnings = append(s.Warnings, "nothing is removed, since "+
+			"something in the other library can't be read: "+
 			strings.Join(found.Unreadable, ", "))
 		gone, unchosen = hold(gone, everything), hold(unchosen, everything)
 	}
 	for _, item := range broken {
-		audio, err := s.lockedAudio(item)
+		audio, err := s.recordedAudio(item)
 		if err != nil {
 			if len(gone)+len(unchosen) > 0 {
 				s.Warnings = append(s.Warnings,
-					"nothing is removed, since this has no readable lockfile: "+item)
+					"nothing is removed, since it can't be told what audio "+
+						"this has: "+item)
 			}
 			gone, unchosen = hold(gone, everything), hold(unchosen, everything)
 			continue
@@ -112,6 +122,11 @@ func (s *Sync) pair(
 		})
 	}
 	removed := append(gone, unchosen...)
+	if s.unfinished && len(removed) > 0 {
+		s.Warnings = append(s.Warnings, "nothing is removed, since the last "+
+			"sync of the library synced from didn't finish")
+		return items, append(held, removed...)
+	}
 	slices.SortFunc(removed, func(a, b *manifest) int {
 		return comparePaths(a.path, b.path)
 	})
@@ -121,9 +136,32 @@ func (s *Sync) pair(
 	return items, held
 }
 
-// lockedAudio is the audio of an item of the other library, as its lockfile
-// says. It is replaced in one step, so it can be read without the guard.
-func (s *Sync) lockedAudio(item string) (string, error) {
+// lacks says whether an item here has audio that what is wanted doesn't.
+func lacks(w *wanted, m *manifest) bool {
+	return slices.ContainsFunc(m.files, func(file syncedFile) bool {
+		return file.key != "" &&
+			!slices.ContainsFunc(w.files, func(other original) bool {
+				return other.hash == file.source
+			})
+	})
+}
+
+// recordedAudio is the audio of an item of the other library, as its lockfile
+// or manifest says. A lockfile is replaced in one step, so it can be read
+// without the guard.
+func (s *Sync) recordedAudio(item string) (string, error) {
+	if s.source.Synced != nil {
+		var hashes []ContentHash
+		for _, file := range s.middle[norm.NFC.String(item)].files {
+			if file.key != "" {
+				hashes = append(hashes, file.hash)
+			}
+		}
+		if len(hashes) == 0 {
+			return "", errors.New("its manifest names no files")
+		}
+		return audioKey(hashes), nil
+	}
 	text, err := os.ReadFile(lockPath(filepath.Join(s.source.Root, item)))
 	if err != nil {
 		return "", err

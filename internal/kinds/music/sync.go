@@ -207,6 +207,11 @@ func (c *scaler) scale(cover core.Data, side int) (core.Data, error) {
 	return out, nil
 }
 
+// Content reads a picture of a file.
+func (target) Content(path string, data core.Data) ([]byte, error) {
+	return readEmbedded(path, data.Hash)
+}
+
 // Write writes the tags and pictures of a file that is made from source, with
 // the totals of track and disc in their numbers, since players look there.
 func (target) Write(

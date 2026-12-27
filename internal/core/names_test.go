@@ -38,6 +38,26 @@ func TestSafeMatchesTurnip(t *testing.T) {
 	}
 }
 
+func TestNamesNeverHaveWhatFATForbids(t *testing.T) {
+	forbidden := `"*/:<>?\|`
+	for r := range rune(0x20) {
+		forbidden += string(r)
+	}
+	for _, c := range forbidden {
+		for _, name := range []string{
+			string(c), "a" + string(c) + "b", "a " + string(c), "a." + string(c),
+		} {
+			for _, ascii := range []bool{false, true} {
+				got, err := checked(name, "", ascii)
+				assert.NoError(t, err)
+				assert.False(t, strings.ContainsAny(got, forbidden) ||
+					strings.HasSuffix(got, ".") || strings.HasSuffix(got, " "),
+					"%q gives %q", name, got)
+			}
+		}
+	}
+}
+
 // Turnip's patterns only match ASCII spaces.
 func TestUnicodeSpacesAreKept(t *testing.T) {
 	for _, c := range []struct{ name, want, ascii string }{

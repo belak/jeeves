@@ -21,6 +21,7 @@ type fileStat struct {
 	size              int64
 	modified, changed unix.Timespec
 	inode             uint64
+	coarse            bool // whether the time is in steps of 2 seconds
 }
 
 // newFileStat leaves out what FAT and exFAT make up, and keeps the time in the
@@ -29,9 +30,10 @@ func newFileStat(stat unix.Stat_t, fat bool) fileStat {
 	if fat {
 		seconds := stat.Mtim.Sec
 		return fileStat{size: stat.Size,
-			modified: unix.Timespec{Sec: seconds - seconds&1}}
+			modified: unix.Timespec{Sec: seconds - seconds&1}, coarse: true}
 	}
-	return fileStat{stat.Size, stat.Mtim, stat.Ctim, stat.Ino}
+	return fileStat{size: stat.Size, modified: stat.Mtim,
+		changed: stat.Ctim, inode: stat.Ino}
 }
 
 func (s fileStat) numbers() []int64 {
@@ -83,10 +85,10 @@ func flush(path string) error {
 	err = failPoint()
 	if err == nil {
 		// On macOS, this also empties the disk's own cache.
-		err = file.Sync()
+		err = refusedByFAT(path, file.Sync())
 	}
 	if unsupported(err) {
-		err = unix.Fsync(int(file.Fd()))
+		err = refusedByFAT(path, unix.Fsync(int(file.Fd())))
 	}
 	if err != nil && !unsupported(err) {
 		return invalid(path, err)
@@ -103,7 +105,10 @@ func renameNew(from, to string) error {
 func renameNewWith(
 	exclusive func(string, string) error, from, to string,
 ) error {
-	err := exclusive(from, to)
+	err := refusedByFAT(to, nil)
+	if err == nil {
+		err = exclusive(from, to)
+	}
 	if unsupported(err) {
 		// Not every filesystem can check and rename in one step.
 		var taken bool

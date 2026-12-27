@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,7 +74,13 @@ func lameShim(t *testing.T) (dir, log string) {
 // newSynced makes a synced library beside src, with extra settings.
 func newSynced(t *testing.T, src library, extra string) synced {
 	t.Helper()
-	dst := library{t: t, root: filepath.Join(filepath.Dir(src.root), "ipod")}
+	return newSyncedAs(t, src, "ipod", extra)
+}
+
+// newSyncedAs is newSynced with a folder of this name.
+func newSyncedAs(t *testing.T, src library, name, extra string) synced {
+	t.Helper()
+	dst := library{t: t, root: filepath.Join(filepath.Dir(src.root), name)}
 	assert.NoError(t, os.Mkdir(dst.root, 0o755))
 	out := dst.jeeves("init", "--from", src.root)
 	assert.Equal(t, 0, out.code, "%s", out.stderr)
@@ -220,4 +227,43 @@ func (l library) distinct(path string, tone int) string {
 		"--sample-rate=44100", "-o", full, full+".pcm")
 	assert.NoError(l.t, os.Remove(full+".pcm"))
 	return strings.TrimSpace(run(l.t, "metaflac", "--show-md5sum", full))
+}
+
+// sameAsNew checks that the library is what a new one with its settings would
+// be, apart from the times in the manifests.
+func (s synced) sameAsNew() {
+	s.t.Helper()
+	name := filepath.Base(s.dst.root) + "-new"
+	other := s.at(s.t, filepath.Join(filepath.Dir(s.dst.root), name))
+	assert.NoError(s.t, os.RemoveAll(other.dst.root))
+	other.dst.write(".jeeves/library.toml", s.dst.read(".jeeves/library.toml"))
+	other.sync()
+	got, want := s.media(), other.media()
+	for name := range got {
+		if strings.HasSuffix(name, ".txt") {
+			delete(got, name)
+		}
+	}
+	assert.Equal(s.t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(got)))
+	for name, content := range want {
+		assert.True(s.t, got[name] == content, "%s differs from a new sync", name)
+	}
+	assert.Equal(s.t, other.records(), s.records())
+}
+
+// records are the manifests without what differs between two copies.
+func (s synced) records() []string {
+	s.t.Helper()
+	found, err := filepath.Glob(s.dst.path(".jeeves/manifest/*.toml"))
+	assert.NoError(s.t, err)
+	var out []string
+	for _, path := range found {
+		content, err := os.ReadFile(path)
+		assert.NoError(s.t, err)
+		lines := slices.DeleteFunc(strings.Split(string(content), "\n"),
+			func(line string) bool { return strings.HasPrefix(line, "modified = ") })
+		out = append(out, strings.Join(lines, "\n"))
+	}
+	slices.Sort(out)
+	return out
 }

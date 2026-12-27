@@ -66,14 +66,15 @@ its code, and tick it here with anything the next session has to know.
     approval, since `flac` refuses it. Both are rare, and Kaleb should hear of them.
   - TagLib doesn't write a track number that starts with 0, so `writeMP3` gives it a 1 and
     changes that byte. `sync` needs this for `0/12` too.
-- [ ] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
-  library, then devices. Done when a random
-  series of changes gives the same library as a new sync. Tests: `sync`, `fill`, `mp3`,
-  `sync_covers`, `keep`, `moves`, `chain`, `devices`, `random`. Most of `lost` and
-  `losses`, and a good part of `chain`, test what was cut.
-  - Done: from an archive, with `init --from` and `status`. Left: from another synced
-    library, devices, and the random test.
-  - A synced library as the source only has to replace `wantedFrom` in `wanted.go`.
+- [x] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
+  library, then devices. Done when a random series of changes gives the same library as a
+  new sync. Tests: `sync`, `fill`, `mp3`, `sync_covers`, `keep`, `moves`, `chain`,
+  `devices`, `random`. Most of `lost` and `losses`, and a good part of `chain`, tested what
+  was cut.
+  - `JEEVES_RANDOM=10m just test -timeout 20m -run TestRandomChanges ./e2e` runs new random
+    changes for that long, and `JEEVES_SEED` repeats one.
+  - Folders can be named `CON` or `NUL`, as in turnip, which Windows can't open. Kaleb was
+    asked.
 - [ ] **6. Clean up.** Remove the Rust code, update README.md, and remove Rust from
   `flake.nix`.
 
@@ -117,9 +118,10 @@ Not tried yet: running on Linux, and on FAT and exFAT.
 
 ## Where it stands
 
-Next is step 5. Briefs for the subagents (`sync-1.md`, `sync-2.md`) and a log of decisions
-(`progress.md`) are in `.git/jeeves-go-briefs`, which is only on the machine it was made on.
+Next is step 6. Kaleb was asked about removing Rust from `flake.nix`.
 `.git/jeeves-turnip-compare/run.sh DIR` compares the Go version with turnip in a minute.
+Decisions are logged in `.git/jeeves-go-briefs/progress.md`. Both are only on the machine
+they were made on.
 
 Nothing has talked to the real MusicBrainz yet. Kaleb will try real albums once Jeeves is
 about ready to replace turnip, so don't ask before then. List it as open when step 6 is
