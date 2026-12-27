@@ -75,8 +75,9 @@ its code, and tick it here with anything the next session has to know.
     changes for that long, and `JEEVES_SEED` repeats one.
   - Folders can be named `CON` or `NUL`, as in turnip, which Windows can't open. Kaleb was
     asked.
-- [ ] **6. Clean up.** Remove the Rust code, update README.md, and remove Rust from
-  `flake.nix`.
+- [ ] **6. Clean up.** The Rust code is gone, and README.md describes the Go version. Left:
+  remove Rust from `flake.nix`, move `rsgain` to the programs that Jeeves runs, remove
+  `/target` from `.gitignore` once that folder is deleted, and delete this file.
 
 Ask before changing `flake.nix`, and before any CI change. `just check` runs the
 formatters, the linter, and the tests.

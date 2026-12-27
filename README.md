@@ -71,26 +71,26 @@ as they are. Covers are never scaled up, so a large value keeps their size.
 
 `sync` adds the albums that the synced library doesn't have, with the tags and covers
 that `fix` would give them, and updates the ones it has. Only new audio or another
-`convert` makes it copy or convert a file again. Changes to the copies are undone, and
-the review says so. It never changes the library it reads, and never replaces files that
-it didn't make. `--from DIR` reads the library from another place once, and `--all` shows
-all changes to albums that were synced before. Albums that lose something, such as an
-edit or a track, come first in the review.
+`convert` makes it copy or convert a file again. `include` and `exclude` under `[sync]`
+list the folders to sync, for a device that can't hold everything. `--from DIR` reads the
+library from another place once.
 
-An album that moves to another folder in either library also moves in the synced one, with
-your own files in its folder. One that is gone from the library is removed, after the
-review has named it, but your own files stay. If it could still be there, as an album with
-an error or in a folder that can't be read, it is kept with a warning. If more than half of
-the albums would be removed, or have all of their tracks replaced, `sync --yes` stops and
-changes nothing. Run it without `--yes` to answer the question yourself.
+It never changes the library it reads, and never replaces files that it didn't make. Tags
+that were changed in a copy are written again, but a copy with other audio is an error,
+since it could be a file of yours. An album that is gone from the library is removed, after
+the review has named it. It is kept if it could still be there, as an album with an error
+or in a folder that can't be read. If more than half of the albums would be removed,
+`--yes` isn't enough, and `sync` asks. Your own files stay in the folder that they are in,
+also when the album moves to another one.
+
+A crash or a pulled cable loses nothing that can't be made again: the next `sync` finishes
+the job, which can mean converting an album twice.
 
 SD cards and players with FAT32 or exFAT work too. The review says about how much space is
 needed and how much is free. If the disk gets full or is unplugged, `sync` stops, albums
-that are finished stay, and the next `sync` does the rest. Files such as `.DS_Store` and
-`Thumbs.db`, which systems create by themselves, don't keep a folder from being removed.
+that are finished stay, and the next `sync` does the rest.
 
-`status` lists what `sync` would change. If the other library isn't there, it only checks
-whether the copies were edited or deleted.
+`status` lists what `sync` would change, for which it needs the other library too.
 
 A synced library can be the source of others, so that albums are only converted once:
 
@@ -101,9 +101,6 @@ jeeves sync
 ```
 
 Sync `~/music-mp3` first, since only that one is read, and not the library that it is from.
-If albums went missing in it by themselves, as on a failing disk, nothing can be synced from it
-until `sync` there makes them again, or you tell it to forget them, which it asks without
-`--yes`.
 
 ## Development
 
@@ -111,8 +108,12 @@ The Nix dev shell has every tool needed to build and test:
 
 ```sh
 nix develop
-cargo test
+just build   # makes tmp/jeeves
+just check   # formatting, lint, and tests
 ```
+
+The tests in `e2e` run the built program on generated media. They never reach MusicBrainz or
+the Cover Art Archive.
 
 ## License
 

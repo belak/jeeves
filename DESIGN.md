@@ -4,8 +4,8 @@ Jeeves is a command-line tool that keeps folders of media matching their
 metadata. It imports music, books, and eventually video into a tidy archive,
 and builds smaller converted copies for players and e-readers.
 
-Status: being rewritten in Go. A finished first version in Rust is tagged
-`rust-mvp`, and [docs/go-rewrite.md](docs/go-rewrite.md) tracks the work. Anything
+Status: music works, but hasn't been used on a real library yet. The first version was
+written in Rust, which is tagged `rust-mvp`. Anything
 marked *(proposed)* fills a gap and hasn't been discussed in detail.
 
 The first version (the MVP) replaces [turnip](https://github.com/belak/turnip)
@@ -1106,7 +1106,7 @@ Some of these fail quietly, so Jeeves checks for it:
 
 ### Output
 
-Follow what `diff`, `git`, and Cargo already do:
+Follow what `diff`, `git`, and compilers already do:
 
 - `-` for old values and `+` for new ones, each on its own line.
 - `error:`, `warning:`, and `help:` prefixes. Help text is fixed; details go in
@@ -1191,8 +1191,7 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 
 Each milestone is usable or testable by itself. Stop after each one for review.
 
-The Go rewrite repeats the first five, which the Rust version finished. See
-[docs/go-rewrite.md](docs/go-rewrite.md).
+The first five are done.
 
 1. **Compare, without writing**, for one album and one EPUB.
 2. **`init`, `status`, and `fix` for music**, with safe writes.
