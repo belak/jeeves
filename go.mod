@@ -8,6 +8,7 @@ require (
 	github.com/nikolalohinski/gonja/v2 v2.10.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	go.senan.xyz/taglib v0.15.1
+	golang.org/x/sys v0.43.0
 	golang.org/x/text v0.45.0
 )
 
@@ -22,5 +23,4 @@ require (
 	github.com/sirupsen/logrus v1.9.3 // indirect
 	github.com/tetratelabs/wazero v1.11.1-0.20260428013916-2bbd517b7633 // indirect
 	golang.org/x/exp v0.0.0-20240719175910-8a7402abbf56 // indirect
-	golang.org/x/sys v0.43.0 // indirect
 )

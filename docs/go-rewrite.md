@@ -21,8 +21,9 @@ player doesn't check that the MP3 library is up to date with the archive.
 
 ## Steps
 
-Do one at a time, and stop after each for review. Port the tests of a step before its
-code, and tick it here with anything the next session has to know.
+Do one at a time, on the local branch `belak/go-rewrite`, and go on to the next without
+waiting. Only stop for design decisions that need Kaleb. Port the tests of a step before
+its code, and tick it here with anything the next session has to know.
 
 - [x] **1. Compare.** Items, config, lockfile, overrides, templates, and the review
   screen. Read FLAC and EPUB. Done when `fix --dry-run ITEM` works for an album and a
@@ -96,7 +97,7 @@ real files, compare the length in the header with the result instead.
 - One session leads: it plans a step, hands parts to a subagent with a cheaper model, has
   another one review the result against DESIGN.md, and reports. Give moving and deleting
   files a full review.
-- Never push. Show the commit plan and wait for a yes before committing.
+- Never push. Commit each finished step to the local branch without asking.
 - Don't make disk images on this Mac, and don't touch a real library or the host `freya`.
 - Generate test media. Turnip (`~/Code/turnip`) is written in Go and has working code for
   MusicBrainz, file names, and renames that is worth reading first.

@@ -20,10 +20,11 @@ clean:
 test *args="./...":
     CGO_ENABLED=0 go test {{ args }}
 
-# Run linting checks
+# Run linting checks, also on what only test builds have
 [group('check')]
 lint:
     golangci-lint run
+    golangci-lint run --build-tags testhooks
 
 # Format all code (pass --fail-on-change to check only)
 [group('check')]

@@ -29,6 +29,11 @@ func readSection(path string) (section, error) {
 	if err != nil {
 		return section{}, invalid(path, err)
 	}
+	return parseSection(path, text)
+}
+
+// parseSection reads the TOML that the file at path holds.
+func parseSection(path string, text []byte) (section, error) {
 	s := section{path: path, table: map[string]any{}}
 	if err := toml.Unmarshal(text, &s.table); err != nil {
 		var decode *toml.DecodeError

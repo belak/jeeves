@@ -19,6 +19,13 @@ type Kind interface {
 	Hash(path string) (ContentHash, error)
 }
 
+// Writer is a kind whose files can be written.
+type Writer interface {
+	// Write puts these fields in the file at path, which is a copy, and
+	// removes every other tag. It leaves the rest of the file as it is.
+	Write(path string, fields Fields) error
+}
+
 // Normalizer is a kind with tidy-up rules and calculated fields.
 type Normalizer interface {
 	// Normalize applies the tidy-up rules to the metadata source's values.
@@ -159,6 +166,12 @@ func (s *Schema) checkSetting(name, value string) error {
 
 // parse converts a TOML value. An empty one is cleared, whatever the type.
 func (f FieldDef) parse(value any) (Value, error) {
+	// Files can't hold an empty string in a list. Fields that they don't hold
+	// keep them, such as a list with empty join phrases.
+	if list, ok := value.([]any); ok && f.InFiles() {
+		value = slices.DeleteFunc(slices.Clone(list),
+			func(v any) bool { return v == "" })
+	}
 	if list, ok := value.([]any); value == "" || ok && len(list) == 0 {
 		return List{}, nil
 	}

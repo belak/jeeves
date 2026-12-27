@@ -161,81 +161,85 @@ type lock struct {
 	hashes map[FileKey]ContentHash
 }
 
-// readLock reads the lockfile of item, which is relative to the root.
-func readLock(root, item string, schema *Schema) (lock, error) {
+// parseLock reads a lockfile's table. item is the folder that it belongs to,
+// relative to the root.
+func parseLock(
+	top section, item string, schema *Schema,
+) (lock, lockFile, error) {
+	var raw lockFile
 	out := lock{
 		item:   Item{Path: item, Fields: Fields{}},
 		hashes: map[FileKey]ContentHash{},
 	}
-	top, err := readSection(lockPath(filepath.Join(root, item)))
-	if err != nil {
-		return out, err
-	}
+	fail := func(err error) (lock, lockFile, error) { return out, raw, err }
 	if err := top.checkVersion(); err != nil {
-		return out, err
+		return fail(err)
 	}
-	err = top.only("version", "metadata", "fetched", "item", "file")
+	err := top.only("version", "metadata", "fetched", "item", "file")
 	if err != nil {
-		return out, err
+		return fail(err)
 	}
-	if _, err := top.string("metadata"); err != nil {
-		return out, err
+	if raw.metadata, err = top.string("metadata"); err != nil {
+		return fail(err)
 	}
 	if err := top.checkDate("fetched"); err != nil {
-		return out, err
+		return fail(err)
 	}
+	raw.fetched = top.table["fetched"]
 
 	files, err := top.files()
 	if err != nil {
-		return out, err
+		return fail(err)
 	}
 	if len(files) == 0 {
-		return out, top.error("no files are listed")
+		return fail(top.error("no files are listed"))
 	}
 	seen := map[string]bool{}
 	for _, file := range files {
 		name, err := file.string("name")
 		if err != nil {
-			return out, err
+			return fail(err)
 		}
 		if !isFileName(name) {
-			return out, file.error("name must be a plain file name")
+			return fail(file.error("name must be a plain file name"))
 		}
 		if seen[norm.NFC.String(name)] {
-			return out, file.error("another file has the same name")
+			return fail(file.error("another file has the same name"))
 		}
 		seen[norm.NFC.String(name)] = true
 		text, err := file.string("hash")
 		if err != nil {
-			return out, err
+			return fail(err)
 		}
 		hash, ok := parseContentHash(text)
 		if !ok {
-			return out, file.error("hash isn't valid")
+			return fail(file.error("hash isn't valid"))
 		}
 		out.hashes[file.key] = hash
 		if _, ok := file.table["metadata_id"]; ok {
 			if _, err := file.string("metadata_id"); err != nil {
-				return out, err
+				return fail(err)
 			}
 		}
 		fields, err := lockFields(
 			file.section, schema, "name", "hash", "metadata_id")
 		if err != nil {
-			return out, err
+			return fail(err)
 		}
 		out.item.Files = append(out.item.Files,
 			File{Key: file.key, Name: name, Fields: fields})
+		raw.files = append(raw.files, lockEntry{file.key, file.table})
 	}
 
 	table, ok, err := top.sub("item")
 	if err != nil || !ok {
-		return out, err
+		return fail(err)
 	}
+	raw.item = table.table
 	if out.item.Fields, err = lockFields(table, schema); err != nil {
-		return out, err
+		return fail(err)
 	}
-	return out, table.noFileFields(schema, out.item.Fields)
+	return fail(table.noFileFields(schema, out.item.Fields))
 }
 
 func lockFields(s section, schema *Schema, skip ...string) (Fields, error) {
@@ -244,9 +248,11 @@ func lockFields(s section, schema *Schema, skip ...string) (Fields, error) {
 	return fields, err
 }
 
-// isFileName says whether a name stays inside the folder it is joined to.
+// isFileName says whether a name stays inside the folder it is joined to, and
+// isn't Jeeves's own in any letter case.
 func isFileName(name string) bool {
-	return !slices.Contains([]string{"", ".", "..", dir}, name) &&
+	return !slices.Contains([]string{"", ".", ".."}, name) &&
+		!strings.EqualFold(name, dir) &&
 		!strings.ContainsAny(name, "/\\\x00")
 }
 
@@ -268,18 +274,19 @@ type nameOverrides struct {
 // nameRoles are the roles of the fields that templates see.
 var nameRoles = []Role{RoleStored, RoleDerived, RoleNameOnly}
 
-// readOverrides reads the overrides of the item that the lock belongs to, if
-// it has any.
-func readOverrides(root string, l lock, schema *Schema) (overrides, error) {
+// readOverrides reads the overrides of the item that the lock belongs to. The
+// text is nil if it has none.
+func readOverrides(
+	path string, text []byte, l lock, schema *Schema,
+) (overrides, error) {
 	out := overrides{
 		files: map[FileKey]Fields{},
 		names: nameOverrides{files: map[FileKey]Fields{}},
 	}
-	path := filepath.Join(root, l.item.Path, dir, "overrides.toml")
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+	if text == nil {
 		return out, nil
 	}
-	top, err := readSection(path)
+	top, err := parseSection(path, text)
 	if err != nil {
 		return out, err
 	}

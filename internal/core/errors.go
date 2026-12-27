@@ -61,6 +61,13 @@ func (e *InterruptedError) Error() string {
 	return escape(e.Item) + ": an earlier run was interrupted"
 }
 
+// ChangedError means that an item or file changed after it was read.
+type ChangedError struct{ Path string }
+
+func (e *ChangedError) Error() string {
+	return escape(e.Path) + ": changed since it was read"
+}
+
 // InvalidError is a problem with one file or folder.
 type InvalidError struct {
 	Path string
@@ -92,6 +99,8 @@ func Describe(err error) (message, help string) {
 		help = "check whether two files were swapped"
 	case *InterruptedError:
 		help = "run `jeeves fix` to finish renaming its files"
+	case *ChangedError:
+		help = "run it again to see what is needed now"
 	case *InvalidError:
 	default:
 		return escape(err.Error()), ""

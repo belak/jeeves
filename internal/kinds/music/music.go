@@ -20,6 +20,7 @@ type Kind struct{}
 var (
 	_ core.Kind       = Kind{}
 	_ core.Normalizer = Kind{}
+	_ core.Writer     = Kind{}
 )
 
 const featuredArtists = "featured_artists"

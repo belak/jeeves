@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/belak/jeeves/internal/core"
@@ -20,23 +19,30 @@ var kinds = map[string]core.Kind{
 	"music": music.Kind{},
 }
 
-const usage = `usage: jeeves [-C DIR] fix --dry-run [--all] [PATH...]
+const usage = `usage: jeeves [-C DIR] COMMAND
 
-Shows the changes that would make files match their lockfile and overrides.
+  init KIND       make this folder a library of music or books
+  status [PATH...]
+                  list the items that are out of date
+  fix [--dry-run|--yes] [--all] [PATH...]
+                  make files match their lockfile and overrides
+
   -C DIR     run as if started in DIR
   --dry-run  stop after showing the changes
+  --yes      make the changes without asking
   --all      show every change, including IDs and sort names
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 type options struct {
-	dir    string
-	dryRun bool
-	all    bool
-	paths  []string
+	command, dir string
+	dryRun, yes  bool
+	all          bool
+	// args is the kind for init, and otherwise the paths to look in.
+	args []string
 }
 
 func parse(args []string) (options, error) {
@@ -62,42 +68,57 @@ func parse(args []string) (options, error) {
 	if len(args) == 0 {
 		return o, errors.New("no command given")
 	}
-	if args[0] != "fix" {
-		return o, fmt.Errorf("unknown command: %s", args[0])
+	o.command, args = args[0], args[1:]
+	set := flags(o.command)
+	switch o.command {
+	case "init", "status":
+	case "fix":
+		set.BoolVar(&o.dryRun, "dry-run", false, "")
+		set.BoolVar(&o.yes, "yes", false, "")
+		set.BoolVar(&o.all, "all", false, "")
+	default:
+		return o, fmt.Errorf("unknown command: %s", o.command)
 	}
-	args = args[1:]
 
 	// Everything after "--" is a path.
 	var last []string
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, last = args[:i], args[i+1:]
 	}
-	fix := flags("fix")
-	fix.BoolVar(&o.dryRun, "dry-run", false, "")
-	fix.BoolVar(&o.all, "all", false, "")
 	// The flag package stops at the first path, so parse again after each.
 	for {
-		if err := fix.Parse(args); err != nil {
+		if err := set.Parse(args); err != nil {
 			return o, err
 		}
-		if fix.NArg() == 0 {
+		if set.NArg() == 0 {
 			break
 		}
-		o.paths = append(o.paths, fix.Arg(0))
-		args = fix.Args()[1:]
+		o.args = append(o.args, set.Arg(0))
+		args = set.Args()[1:]
 	}
-	o.paths = append(o.paths, last...)
+	o.args = append(o.args, last...)
+
+	switch {
+	case o.dryRun && o.yes:
+		return o, errors.New("--dry-run and --yes can't be used together")
 	// The same goes for paths, which would mean the current folder.
-	if slices.Contains(o.paths, "") {
+	case slices.Contains(o.args, ""):
 		return o, errors.New("empty path")
-	}
-	if len(o.paths) == 0 {
-		o.paths = []string{"."}
+	case o.command == "init" && len(o.args) != 1:
+		return o, errors.New("init needs one kind: music or books")
+	case o.command != "init" && len(o.args) == 0:
+		o.args = []string{"."}
 	}
 	return o, nil
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+// app is where a command reads and writes.
+type app struct {
+	stdin          *os.File
+	stdout, stderr io.Writer
+}
+
+func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	o, err := parse(args)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
@@ -107,9 +128,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %s\n%s", core.Printable(err.Error()), usage)
 		return 2
 	}
-	ok, err := fix(o, stdout, stderr)
+	a := app{stdin, stdout, stderr}
+	ok, err := a.run(o)
 	if err != nil {
-		report(stderr, err)
+		a.report(err)
 	}
 	if err != nil || !ok {
 		return 1
@@ -117,72 +139,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func report(stderr io.Writer, err error) {
-	message, help := core.Describe(err)
-	fmt.Fprintf(stderr, "error: %s\n", message)
-	if help != "" {
-		fmt.Fprintf(stderr, "help: %s\n", help)
-	}
-}
-
-// fix returns whether every item went well. The errors of single items are
-// reported here.
-func fix(o options, stdout, stderr io.Writer) (bool, error) {
+// run returns whether every item went well. The errors of single items are
+// reported as they happen.
+func (a app) run(o options) (bool, error) {
 	if o.dir != "" {
 		if err := os.Chdir(o.dir); err != nil {
 			return false, err
 		}
 	}
-	if !o.dryRun {
-		return false, errors.New("fixing isn't implemented yet, only --dry-run")
+	switch o.command {
+	case "init":
+		return a.init(o)
+	case "status":
+		return a.status(o)
 	}
-	library, err := core.Open(o.paths[0], kinds)
+	return a.fix(o)
+}
+
+func (a app) init(o options) (bool, error) {
+	path, err := core.Init(".", o.args[0], kinds)
 	if err != nil {
 		return false, err
 	}
-	found, err := library.Items(o.paths)
-	if err != nil {
-		return false, err
-	}
-	warn := func(message, path string) {
-		fmt.Fprintf(stderr, "warning: %s: %s\n", message, core.Printable(path))
-	}
-	for _, path := range found.Unreadable {
-		warn("left out, since it can't be read", path)
-	}
-	for _, path := range found.Unlocked {
-		warn("left out, since its .jeeves folder has no lock.toml", path)
-	}
+	fmt.Fprintf(a.stdout, "created %s\n", core.Printable(path))
+	return true, nil
+}
 
-	ok := true
-	var plans []*core.Plan
-	for _, item := range found.Items {
-		plan, err := library.Plan(item)
-		if err != nil {
-			report(stderr, err)
-			ok = false
-			continue
-		}
-		for _, name := range plan.Unmanaged {
-			warn("not in the lockfile", filepath.Join(plan.Item, name))
-		}
-		if len(plan.Changes) > 0 {
-			plans = append(plans, plan)
-		}
+func (a app) report(err error) {
+	message, help := core.Describe(err)
+	fmt.Fprintf(a.stderr, "error: %s\n", message)
+	if help != "" {
+		fmt.Fprintf(a.stderr, "help: %s\n", help)
 	}
-
-	total := 0
-	for _, plan := range plans {
-		total += len(plan.Changes)
-		fmt.Fprintln(stdout, core.Render(
-			library.Kind.Schema(), plan.Item, plan.Changes, o.all))
-	}
-	switch {
-	case len(plans) == 0:
-		fmt.Fprintln(stdout, "no changes")
-	case len(plans) > 1:
-		fmt.Fprintf(stdout, "%s to %s\n",
-			core.Count(total, "change"), core.Count(len(plans), "item"))
-	}
-	return ok, nil
 }

@@ -442,7 +442,8 @@ never changes a library unexpectedly.
 An item isn't moved to a folder that already exists, into itself, or into another
 item. Parent folders left empty, apart from [junk](#devices), are removed. On a filesystem that ignores letter
 case, a parent folder that other items share keeps the spelling it has, since
-items that disagree would otherwise rename it back and forth.
+items that disagree would otherwise rename it back and forth. Once the others
+have left it, the next `fix` can change its spelling.
 
 ### update
 

@@ -104,17 +104,7 @@ func readHeader(path string) (header, error) {
 	if _, err := io.ReadFull(file, start[:]); err != nil {
 		return header{}, errors.New("not a FLAC file")
 	}
-	if string(start[:3]) == "ID3" {
-		// The size uses seven bits of each byte, and leaves out the header
-		// and the footer that a flag announces.
-		for _, b := range start[6:] {
-			head.id3v2 = head.id3v2<<7 | int64(b&0x7f)
-		}
-		head.id3v2 += 10
-		if start[5]&0x10 != 0 {
-			head.id3v2 += 10
-		}
-	}
+	head.id3v2 = id3v2Size(start[:])
 	if _, err := file.Seek(head.id3v2, io.SeekStart); err != nil {
 		return header{}, err
 	}
@@ -163,10 +153,27 @@ func readHeader(path string) (header, error) {
 	return head, nil
 }
 
-// parseComments reads a Vorbis comment block, and refuses any damage. Pictures
-// aren't read yet, and the channel mask is kept by every command, so neither
-// is returned.
-func parseComments(data []byte) (map[string][]string, error) {
+// id3v2Size returns the size of an ID3v2 tag at the start of a file, or 0.
+// start holds at least 10 bytes of it.
+func id3v2Size(start []byte) int64 {
+	if string(start[:3]) != "ID3" {
+		return 0
+	}
+	// The size uses seven bits of each byte, and leaves out the header and the
+	// footer that a flag announces.
+	var size int64
+	for _, b := range start[6:10] {
+		size = size<<7 | int64(b&0x7f)
+	}
+	size += 10
+	if start[5]&0x10 != 0 {
+		size += 10
+	}
+	return size
+}
+
+// splitComments takes a Vorbis comment block apart, and refuses any damage.
+func splitComments(data []byte) (vendor string, comments []string, err error) {
 	damaged := errors.New("its comments are damaged")
 	next := func() (int, bool) {
 		if len(data) < 4 {
@@ -186,19 +193,36 @@ func parseComments(data []byte) (map[string][]string, error) {
 		return s, true
 	}
 
-	if _, ok := text(); !ok { // the encoder's name
-		return nil, damaged
+	vendor, ok := text() // the encoder's name
+	if !ok {
+		return "", nil, damaged
 	}
 	count, ok := next()
 	if !ok {
-		return nil, damaged
+		return "", nil, damaged
 	}
-	tags := map[string][]string{}
 	for range count {
 		comment, ok := text()
 		if !ok {
-			return nil, damaged
+			return "", nil, damaged
 		}
+		comments = append(comments, comment)
+	}
+	if len(data) != 0 {
+		return "", nil, damaged
+	}
+	return vendor, comments, nil
+}
+
+// parseComments reads the tags in a Vorbis comment block. Pictures aren't read
+// yet, and the channel mask is kept by every command, so neither is returned.
+func parseComments(data []byte) (map[string][]string, error) {
+	_, comments, err := splitComments(data)
+	if err != nil {
+		return nil, err
+	}
+	tags := map[string][]string{}
+	for _, comment := range comments {
 		if !utf8.ValidString(comment) {
 			return nil, fmt.Errorf("a comment isn't UTF-8: %q", comment)
 		}
@@ -207,15 +231,10 @@ func parseComments(data []byte) (map[string][]string, error) {
 		if !ok || name == "" || strings.ContainsFunc(name, outside) {
 			return nil, fmt.Errorf("a comment has no valid name: %q", comment)
 		}
-		switch name = strings.ToUpper(name); name {
-		case "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
-			"METADATA_BLOCK_PICTURE", "COVERART":
-		default:
+		if !keptAsStored(comment) {
+			name = strings.ToUpper(name)
 			tags[name] = append(tags[name], value)
 		}
-	}
-	if len(data) != 0 {
-		return nil, damaged
 	}
 	return tags, nil
 }

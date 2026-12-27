@@ -611,10 +611,13 @@ func TestUsage(t *testing.T) {
 		code int
 	}{
 		{nil, 2},
-		{[]string{"status"}, 2},
-		{[]string{"fix", "--yes"}, 2},
+		{[]string{"status"}, 0},
+		{[]string{"fix", "--yes"}, 0},
+		{[]string{"fix", "--yes", "--dry-run"}, 2},
+		{[]string{"init"}, 2},
+		{[]string{"init", "music", "books"}, 2},
 		{[]string{"-x", "fix"}, 2},
-		{[]string{"fix"}, 1},
+		{[]string{"fix"}, 0}, // Nothing to approve.
 		{[]string{"fix", "-h"}, 0},
 		{[]string{"-C", "nowhere", "fix", "--dry-run"}, 1},
 		{[]string{"fix", "--dry-run", "--", "-x"}, 1},
@@ -626,8 +629,6 @@ func TestUsage(t *testing.T) {
 		out := l.jeeves(c.args...)
 		assert.Equal(t, c.code, out.code, "%v: %s", c.args, out.stderr)
 	}
-	assert.Equal(t, "error: fixing isn't implemented yet, only --dry-run\n",
-		l.jeeves("fix").stderr)
 }
 
 func TestOutsideALibrary(t *testing.T) {

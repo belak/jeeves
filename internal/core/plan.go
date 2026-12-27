@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -17,12 +18,55 @@ type Plan struct {
 	Changes []Change
 	// Unmanaged is the media in the folder that isn't in the lockfile.
 	Unmanaged []string
+
+	// What the changes were worked out from, and what they lead to.
+	texts   texts
+	desired Item
+	files   []foundFile // in the order of desired's
+}
+
+// texts are an item's lockfile and overrides as they are on disk.
+type texts struct {
+	lock, overrides []byte // overrides is nil if there are none
+}
+
+// foundFile is a managed file as it was when read.
+type foundFile struct {
+	path string
+	stat fileStat
+	hash ContentHash // the lockfile's
+}
+
+func readTexts(folder string) (texts, error) {
+	var out texts
+	var err error
+	if out.lock, err = os.ReadFile(lockPath(folder)); err != nil {
+		return out, invalid(lockPath(folder), err)
+	}
+	path := filepath.Join(folder, dir, "overrides.toml")
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	if out.overrides, err = os.ReadFile(path); err != nil {
+		return out, invalid(path, err)
+	}
+	return out, nil
 }
 
 // Plan works out the changes to an item. It writes nothing.
 func (l *Library) Plan(item string) (*Plan, error) {
+	g, err := shareItem(filepath.Join(l.Root, item))
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	return l.plan(item)
+}
+
+// plan does the work of Plan for a caller that has the item's guard.
+func (l *Library) plan(item string) (*Plan, error) {
 	folder := filepath.Join(l.Root, item)
-	interrupted, err := exists(filepath.Join(folder, dir, "pending.toml"))
+	interrupted, err := exists(pendingPath(folder))
 	if err != nil {
 		return nil, invalid(folder, errors.Unwrap(err))
 	}
@@ -30,15 +74,25 @@ func (l *Library) Plan(item string) (*Plan, error) {
 		return nil, &InterruptedError{Item: item}
 	}
 	schema := l.Kind.Schema()
-	locked, err := readLock(l.Root, item, schema)
+	read, err := readTexts(folder)
 	if err != nil {
 		return nil, err
 	}
-	overridden, err := readOverrides(l.Root, locked, schema)
+	top, err := parseSection(lockPath(folder), read.lock)
 	if err != nil {
 		return nil, err
 	}
-	current, unmanaged, err := l.read(locked)
+	locked, _, err := parseLock(top, item, schema)
+	if err != nil {
+		return nil, err
+	}
+	overridden, err := readOverrides(
+		filepath.Join(folder, dir, "overrides.toml"), read.overrides,
+		locked, schema)
+	if err != nil {
+		return nil, err
+	}
+	current, files, unmanaged, err := l.read(locked)
 	if err != nil {
 		return nil, err
 	}
@@ -46,12 +100,22 @@ func (l *Library) Plan(item string) (*Plan, error) {
 	if err != nil {
 		return nil, invalid(item, err)
 	}
+	desired.Path, err = settle(l.Root, item, desired.Path)
+	if err != nil {
+		return nil, err
+	}
 	if err := l.checkFree(item, &desired, unmanaged); err != nil {
 		return nil, invalid(item, err)
 	}
 	keepMeasured(schema, &current, &desired)
 
-	plan := &Plan{Item: item, Changes: diff(schema, &current, &desired)}
+	plan := &Plan{
+		Item:    item,
+		Changes: diff(schema, &current, &desired),
+		texts:   read,
+		desired: desired,
+		files:   files,
+	}
 	for _, name := range unmanaged {
 		if l.Kind.IsMedia(name) {
 			plan.Unmanaged = append(plan.Unmanaged, name)
@@ -77,11 +141,13 @@ func keepMeasured(schema *Schema, current, desired *Item) {
 
 // read reads the files that the lockfile names, and also returns the names of
 // everything else in the folder.
-func (l *Library) read(locked lock) (Item, []string, error) {
+func (l *Library) read(
+	locked lock,
+) (Item, []foundFile, []string, error) {
 	item := locked.item
 	found, err := list(filepath.Join(l.Root, item.Path))
 	if err != nil {
-		return Item{}, nil, err
+		return Item{}, nil, nil, err
 	}
 
 	var paths []string
@@ -97,18 +163,25 @@ func (l *Library) read(locked lock) (Item, []string, error) {
 	}
 	unmanaged := slices.Sorted(maps.Keys(found))
 	if len(missing) > 0 {
-		return Item{}, nil, &MismatchError{item.Path, missing, unmanaged}
+		return Item{}, nil, nil, &MismatchError{item.Path, missing, unmanaged}
 	}
 
 	current := Item{Path: norm.NFC.String(item.Path), Fields: Fields{}}
+	var files []foundFile
 	for i, file := range item.Files {
+		// Taken first, so that a change while reading is noticed.
+		stat, err := statFile(paths[i])
+		if err != nil {
+			return Item{}, nil, nil, err
+		}
 		data, err := l.readFile(paths[i])
 		if err != nil {
-			return Item{}, nil, err
+			return Item{}, nil, nil, err
 		}
 		expected := locked.hashes[file.Key]
+		files = append(files, foundFile{paths[i], stat, expected})
 		if data.HashType != HashUnstable && data.Hash != expected {
-			return Item{}, nil, &WrongContentError{
+			return Item{}, nil, nil, &WrongContentError{
 				Path:     filepath.Join(item.Path, file.Name),
 				Key:      file.Key,
 				Expected: expected,
@@ -122,19 +195,11 @@ func (l *Library) read(locked lock) (Item, []string, error) {
 			Extra:  data.Extra,
 		})
 	}
-	return current, unmanaged, nil
+	return current, files, unmanaged, nil
 }
 
-// readFile reads one managed file, with its hash unless that is unstable.
+// readFile reads a regular file, with its hash unless that is unstable.
 func (l *Library) readFile(path string) (FileData, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return FileData{}, invalid(path, err)
-	}
-	// A link is never replaced by a copy of what it points to.
-	if !info.Mode().IsRegular() {
-		return FileData{}, invalid(path, errors.New("not a regular file"))
-	}
 	data, err := l.Kind.Read(path)
 	if err == nil && data.HashType == HashSlow {
 		data.Hash, err = l.Kind.Hash(path)
@@ -221,6 +286,9 @@ func (l *Library) checkFree(
 		}
 	}
 
+	if err := checkParents(l.Root, desired.Path); err != nil {
+		return err
+	}
 	target := filepath.Join(l.Root, desired.Path)
 	taken, err := exists(target)
 	if err != nil {

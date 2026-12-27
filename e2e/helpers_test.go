@@ -3,12 +3,14 @@ package e2e
 
 import (
 	"bytes"
+	"debug/buildinfo"
 	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,13 +31,33 @@ func runMain(m *testing.M) int {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	jeeves = filepath.Join(dir, "jeeves")
-	build := exec.Command("go", "build", "-o", jeeves, "../cmd/jeeves")
+	build := exec.Command(
+		"go", "build", "-tags", "testhooks", "-o", jeeves, "../cmd/jeeves")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	if err := build.Run(); err != nil {
 		panic(err)
 	}
+	if err := checkTestBuild(jeeves); err != nil {
+		panic(err)
+	}
 	return m.Run()
+}
+
+// checkTestBuild refuses a program without the testhooks tag, since the crash
+// tests would pass without testing anything.
+func checkTestBuild(program string) error {
+	info, err := buildinfo.ReadFile(program)
+	if err != nil {
+		return err
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "-tags" &&
+			slices.Contains(strings.Split(setting.Value, ","), "testhooks") {
+			return nil
+		}
+	}
+	return errors.New("jeeves wasn't built with the testhooks tag")
 }
 
 const music = `
