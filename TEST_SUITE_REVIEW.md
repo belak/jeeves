@@ -23,6 +23,8 @@ The end-to-end test executable now links the CLI entry point and runs it in subp
 
 The end-to-end tests generally check user-visible outcomes. The full audio-format matrix runs in the music package and the template errors in the core package, with a few representative cases left end to end. The sync decision table is already a good small contract test.
 
+Sync is tested through the exported API of the core package, with a small text kind in `notes_test.go`. After any change, a synced library has to hold what a new sync would give and what the user put there, and a second sync has to find nothing to do. Recovery tests copy the library at every crash point of one run and sync each copy again. The end-to-end sync tests keep real audio and pictures, processes that are really killed, locks between processes, and the command line.
+
 ## Other iteration improvements
 
 - The lock-timeout test exercises the real filesystem lock with an immediate deadline. The usage matrix now runs in the CLI package, with a smaller test for executable exit codes.
