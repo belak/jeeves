@@ -302,9 +302,10 @@ func TestTheLargestEmbeddedCoverBecomesTheCoverFile(t *testing.T) {
 func TestAKillNeverLosesTheOnlyCover(t *testing.T) {
 	t.Parallel()
 	original := pngImage(t, 400, 400, 1)
+	pristine := duo(t)
+	pristine.embed(coverFLAC, front(original))
 	for at := 1; ; at++ {
-		l := duo(t)
-		l.embed(coverFLAC, front(original))
+		l := pristine.copy(t)
 		cmd := l.env("JEEVES_CRASH_AT="+strconv.Itoa(at), "fix", "--yes")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -773,9 +774,10 @@ func TestImportWithTrackArtKeepsEachCover(t *testing.T) {
 func TestAKillWhileImportingACoverLeavesAllOrNothing(t *testing.T) {
 	t.Parallel()
 	original := pngImage(t, 300, 300, 1)
+	pristine := coverRip(t)
+	pristine.embed("../rip/1.flac", front(original))
 	for at := 1; ; at++ {
-		l := coverRip(t)
-		l.embed("../rip/1.flac", front(original))
+		l := pristine.copy(t)
 		before := l.input()
 		cmd := l.env("JEEVES_CRASH_AT="+strconv.Itoa(at), keepImport...)
 		out, err := cmd.CombinedOutput()

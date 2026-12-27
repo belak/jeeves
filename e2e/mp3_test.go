@@ -20,6 +20,12 @@ import (
 // mp3 writes an untagged MP3, and returns the hash of its frames.
 func (l library) mp3(path string, tone int) string {
 	l.t.Helper()
+	return l.generate(path, fmt.Sprintf("mp3 %d", tone),
+		func() string { return l.encodeMP3(path, tone) })
+}
+
+func (l library) encodeMP3(path string, tone int) string {
+	l.t.Helper()
 	l.write(path, "")
 	full := l.path(path)
 	pcm := full + ".pcm"
@@ -520,8 +526,9 @@ func TestAKillWithAnMP3IsRecoveredFrom(t *testing.T) {
 		}
 		assert.Equal(t, []int{1, 1}, []int{flacs, mp3s}, "%d", at)
 	}
+	pristine := mixed(t)
 	for at := 1; ; at++ {
-		l := mixed(t)
+		l := pristine.copy(t)
 		lock := l.read(kob + "/.jeeves/lock.toml")
 		_, rest, _ := strings.Cut(lock, "mpeg-md5:")
 		digest, _, _ := strings.Cut(rest, `"`)

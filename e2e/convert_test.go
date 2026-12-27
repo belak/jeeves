@@ -555,8 +555,9 @@ func TestAKillWhileConverting(t *testing.T) {
 	assert.Error(t, err)
 	assert.False(t, l.exists("A"))
 
+	pristine := mixed3(t)
 	for at := 1; ; at++ {
-		l := mixed3(t)
+		l := pristine.copy(t)
 		input := l.input()
 		cmd := l.env("JEEVES_CRASH_AT="+strconv.Itoa(at), keepImport...)
 		out, err := cmd.CombinedOutput()

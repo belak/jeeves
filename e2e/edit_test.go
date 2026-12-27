@@ -311,10 +311,11 @@ func TestAKillWhileEditingIsRecoveredFrom(t *testing.T) {
 	const old = "# mine\n[item]\ngenre = \"Pop\"\n"
 	const new = old + "\n[names]\nalbum = \"KoB\"\n"
 	const moved = "Miles Davis/KoB (1959)"
+	pristine := settled(t)
+	pristine.write(overridesPath2, old)
+	pristine.fix(album)
 	for at := 1; ; at++ {
-		l := settled(t)
-		l.write(overridesPath2, old)
-		l.fix(album)
+		l := pristine.copy(t)
 		env := []string{"VISUAL=" + l.editorScript(
 			`printf '\n[names]\nalbum = "KoB"\n' >> "$1"`)}
 		killed := l.crash(at, env, "edit", "--yes", album)
@@ -477,12 +478,12 @@ func TestAKillWhileUpdatingIsRecoveredFrom(t *testing.T) {
 	s := newServer(t)
 	updated := strings.NewReplacer(
 		"2001-05-02", "2002", `"Second"`, `"Second!"`).Replace(release)
+	pristine := imported(t, s)
+	pristine.write(target+"/.jeeves/overrides.toml", old)
+	pristine.fix(".")
+	s.set(releaseID, updated)
 	for at := 1; ; at++ {
-		s.set(releaseID, release)
-		l := imported(t, s)
-		l.write(target+"/.jeeves/overrides.toml", old)
-		l.fix(".")
-		s.set(releaseID, updated)
+		l := pristine.copy(t)
 		killed := l.crash(at, s.envs(), "update", "--yes")
 		text := l.read(albumOf(t, l) + "/.jeeves/overrides.toml")
 		if strings.Contains(text, "date") {
@@ -514,10 +515,11 @@ func TestAKillWhileSwitchingReleasesIsRecoveredFrom(t *testing.T) {
 	const moved = "The Band/Test Release (1999)"
 	s := newServer(t)
 	switching := []string{"update", "--yes", "--metadata", otherID}
+	pristine := imported(t, s)
+	s.run(pristine, "rm", "--yes", target+"/2.01. Third.flac")
+	pristine.yes()
 	for at := 1; ; at++ {
-		l := imported(t, s)
-		s.run(l, "rm", "--yes", target+"/2.01. Third.flac")
-		l.yes()
+		l := pristine.copy(t)
 		killed := l.crash(at, s.envs(), switching...)
 		saved := strings.Contains(
 			l.read(albumOf(t, l)+"/.jeeves/lock.toml"), otherID)
@@ -631,12 +633,13 @@ func TestAKillWhileRemovingIsRecoveredFrom(t *testing.T) {
 	s := newServer(t)
 	one, two := target+"/1.01. First.flac", target+"/1.02. Second.flac"
 	const path = target + "/.jeeves/overrides.toml"
+	pristine := imported(t, s)
+	pristine.write(path, "[file.\"1-01\"]\ncomposer = \"A\"\n\n"+
+		"[file.\"1-02\"]\ncomposer = \"B\"\n\n"+
+		"# kept\n[file.\"2-01\"]\ncomposer = \"C\"\n")
+	pristine.fix(".")
 	for at := 1; ; at++ {
-		l := imported(t, s)
-		l.write(path, "[file.\"1-01\"]\ncomposer = \"A\"\n\n"+
-			"[file.\"1-02\"]\ncomposer = \"B\"\n\n"+
-			"# kept\n[file.\"2-01\"]\ncomposer = \"C\"\n")
-		l.fix(".")
+		l := pristine.copy(t)
 		killed := l.crash(at, nil, "rm", "--yes", one, two)
 		assert.Contains(t, l.read(path), "composer = \"C\"", "%d", at)
 		// Unless it was done, it can be done again.

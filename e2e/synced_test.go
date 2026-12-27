@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -215,6 +216,12 @@ func archive(t *testing.T) library {
 // distinct writes a FLAC whose audio differs from that of another tone enough
 // that their MP3s do too, and returns its MD5.
 func (l library) distinct(path string, tone int) string {
+	l.t.Helper()
+	return l.generate(path, fmt.Sprintf("distinct %d", tone),
+		func() string { return l.encodeDistinct(path, tone) })
+}
+
+func (l library) encodeDistinct(path string, tone int) string {
 	l.t.Helper()
 	l.write(path, "")
 	full := l.path(path)

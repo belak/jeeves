@@ -641,9 +641,10 @@ func TestAKillWithTheArchiveNeverLeavesAnotherCover(t *testing.T) {
 	t.Run("update", func(t *testing.T) {
 		t.Parallel()
 		s := newServer(t)
+		pristine := s.embeddedOnly(t, small)
+		s.setCover(otherID, large)
 		for at := 1; ; at++ {
-			l := s.embeddedOnly(t, small)
-			s.setCover(otherID, large)
+			l := pristine.copy(t)
 			done := kill(s, l, at, update)
 			// Unless nothing was done yet, fix goes on with the same cover.
 			if l.exists(caaItem + "/cover.jpg") {
@@ -665,8 +666,9 @@ func TestAKillWithTheArchiveNeverLeavesAnotherCover(t *testing.T) {
 		s := newServer(t)
 		s.setCover(releaseID, large)
 		onlyCover := false
+		pristine := s.embeddedOnly(t, small)
 		for at := 1; ; at++ {
-			l := s.embeddedOnly(t, small)
+			l := pristine.copy(t)
 			lock := l.read(caaItem + "/.jeeves/lock.toml")
 			done := kill(s, l, at, switching)
 			text, err := os.ReadFile(l.path(caaItem + "/.jeeves/lock.toml"))

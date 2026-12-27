@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -51,24 +50,6 @@ type world struct {
 	notes  map[string]string // what the user put in the synced libraries
 }
 
-// made are the tracks by tone, since making one takes a while.
-var made sync.Map
-
-type madeTrack struct{ data, md5 string }
-
-func (w *world) track(tone int) madeTrack {
-	once, _ := made.LoadOrStore(tone, &sync.Once{})
-	key := "track " + strconv.Itoa(tone)
-	once.(*sync.Once).Do(func() {
-		l := library{t: w.t, root: w.t.TempDir()}
-		md5 := l.distinct("t.flac", tone)
-		made.Store(key, madeTrack{l.read("t.flac"), md5})
-	})
-	track, ok := made.Load(key)
-	assert.True(w.t, ok)
-	return track.(madeTrack)
-}
-
 func (w *world) put(a *randomAlbum) {
 	w.t.Helper()
 	src, folder := w.s.src, "src/"+a.folder
@@ -79,16 +60,15 @@ func (w *world) put(a *randomAlbum) {
 		lock += "genre = \"" + a.genre + "\"\n"
 	}
 	for i, tone := range a.tones {
-		track := w.track(tone)
 		file := fmt.Sprintf("t%d.flac", i+1)
-		src.write(folder+"/"+file, track.data)
+		md5 := src.distinct(folder+"/"+file, tone)
 		title := "T" + strconv.Itoa(tone)
 		if i == 0 && a.title != "" {
 			title = a.title
 		}
 		lock += fmt.Sprintf("\n[file.\"1-0%d\"]\nname = \"%s\"\n"+
 			"hash = \"flac-md5:%s\"\ntitle = \"%s\"\ndisc = 1\nnumber = %d\n",
-			i+1, file, track.md5, title, i+1)
+			i+1, file, md5, title, i+1)
 	}
 	src.write(folder+"/.jeeves/lock.toml", lock)
 	if a.short != "" {

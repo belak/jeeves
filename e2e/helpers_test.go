@@ -8,11 +8,13 @@ import (
 	"embed"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
@@ -111,6 +113,17 @@ func newLibrary(t *testing.T, config string) library {
 	return l
 }
 
+// copy is the same library, with its times and the files next to it, in a folder
+// of its own.
+func (l library) copy(t *testing.T) library {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	assert.NoError(t, err)
+	base = filepath.Join(base, "copy")
+	run(t, "cp", "-Rp", filepath.Dir(l.root), base)
+	return library{t: t, root: filepath.Join(base, filepath.Base(l.root))}
+}
+
 func (l library) path(path string) string {
 	return filepath.Join(l.root, path)
 }
@@ -196,8 +209,37 @@ func snapshot(t *testing.T, dir string) map[string]string {
 
 type tag struct{ name, value string }
 
+// media is a generated file, with the hash of its audio.
+type media struct {
+	once       sync.Once
+	data, hash string
+}
+
+// generated has media by what it was made from, since that runs programs.
+var generated sync.Map
+
+// generate writes the file for key, which only its first use has to make.
+func (l library) generate(path, key string, encode func() string) string {
+	l.t.Helper()
+	value, _ := generated.LoadOrStore(key, &media{})
+	made := value.(*media)
+	made.once.Do(func() {
+		hash := encode()
+		made.data, made.hash = l.read(path), hash
+	})
+	assert.NotZero(l.t, made.data, "%s could not be made", key)
+	l.write(path, made.data)
+	return made.hash
+}
+
 // flac writes a FLAC with the given tags, and returns its audio MD5.
 func (l library) flac(path string, tone int, tags []tag) string {
+	l.t.Helper()
+	return l.generate(path, fmt.Sprintf("flac %d %q", tone, tags),
+		func() string { return l.encodeFLAC(path, tone, tags) })
+}
+
+func (l library) encodeFLAC(path string, tone int, tags []tag) string {
 	l.t.Helper()
 	l.write(path, "")
 	full := l.path(path)

@@ -143,6 +143,13 @@ func (s sound) wav(seed int) []byte {
 // audio writes the audio in the format that the name says, without tags.
 func (l library) audio(path string, s sound, seed int) {
 	l.t.Helper()
+	ext := strings.ToLower(filepath.Ext(path))
+	l.generate(path, fmt.Sprintf("audio %s %+v %d", ext, s, seed),
+		func() string { l.encodeAudio(path, s, seed); return "" })
+}
+
+func (l library) encodeAudio(path string, s sound, seed int) {
+	l.t.Helper()
 	l.write(path, "")
 	full := l.path(path)
 	wav := full + ".source.wav"
