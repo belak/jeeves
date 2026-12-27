@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -72,20 +71,26 @@ func replace(t *testing.T, path, old, new string) {
 	write(t, path, strings.Replace(string(content), old, new, 1))
 }
 
-// book puts a book in the source, in a folder of its name, with a note for
-// each body.
-func (s *shelves) book(name string, bodies ...string) {
-	s.t.Helper()
+// writeBook puts a book in a folder of a library, with a note for each body.
+// Neither the notes nor the folder have the names or fields they should.
+func writeBook(t *testing.T, root, folder, name string, bodies ...string) {
+	t.Helper()
 	lock := "version = 1\nmetadata = \"none\"\n\n[item]\nshelf = \"A\"\n" +
 		"book = \"" + name + "\"\n"
 	for i, body := range bodies {
 		n := strconv.Itoa(i + 1)
-		write(s.t, filepath.Join(s.src, name, n+".note"), "\n\n"+body)
+		write(t, filepath.Join(root, folder, n+".note"), "\n\n"+body)
 		lock += "\n[file." + n + "]\nname = \"" + n + ".note\"\nhash = \"" +
 			string(core.NewData([]byte(body), "").Hash) +
 			"\"\ntitle = \"T" + n + "\"\n"
 	}
-	write(s.t, filepath.Join(s.src, name, ".jeeves/lock.toml"), lock)
+	write(t, filepath.Join(root, folder, ".jeeves/lock.toml"), lock)
+}
+
+// book puts a book in the source, in a folder of its name.
+func (s *shelves) book(name string, bodies ...string) {
+	s.t.Helper()
+	writeBook(s.t, s.src, name, name, bodies...)
 }
 
 // rename gives the book in a folder of the source another name.
@@ -554,6 +559,25 @@ func TestTheReviewSaysWhatASyncDoes(t *testing.T) {
 // clone copies a library with its times.
 func clone(t *testing.T, from, to string) {
 	t.Helper()
-	out, err := exec.Command("cp", "-Rp", from, to).CombinedOutput()
-	assert.NoError(t, err, "%s", out)
+	assert.NoError(t, filepath.WalkDir(from,
+		func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			copied := filepath.Join(to, strings.TrimPrefix(path, from))
+			if d.IsDir() {
+				return os.Mkdir(copied, 0o755)
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			err = os.WriteFile(copied, content, info.Mode())
+			return errors.Join(err,
+				os.Chtimes(copied, info.ModTime(), info.ModTime()))
+		}))
 }

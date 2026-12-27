@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -28,6 +29,8 @@ var (
 	_ core.Kind   = &notes{}
 	_ core.Writer = &notes{}
 	_ core.Syncer = &notes{}
+
+	_ core.Normalizer = &notes{}
 )
 
 func (*notes) Schema() *core.Schema {
@@ -35,8 +38,57 @@ func (*notes) Schema() *core.Schema {
 		{Name: "shelf", Required: true},
 		{Name: "book", Required: true},
 		{Name: "genre"},
+		{Name: "written", Type: core.TypeDate},
+		{Name: "finished", Type: core.TypeBool},
 		{Name: "title", Scope: core.ScopeFile, Required: true},
+		{Name: "author", Scope: core.ScopeShared},
+		{Name: "pages", Type: core.TypeInt, Scope: core.ScopeShared},
+		{Name: "topics", Type: core.TypeList, Scope: core.ScopeShared},
+	}, Settings: []core.Setting{
+		{Name: "titles", Choices: []string{"kept", "upper"}},
 	}}
+}
+
+func (*notes) Normalize(
+	item core.Item, settings core.Settings,
+) (core.Item, error) {
+	if settings["titles"] != "upper" {
+		return item, nil
+	}
+	item.Files = slices.Clone(item.Files)
+	for i := range item.Files {
+		file := &item.Files[i]
+		file.Fields = maps.Clone(file.Fields)
+		title := fmt.Sprint(file.Fields["title"])
+		file.Fields["title"] = core.Text(strings.ToUpper(title))
+	}
+	return item, nil
+}
+
+func (*notes) Derive(item core.Item) core.Item { return item }
+
+// separator is between the values of a list in a file.
+const separator = "; "
+
+func shown(value core.Value) string {
+	if list, ok := value.(core.List); ok {
+		return strings.Join(list, separator)
+	}
+	return fmt.Sprint(value)
+}
+
+func parsed(def *core.FieldDef, text string) (core.Value, error) {
+	switch def.Type {
+	case core.TypeInt:
+		n, err := strconv.ParseInt(text, 10, 64)
+		return core.Int(n), err
+	case core.TypeBool:
+		b, err := strconv.ParseBool(text)
+		return core.Bool(b), err
+	case core.TypeList:
+		return core.List(strings.Split(text, separator)), nil
+	}
+	return core.Text(text), nil
 }
 
 func (*notes) DefaultConfig() string {
@@ -65,8 +117,10 @@ func (*notes) Read(path string) (core.FileData, error) {
 	out := core.FileData{Fields: core.Fields{}, Hash: core.NewData(body, "").Hash}
 	for line := range strings.Lines(string(head)) {
 		name, value, _ := strings.Cut(strings.TrimSpace(line), ": ")
-		if (&notes{}).Schema().Field(name) != nil {
-			out.Fields[name] = core.Text(value)
+		if def := (&notes{}).Schema().Field(name); def != nil {
+			if out.Fields[name], err = parsed(def, value); err != nil {
+				return core.FileData{}, err
+			}
 		} else if name != "" {
 			out.Extra = append(out.Extra,
 				core.Extra{Name: name, Value: core.Text(value)})
@@ -90,10 +144,10 @@ func (*notes) Write(
 	_, body, _ := bytes.Cut(content, []byte("\n\n"))
 	var out strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		fmt.Fprintf(&out, "%s: %s\n", name, fields[name])
+		fmt.Fprintf(&out, "%s: %s\n", name, shown(fields[name]))
 	}
 	for _, e := range extra {
-		fmt.Fprintf(&out, "%s: %s\n", e.Name, e.Value)
+		fmt.Fprintf(&out, "%s: %s\n", e.Name, shown(e.Value))
 	}
 	return os.WriteFile(path, []byte(out.String()+"\n"+string(body)), 0o644)
 }
