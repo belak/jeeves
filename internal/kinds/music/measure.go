@@ -141,11 +141,12 @@ func measurements(
 	return out, nil
 }
 
-// Complete gives each file its values, without those of the album with gain =
-// "track".
+// Complete gives each file its loudness, without that of the album with gain =
+// "track", and its cover.
 func (Kind) Complete(
-	item *core.Item, found []core.Measurement, settings core.Settings,
-) {
+	item *core.Item, found []core.Measurement, folder core.Folder,
+	settings core.Settings,
+) (core.Completion, error) {
 	set := func(fields core.Fields, m core.Measurement, names ...string) {
 		for _, name := range names {
 			delete(fields, name)
@@ -164,4 +165,5 @@ func (Kind) Complete(
 	}
 	delete(item.Fields, "album_gain")
 	delete(item.Fields, "album_peak")
+	return completeCovers(item, folder, settings)
 }

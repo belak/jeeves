@@ -134,6 +134,8 @@ func newEntry(change Change) entry {
 		return entry{files(c.File), c.Field, lines(c.Before), lines(c.After)}
 	case Drop:
 		return entry{files(c.File), c.Name, lines(c.Value), nil}
+	case Add:
+		return entry{nil, c.Name, nil, lines(c.Data)}
 	case Rename:
 		name := "folder"
 		if c.File != "" {
@@ -155,6 +157,8 @@ func lines(value Value) []string {
 		return []string{strconv.FormatBool(bool(v))}
 	case List:
 		return v
+	case Data:
+		return []string{v.Label}
 	}
 	return nil
 }

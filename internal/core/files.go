@@ -226,6 +226,38 @@ func copyChecked(from, to string) error {
 	return nil
 }
 
+// writeFile makes a new file with the content of one that is added, flushes it,
+// and checks that it reads back the same.
+func writeFile(path string, file NewFile, content Content) error {
+	data, err := content(file.Data)
+	if err != nil {
+		return err
+	}
+	if NewData(data, "").Hash != file.Data.Hash {
+		return invalid(path, errors.New("what it is made from changed"))
+	}
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return invalid(path, err)
+	}
+	_, err = out.Write(data)
+	if err := errors.Join(err, out.Close()); err != nil {
+		return invalid(path, err)
+	}
+	if err := flush(path); err != nil {
+		return err
+	}
+	runPoint("written", path)
+	back, err := os.ReadFile(path)
+	if err != nil {
+		return invalid(path, err)
+	}
+	if !bytes.Equal(data, back) {
+		return invalid(path, errors.New("didn't read back as written"))
+	}
+	return nil
+}
+
 // keepMode gives a copy the permissions of the file that it is to replace.
 func keepMode(original, copied string) error {
 	info, err := os.Lstat(original)

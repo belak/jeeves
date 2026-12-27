@@ -1,7 +1,7 @@
 package core
 
-// Remembers hashes and measurements that are slow to calculate. Losing them,
-// or damage to them, only costs time.
+// Remembers hashes, measurements, and notes that are slow to calculate. Losing
+// them, or damage to them, only costs time.
 
 import (
 	"crypto/md5"
@@ -170,5 +170,30 @@ func (c cache) saveMeasured(key string, found []Measurement) {
 func (c cache) drop(item string) {
 	if c.dir != "" {
 		_ = os.Remove(c.path(item))
+	}
+}
+
+func (c cache) notePath(key string) string {
+	name := fmt.Sprintf("%x.json", md5.Sum([]byte(key)))
+	return filepath.Join(c.dir, "notes", name)
+}
+
+// Recall returns what a kind noted.
+func (c cache) Recall(key string) (string, bool) {
+	if c.dir == "" {
+		return "", false
+	}
+	text, err := os.ReadFile(c.notePath(key))
+	if err != nil {
+		return "", false
+	}
+	var out string
+	return out, json.Unmarshal(text, &out) == nil
+}
+
+// Note keeps something that a kind worked out.
+func (c cache) Note(key, value string) {
+	if c.dir != "" {
+		writeCache(c.notePath(key), value)
 	}
 }

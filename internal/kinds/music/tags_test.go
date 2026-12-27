@@ -12,7 +12,8 @@ import (
 func TestEveryFieldInFilesHasATag(t *testing.T) {
 	var want, got []string
 	for _, def := range (Kind{}).Schema().Fields {
-		if def.InFiles() {
+		// Data is a picture, which isn't a tag.
+		if def.InFiles() && def.Type != core.TypeData {
 			want = append(want, def.Name)
 		}
 	}

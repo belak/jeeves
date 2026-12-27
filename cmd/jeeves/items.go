@@ -31,8 +31,11 @@ func (a *app) find(paths []string) (*core.Library, []string, error) {
 	return library, found.Items, nil
 }
 
-// warnUnmanaged warns about the media that a plan leaves alone.
-func (a *app) warnUnmanaged(plan *core.Plan) {
+// warnPlan warns about what a plan leaves as it is.
+func (a *app) warnPlan(plan *core.Plan) {
+	for _, warning := range plan.Warnings {
+		a.warn(core.Escape(warning), plan.Item)
+	}
 	for _, name := range plan.Unmanaged {
 		a.warn("not in the lockfile", filepath.Join(plan.Item, name))
 	}

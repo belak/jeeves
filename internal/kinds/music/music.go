@@ -66,6 +66,9 @@ var schema = &core.Schema{
 		{Name: "mb_releasetrackid", Scope: core.ScopeFile, Detail: true},
 		{Name: "mb_artistid", Type: core.TypeList, Scope: core.ScopeShared,
 			Detail: true},
+		// The front cover, which is chosen from the folder and the files.
+		{Name: coverField, Type: core.TypeData, Scope: core.ScopeShared,
+			Role: core.RoleMeasured},
 		{Name: "album_gain", Role: core.RoleMeasured, Detail: true},
 		{Name: "album_peak", Role: core.RoleMeasured, Detail: true},
 		{Name: "track_gain", Scope: core.ScopeFile, Role: core.RoleMeasured,
@@ -73,10 +76,9 @@ var schema = &core.Schema{
 		{Name: "track_peak", Scope: core.ScopeFile, Role: core.RoleMeasured,
 			Detail: true},
 	},
-	// art is accepted, but nothing uses it yet.
 	Settings: []core.Setting{
 		{Name: featuredArtists, Choices: []string{"artist", "title", "none"}},
-		{Name: "art", Choices: []string{"album", "track"}},
+		{Name: art, Choices: []string{"album", trackArt}},
 		{Name: gain, Choices: []string{"album", trackGain}},
 	},
 }

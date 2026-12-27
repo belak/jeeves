@@ -64,30 +64,43 @@ func (l *Library) recall(files []string) ([]Measurement, bool) {
 }
 
 // complete sets the measured fields of an item, whose files have these sounds
-// and are at these paths. It measures them if that isn't cached. name is what
+// and are in this folder. It measures them if that isn't cached. name is what
 // an error that names no file is about.
 func (l *Library) complete(
-	item *Item, name string, files, paths []string, settings Settings,
-) error {
+	item *Item, name string, files []string, folder Folder, settings Settings,
+) (Completion, error) {
 	completer, ok := l.Kind.(Completer)
 	if !ok {
-		return nil
+		return Completion{}, nil
 	}
 	found, ok := l.recall(files)
 	if !ok {
 		l.progress("measuring " + escape(item.Path))
 		var err error
-		if found, err = completer.Measure(paths); err != nil {
-			var problem *InvalidError
-			if errors.As(err, &problem) {
-				return err
-			}
-			return invalid(name, err)
+		if found, err = completer.Measure(folder.Paths); err != nil {
+			return Completion{}, about(name, err)
 		}
 		l.keep(files, found)
 	}
-	completer.Complete(item, found, settings)
-	return nil
+	folder.Cache = l.cache
+	completion, err := completer.Complete(item, found, folder, settings)
+	if err != nil {
+		var overridable *OverridableError
+		if errors.As(err, &overridable) {
+			return Completion{}, &OverridableError{about(name, overridable.Err)}
+		}
+		return Completion{}, about(name, err)
+	}
+	return completion, nil
+}
+
+// about names what an error is about, unless it says so itself.
+func about(name string, err error) error {
+	var problem *InvalidError
+	if errors.As(err, &problem) {
+		return err
+	}
+	return invalid(name, err)
 }
 
 // progress reports slow work.

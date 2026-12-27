@@ -44,7 +44,7 @@ func (a *app) planAll(
 		got := <-each
 		a.progress.during(func() {
 			if got.err == nil {
-				a.warnUnmanaged(got.plan)
+				a.warnPlan(got.plan)
 			}
 			done(got.plan, got.err)
 		})

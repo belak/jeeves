@@ -749,8 +749,8 @@ replaces.
   - The largest has the longest shorter side, so that a wide scan doesn't beat a
     square front. In a tie, the first in that order wins.
   - One of these that can't be read is skipped with a warning. That includes
-    images that take over 1 GiB of memory to decode, such as one of 17000x17000
-    pixels with transparency.
+    images that take over 1 GiB of memory to decode and scale, such as one of
+    17000x17000 pixels with transparency.
   - If no cover is left, the pictures in the files stay as they are.
   - A `cover.jpg` or `cover.png` that can't be read is an error, and so is having
     both, also in an input. The exception is a damaged one in an input that has
@@ -767,7 +767,8 @@ replaces.
     can't be read keeps its pictures, with a warning.
   - Converting a WAV or AIFF is an error if it has to keep a picture over that
     limit, which is found before the review: its front cover with
-    `art = "track"`, or any picture if there is no cover to replace it.
+    `art = "track"`, or any picture if there is no cover to replace it. `flac` also
+    refuses a WAV or AIFF whose tags take over 16 MiB in all, whatever is in them.
 - **Covers in synced libraries:** without `convert` or any settings, files embed what
   `fix` would embed.
   - `cover_size` is the most pixels that an embedded cover can have on its longer
@@ -977,7 +978,7 @@ display text. One renderer draws them for every command.
 
 - **Set:** a field of the item or of one file, with its value before and after.
 - **Drop:** a tag or picture outside the schema, which has no field to set.
-- **File:** a file added to the item's folder. It never replaces one that is there.
+- **Add:** a file added to the item's folder. It never replaces one that is there.
 - **Rename:** a file, or the item's folder.
 
 Match quality, such as track lengths against the release, is evidence. It is shown
@@ -1034,6 +1035,7 @@ one function, so it can be replaced.
 | MP3 encoding, and decoding to check it | `lame` |
 | Loudness | `rsgain` |
 | Images | `image/jpeg`, `image/png`, and `golang.org/x/image/draw` |
+| EXIF orientation of a JPEG | the `exif` package of `kovidgoyal/imaging` |
 | Reading and writing TOML | `pelletier/go-toml/v2` |
 | Editing overrides, keeping comments | `creachadair/tomledit` |
 | Templates | `nikolalohinski/gonja/v2` |

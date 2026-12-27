@@ -23,9 +23,14 @@ type Kind interface {
 // Writer is a kind whose files can be written.
 type Writer interface {
 	// Write puts these fields in the file at path, which is a copy, and
-	// removes every other tag. It leaves the rest of the file as it is.
-	Write(path string, fields Fields) error
+	// removes every other tag, and every picture that isn't a field or in
+	// extra. It leaves the rest of the file as it is. content has the bytes
+	// of the Data in fields.
+	Write(path string, fields Fields, extra []Extra, content Content) error
 }
+
+// Content returns the bytes that a Data describes.
+type Content func(Data) ([]byte, error)
 
 // Normalizer is a kind with tidy-up rules and calculated fields.
 type Normalizer interface {
@@ -36,13 +41,52 @@ type Normalizer interface {
 	Derive(Item) Item
 }
 
-// Completer is a kind with fields that are measured from its files' audio.
+// Completer is a kind with fields that are measured from its files, and from
+// what is in their folder.
 type Completer interface {
 	// Measure measures the files of an item together, and returns what it
 	// found of each. That depends on their audio alone, so it is cached.
 	Measure(paths []string) ([]Measurement, error)
-	// Complete sets an item's measured fields from that.
-	Complete(item *Item, found []Measurement, settings Settings)
+	// Complete sets an item's measured fields, from that and from what is in
+	// the folder. It never uses the network.
+	Complete(item *Item, found []Measurement, folder Folder,
+		settings Settings) (Completion, error)
+}
+
+// Folder is what a Completer sees of an item's folder.
+type Folder struct {
+	// Current is what the managed files hold, in the order of the item's, and
+	// Paths is where they are.
+	Current []File
+	Paths   []string
+	// Others is what isn't managed, by name, with its path.
+	Others map[string]string
+	// Importing is set for the folder of an input.
+	Importing bool
+	Cache     Notes
+}
+
+// Notes remembers what is slow to work out. Losing them only costs time.
+type Notes interface {
+	Recall(key string) (string, bool)
+	Note(key, value string)
+}
+
+// Completion is what a Completer adds to setting fields.
+type Completion struct {
+	// Files are to be added to the folder.
+	Files []NewFile
+	// LeftOut are files of an input that aren't copied.
+	LeftOut  []NewFile
+	Warnings []string
+	// Content has the bytes of the Data in Files and in the fields it set.
+	Content Content
+}
+
+// NewFile is a file in an item's folder.
+type NewFile struct {
+	Name string
+	Data Data
 }
 
 // Measurement is what measuring found of one file.
@@ -129,6 +173,7 @@ const (
 	TypeInt
 	TypeBool
 	TypeList
+	TypeData // only measured fields
 )
 
 // Scope is what a field describes.

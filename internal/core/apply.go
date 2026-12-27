@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -63,6 +64,14 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 		}
 		return err
 	}
+	// Before anything else, since one can hold what writing the files removes.
+	for _, change := range now.Changes {
+		if file, ok := change.(Add); ok {
+			if err := l.add(folder, file, now.content); err != nil {
+				return "", err
+			}
+		}
+	}
 	if after := now.after; after != nil {
 		// In this order, so that fix can carry on after a crash.
 		err := save("new metadata is", lockPath(folder),
@@ -97,7 +106,7 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 			continue
 		}
 		now.files[i].stat, err = l.write(&now.desired, &now.desired.Files[i],
-			now.files[i], stagingDir(folder))
+			now.files[i], stagingDir(folder), now.content)
 		if err != nil {
 			return "", err
 		}
@@ -171,19 +180,42 @@ func (l *Library) remember(item string, plan *Plan) {
 	l.cache.save(folder, hashed)
 }
 
+// add puts a new file in an item's folder. The name has to be free.
+func (l *Library) add(folder string, file Add, content Content) error {
+	staged := filepath.Join(stagingDir(folder), "new")
+	if err := writeFile(staged, NewFile(file), content); err != nil {
+		return err
+	}
+	crashPoint()
+	path := filepath.Join(folder, file.Name)
+	runPoint("adding", path)
+	err := renameNew(staged, path)
+	if errors.Is(err, fs.ErrExist) {
+		relative, err := filepath.Rel(l.Root, path)
+		if err != nil {
+			return invalid(path, err)
+		}
+		return &ChangedError{Path: relative}
+	}
+	if err != nil {
+		return err
+	}
+	return flush(folder)
+}
+
 // write writes one file's fields to a copy, checks it, and swaps it in. It
 // returns the stat of what is then there.
 func (l *Library) write(
-	item *Item, file *File, found foundFile, staging string,
+	item *Item, file *File, found foundFile, staging string, content Content,
 ) (fileStat, error) {
-	if err := l.replace(item, file, found, staging); err != nil {
+	if err := l.replace(item, file, found, staging, content); err != nil {
 		return fileStat{}, err
 	}
 	return statFile(found.path)
 }
 
 func (l *Library) replace(
-	item *Item, file *File, found foundFile, staging string,
+	item *Item, file *File, found foundFile, staging string, content Content,
 ) error {
 	writer, ok := l.Kind.(Writer)
 	if !ok {
@@ -201,11 +233,16 @@ func (l *Library) replace(
 			fields[def.Name] = value
 		}
 	}
-	if err := writer.Write(staged, fields); err != nil {
+	if err := writer.Write(staged, fields, file.Extra, content); err != nil {
+		// What a picture is made from can be another file, which it names.
+		var changed *ChangedError
+		if errors.As(err, &changed) {
+			return err
+		}
 		return invalid(found.path, err)
 	}
 	crashPoint()
-	if err := l.verify(staged, found, fields); err != nil {
+	if err := l.verify(staged, found, fields, file.Extra); err != nil {
 		if stale := l.stale(found); stale != nil {
 			return stale
 		}
@@ -254,7 +291,9 @@ func (l *Library) stale(found foundFile) error {
 }
 
 // verify reads a written copy back, and compares it with what it should hold.
-func (l *Library) verify(path string, found foundFile, fields Fields) error {
+func (l *Library) verify(
+	path string, found foundFile, fields Fields, extra []Extra,
+) error {
 	data, err := l.readFile(path)
 	if err != nil {
 		return err
@@ -268,13 +307,31 @@ func (l *Library) verify(path string, found foundFile, fields Fields) error {
 			return unwritten(def.Name)
 		}
 	}
-	if len(data.Extra) > 0 {
-		return unwritten(data.Extra[0].Name)
+	if name, ok := differs(data.Extra, extra); ok {
+		return unwritten(name)
 	}
 	if data.HashType != HashUnstable && data.Hash != found.hash {
 		return unwritten("the audio")
 	}
 	return nil
+}
+
+// differs names one that only one of the two has, or has more often.
+func differs(a, b []Extra) (string, bool) {
+	left := slices.Clone(b)
+	for _, extra := range a {
+		i := slices.IndexFunc(left, func(e Extra) bool {
+			return e.Name == extra.Name && valuesEqual(e.Value, extra.Value)
+		})
+		if i < 0 {
+			return extra.Name, true
+		}
+		left = slices.Delete(left, i, i+1)
+	}
+	if len(left) > 0 {
+		return left[0].Name, true
+	}
+	return "", false
 }
 
 func unwritten(what string) error {

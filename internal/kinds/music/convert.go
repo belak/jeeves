@@ -44,8 +44,14 @@ func readPCM(path string) (core.FileData, error) {
 		return core.FileData{}, fmt.Errorf("reading tags: %w", err)
 	}
 	fields, extra := split(tags, schema)
-	return core.FileData{Fields: fields, Extra: extra,
-		Length: properties.Length, HashType: core.HashSlow}, nil
+	data := core.FileData{Fields: fields, Extra: extra,
+		Length: properties.Length, HashType: core.HashSlow}
+	pictures, err := readPictures(path)
+	if err != nil {
+		return core.FileData{}, err
+	}
+	addPictures(&data, pictures)
+	return data, nil
 }
 
 func hashPCM(path string) (core.ContentHash, error) {
@@ -71,10 +77,6 @@ func verifyPCM(path string) (core.Verified, error) {
 	if properties.Channels == 0 {
 		return core.Verified{},
 			errors.New("not a complete WAV or AIFF file")
-	}
-	if len(properties.Images) > 0 {
-		return core.Verified{},
-			errors.New("it has a picture, which can't be kept yet")
 	}
 	folder, err := os.MkdirTemp("", "jeeves-flac-*")
 	if err != nil {
@@ -105,7 +107,32 @@ func (Kind) Convert(from, to string) error {
 	if extension(from) == ".flac" {
 		return compress(from, to)
 	}
-	return convertPCM(from, to, "-8")
+	if err := convertPCM(from, to, "-8"); err != nil {
+		return err
+	}
+	return carryPictures(from, to)
+}
+
+// carryPictures adds the pictures of a WAV or AIFF to the FLAC made from it.
+// The import checked that one it needs isn't too large.
+func carryPictures(from, to string) error {
+	pictures, err := readPictures(from)
+	if err != nil {
+		return err
+	}
+	n := 0
+	for _, p := range pictures {
+		if len(p.data)+len(p.desc.Description) > maxPicture {
+			continue
+		}
+		err := taglib.WriteImageOptions(to, p.data, n,
+			p.desc.Type, p.desc.Description, p.desc.MIMEType)
+		if err != nil {
+			return fmt.Errorf("writing a picture: %w", err)
+		}
+		n++
+	}
+	return nil
 }
 
 // encode runs the encoder. --lax allows the sample rates outside the FLAC

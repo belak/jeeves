@@ -28,13 +28,15 @@ type header struct {
 	samples uint64 // in each channel, or 0 if not known
 
 	channels, bits int
+	// pictures are those in blocks of their own, then those in comments.
+	pictures []embeddedPicture
 }
 
-// keptComments aren't tags, and stay as stored: the channel mask says which
-// speakers are meant, and the others are pictures.
-var keptComments = []string{
-	channelMask, "METADATA_BLOCK_PICTURE", "COVERART",
-}
+// keptComments aren't tags: the channel mask says which speakers are meant,
+// and the others are pictures.
+var keptComments = append([]string{channelMask}, pictureComments...)
+
+var pictureComments = []string{"METADATA_BLOCK_PICTURE", "COVERART"}
 
 const channelMask = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"
 
@@ -65,6 +67,7 @@ func readFLAC(path string) (core.FileData, error) {
 	extra = append(extra, other.extra()...)
 	data := core.FileData{Fields: fields, Extra: extra,
 		Length: duration(head.samples, head.rate), Shape: shape}
+	addPictures(&data, head.pictures)
 	if head.md5 == [16]byte{} {
 		data.HashType = core.HashSlow
 	} else {
@@ -126,7 +129,9 @@ func readHeader(path string) (header, error) {
 	cut := errors.New("its metadata is cut off")
 	head.audio = head.start + 4
 	commented := false
-	for first, last := true, false; !last; first = false {
+	var comments []embeddedPicture
+	for number, last := 0, false; !last; number++ {
+		first := number == 0
 		block, err := meta.New(in)
 		if err != nil {
 			return header{}, cut
@@ -154,11 +159,20 @@ func readHeader(path string) (header, error) {
 			if err := checkComments(block); err != nil {
 				return header{}, err
 			}
+			for _, tag := range block.Body.(*meta.VorbisComment).Tags {
+				name := strings.ToUpper(tag[0])
+				if slices.Contains(pictureComments, name) {
+					comments = append(comments, commentPicture(name, tag[1]))
+				}
+			}
 		case meta.TypePicture:
 			// metaflac would refuse to write the file.
 			if err := block.Parse(); err != nil {
 				return header{}, errors.New("it has a picture that can't be kept")
 			}
+			found := block.Body.(*meta.Picture)
+			head.pictures = append(head.pictures, embeddedPicture{
+				desc: flacDesc(found), data: found.Data, block: number})
 		}
 		if err := block.Skip(); err != nil {
 			return header{}, cut
@@ -169,6 +183,7 @@ func readHeader(path string) (header, error) {
 	if head.audio > info.Size() {
 		return header{}, cut
 	}
+	head.pictures = append(head.pictures, comments...)
 	for head.end = info.Size(); ; {
 		start, name, err := cutEndTag(file, head.end)
 		if err != nil || name == "" {

@@ -203,7 +203,8 @@ func readMP3(path string) (core.FileData, error) {
 		}
 	}
 	// Writing would fail, so say so before anything is approved.
-	if _, err := keptPictures(path, file, properties.Images); err != nil {
+	pictures, err := keptPictures(path, file, properties.Images)
+	if err != nil {
 		return core.FileData{}, err
 	}
 	other := named{}
@@ -220,8 +221,10 @@ func readMP3(path string) (core.FileData, error) {
 		other["ID3v2 tag"] = []string{dataValue}
 	}
 	fields, extra := split(tags, schema)
-	return core.FileData{Fields: fields, Extra: append(extra, other.extra()...),
-		HashType: core.HashSlow, Length: properties.Length}, nil
+	data := core.FileData{Fields: fields, Extra: append(extra, other.extra()...),
+		HashType: core.HashSlow, Length: properties.Length}
+	addPictures(&data, pictures)
+	return data, nil
 }
 
 // hashMP3 returns the MD5 of the audio frames.
@@ -234,17 +237,12 @@ func hashMP3(path string) (core.ContentHash, error) {
 	return core.ContentHash(fmt.Sprintf("mpeg-md5:%x", sum)), nil
 }
 
-type picture struct {
-	desc taglib.ImageDesc
-	data []byte
-}
-
-func samePicture(a, b picture) bool {
+func samePicture(a, b embeddedPicture) bool {
 	return a.desc == b.desc && bytes.Equal(a.data, b.data)
 }
 
-// readPictures returns the pictures of the tag in front.
-func readPictures(path string, file mp3File) ([]picture, error) {
+// mp3Pictures returns the pictures of the tag in front.
+func mp3Pictures(path string, file mp3File) ([]embeddedPicture, error) {
 	properties, err := taglib.ReadProperties(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading its pictures: %w", err)
@@ -256,7 +254,7 @@ func readPictures(path string, file mp3File) ([]picture, error) {
 // pictures TagLib, which copies them, can't keep as they are.
 func keptPictures(
 	path string, file mp3File, images []taglib.ImageDesc,
-) ([]picture, error) {
+) ([]embeddedPicture, error) {
 	cantKeep := errors.New("it has a picture that can't be kept")
 	inATag := func(data []byte) bool {
 		return slices.ContainsFunc(file.id3v2, func(tag []byte) bool {
@@ -266,7 +264,7 @@ func keptPictures(
 	if file.front == 0 {
 		return nil, nil
 	}
-	out := make([]picture, len(images))
+	out := make([]embeddedPicture, len(images))
 	for i, desc := range images {
 		data, err := taglib.ReadImageOptions(path, i)
 		if err != nil {
@@ -277,20 +275,38 @@ func keptPictures(
 		if len(data) == 0 || !inATag(data) {
 			return nil, cantKeep
 		}
-		out[i] = picture{desc, data}
+		out[i] = embeddedPicture{desc: desc, data: data}
 	}
 	return out, nil
 }
 
-// writeMP3 makes a file hold only its audio, these tags, and its pictures.
-func writeMP3(path string, tags map[string][]string) error {
+// writeMP3 makes a file hold only its audio, these tags, and the pictures that
+// stay.
+func writeMP3(
+	path string, tags map[string][]string, fields core.Fields,
+	extra []core.Extra, content core.Content,
+) error {
 	original, err := readMP3File(path)
 	if err != nil {
 		return err
 	}
-	pictures, err := readPictures(path, original)
+	old, err := mp3Pictures(path, original)
 	if err != nil {
 		return err
+	}
+	stay, cover, err := arrange(old, fields, extra, content)
+	if err != nil {
+		return err
+	}
+	var pictures []embeddedPicture
+	if cover != nil {
+		pictures = append(pictures, embeddedPicture{desc: taglib.ImageDesc{
+			Type: frontCover, MIMEType: "image/jpeg"}, data: cover})
+	}
+	for i, p := range old {
+		if stay[i] {
+			pictures = append(pictures, p)
+		}
 	}
 	// TagLib leaves what it doesn't know, so it only gets the audio.
 	if err := os.WriteFile(path, original.audio, 0o600); err != nil {
@@ -322,7 +338,7 @@ func writeMP3(path string, tags map[string][]string) error {
 }
 
 // checkMP3 reads a written file back, and compares the audio and pictures.
-func checkMP3(path string, audio []byte, pictures []picture) error {
+func checkMP3(path string, audio []byte, pictures []embeddedPicture) error {
 	written, err := readMP3File(path)
 	if err != nil {
 		return err
@@ -330,7 +346,7 @@ func checkMP3(path string, audio []byte, pictures []picture) error {
 	if !bytes.Equal(written.audio, audio) {
 		return errors.New("writing tags changed the audio")
 	}
-	kept, err := readPictures(path, written)
+	kept, err := mp3Pictures(path, written)
 	if err != nil {
 		return err
 	}

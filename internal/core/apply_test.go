@@ -29,7 +29,9 @@ func (meddling) Read(path string) (FileData, error) {
 
 func (meddling) Hash(string) (ContentHash, error) { return "", nil }
 
-func (m meddling) Write(path string, fields Fields) error {
+func (m meddling) Write(
+	path string, fields Fields, _ []Extra, _ Content,
+) error {
 	title, _ := fields["title"].(Text)
 	return errors.Join(
 		os.WriteFile(path, []byte(title), 0o600),

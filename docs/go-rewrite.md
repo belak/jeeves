@@ -59,8 +59,11 @@ its code, and tick it here with anything the next session has to know.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.
-  - Done: loudness, compressing, and converting. A WAV or AIFF with a picture is refused
-    until covers are done.
+  - Done: loudness, compressing, converting, and covers from local files. Left: the Cover
+    Art Archive, `--cover`, the list of covers that lost, and previews.
+  - A cover that is right but has the wrong image type, or sits in a FLAC comment, is left
+    as it is. A FLAC whose only picture is an icon without dimensions fails to import after
+    approval, since `flac` refuses it. Both are rare, and Kaleb should hear of them.
   - A FLAC with neither an MD5 nor a length is imported with a warning, since what is
     missing from it can't be known.
 - [ ] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
@@ -111,14 +114,15 @@ Not tried yet: running on Linux, and on FAT and exFAT.
 
 ## Where it stands
 
-Next is the rest of step 4: covers, the Cover Art Archive, and previews. Nothing of it is
-started. A brief for the subagent is in `.git/jeeves-go-briefs/covers.md`, which is only on
-the machine it was made on, as is `audio-report.md` beside it. After that, run
+Next is the rest of step 4: the Cover Art Archive, `--cover`, and previews. Briefs for the
+subagents and a log of decisions (`progress.md`) are in `.git/jeeves-go-briefs`, which is
+only on the machine it was made on. After that, run
 `.git/jeeves-turnip-compare/run.sh` to finish the step. It still builds and runs the Rust
 version, so point it at the Go one first (`just build` makes `tmp/jeeves`).
 
-Kaleb was asked to try `import --dry-run` on a real album, since nothing has talked to the
-real MusicBrainz yet. Ask how it went.
+Nothing has talked to the real MusicBrainz yet. Kaleb will try real albums once Jeeves is
+about ready to replace turnip, so don't ask before then. List it as open when step 6 is
+done.
 
 An idea that waits for Kaleb: a patch for `go.senan.xyz/taglib` that returns TagLib's list
 of frames it doesn't support, so that the review can name them again. Don't send anything

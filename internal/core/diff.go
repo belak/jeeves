@@ -20,6 +20,12 @@ type Drop struct {
 	Value Value
 }
 
+// Add puts a new file in the item's folder. It never replaces one.
+type Add struct {
+	Name string
+	Data Data
+}
+
 // Rename renames a file within its folder, or moves the item's folder within
 // the library.
 type Rename struct {
@@ -29,6 +35,7 @@ type Rename struct {
 
 func (Set) isChange()    {}
 func (Drop) isChange()   {}
+func (Add) isChange()    {}
 func (Rename) isChange() {}
 
 // diff compares two states of an item, whose files are in the same order.

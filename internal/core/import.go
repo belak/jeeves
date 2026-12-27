@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,8 @@ type Import struct {
 	overrides []byte
 	desired   Item
 	found     []Measurement // of the files, in the order of desired's
+	// added is what the import makes besides the input's files.
+	added Completion
 
 	// Converted and Compressed count the files that Run will encode.
 	Converted, Compressed int
@@ -355,10 +358,27 @@ func (d *Draft) Plan() (*Import, error) {
 		audio = append(audio, sounds(media.hash, media.shape))
 		paths = append(paths, d.input.path(d.input.files[file].Name))
 	}
-	err = l.complete(&desired, d.input.dir, audio, paths,
-		schema.settings(l.normalize, o.normalize))
+	others := map[string]string{}
+	for _, name := range beside {
+		others[name] = d.input.path(name)
+	}
+	added, err := l.complete(&desired, d.input.dir, audio, Folder{
+		Current: current.Files, Paths: paths, Others: others, Importing: true,
+	}, schema.settings(l.normalize, o.normalize))
 	if err != nil {
 		return nil, err
+	}
+	changes := diff(schema, &current, &desired)
+	// A file that is left out and added as it was isn't a change.
+	for _, file := range added.LeftOut {
+		if !holdsFile(added.Files, file) {
+			changes = append(changes, Drop{Name: file.Name, Value: file.Data})
+		}
+	}
+	for _, file := range added.Files {
+		if !holdsFile(added.LeftOut, file) {
+			changes = append(changes, Add(file))
+		}
 	}
 
 	var warnings []string
@@ -366,11 +386,13 @@ func (d *Draft) Plan() (*Import, error) {
 		warnings = append(warnings, "not copied, since it is hidden: "+name)
 	}
 	warnings = append(warnings, d.input.warnings...)
+	warnings = append(warnings, added.Warnings...)
 	found, _ := l.recall(audio)
 	out := &Import{
 		found:     found,
 		Target:    desired.Path,
-		Changes:   diff(schema, &current, &desired),
+		Changes:   changes,
+		added:     added,
 		Lengths:   d.lengths,
 		Absent:    d.absent,
 		Warnings:  append(warnings, d.warnings...),
@@ -391,6 +413,13 @@ func (d *Draft) Plan() (*Import, error) {
 		}
 	}
 	return out, nil
+}
+
+// holdsFile says whether files has one with this name and content.
+func holdsFile(files []NewFile, file NewFile) bool {
+	return slices.ContainsFunc(files, func(other NewFile) bool {
+		return other.Name == file.Name && other.Data.Hash == file.Data.Hash
+	})
 }
 
 // checkTarget refuses a folder for a new item that is taken, also by a name
@@ -660,6 +689,11 @@ func (i *Import) build(staged string) (slowHashes, error) {
 	}
 
 	for _, other := range i.input.others {
+		if slices.ContainsFunc(i.added.LeftOut, func(file NewFile) bool {
+			return file.Name == other.name
+		}) {
+			continue
+		}
 		to := filepath.Join(folder, other.name)
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 			return nil, invalid(filepath.Dir(to), err)
@@ -672,6 +706,15 @@ func (i *Import) build(staged string) (slowHashes, error) {
 		// not every filesystem can keep it.
 		modified := time.Unix(other.stat.modified.Unix())
 		_ = os.Chtimes(to, time.Time{}, modified)
+	}
+
+	for _, file := range i.added.Files {
+		err := writeFile(
+			filepath.Join(folder, file.Name), file, i.added.Content)
+		if err != nil {
+			return nil, err
+		}
+		crashPoint()
 	}
 
 	text := lock.encode(l.Kind.Schema())
@@ -762,7 +805,7 @@ func (i *Import) encodeFile(
 	found := foundFile{key: file.Key, path: c.path, stat: c.stat,
 		hash: c.data.Hash}
 	if how == Kept {
-		return l.replace(&i.desired, file, found, staging)
+		return l.replace(&i.desired, file, found, staging, i.added.Content)
 	}
 	converter, ok := l.Kind.(Converter)
 	if !ok {
@@ -770,7 +813,8 @@ func (i *Import) encodeFile(
 	}
 	// Tags are written first, which leaves out what an encoder trips on.
 	if how == Compressed {
-		if err := l.replace(&i.desired, file, found, staging); err != nil {
+		err := l.replace(&i.desired, file, found, staging, i.added.Content)
+		if err != nil {
 			return err
 		}
 	}
@@ -789,7 +833,8 @@ func (i *Import) encodeFile(
 	if how == Converted {
 		found = foundFile{key: file.Key, path: final, stat: stat,
 			hash: data.Hash}
-		if err := l.replace(&i.desired, file, found, staging); err != nil {
+		err := l.replace(&i.desired, file, found, staging, i.added.Content)
+		if err != nil {
 			return renamed(err, c.path)
 		}
 	} else {

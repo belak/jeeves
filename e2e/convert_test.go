@@ -442,18 +442,6 @@ func TestFilesThatCannotBeConverted(t *testing.T) {
 			l.setTags("../rip/1.flac", named(1))
 			l.write("../rip/2.rf64", string(cd.wav(2)))
 		}, "only FLAC, MP3, WAV, and AIFF can be imported: 2.rf64"},
-		"a picture": {func(l library) {
-			tagged("wav", func(d []byte) []byte { return d })(l)
-			l.write("../cover", "\xff\xd8\xff\xe0 a picture")
-			l.taglib("pictures", "../rip/1.wav",
-				"Front Cover=x="+l.path("../cover"))
-		}, "1.wav: it has a picture, which can't be kept yet"},
-		"a picture in an AIFF": {func(l library) {
-			tagged("aiff", func(d []byte) []byte { return d })(l)
-			l.write("../cover", "\xff\xd8\xff\xe0 a picture")
-			l.taglib("pictures", "../rip/1.aiff",
-				"Back Cover=x="+l.path("../cover"))
-		}, "1.aiff: it has a picture, which can't be kept yet"},
 		"the same name twice": {func(l library) {
 			for _, path := range []string{"../rip/1.wav", "../rip/x.flac"} {
 				l.audio(path, cd, 1)

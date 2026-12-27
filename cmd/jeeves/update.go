@@ -53,7 +53,7 @@ func (a *app) update(o options) (bool, error) {
 		if plan == nil {
 			continue
 		}
-		a.warnUnmanaged(plan)
+		a.warnPlan(plan)
 		a.warnLengths(update.Lengths)
 		if len(plan.Changes) == 0 {
 			fmt.Fprintf(a.stdout, "%s\n  only its lockfile\n",

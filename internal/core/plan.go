@@ -19,6 +19,11 @@ type Plan struct {
 	Changes []Change
 	// Unmanaged is the media in the folder that isn't in the lockfile.
 	Unmanaged []string
+	// Warnings are about what the changes don't settle.
+	Warnings []string
+
+	// content has the bytes of the Data that the changes add.
+	content Content
 
 	// What the changes were worked out from, and what they lead to. after
 	// holds a new lockfile and overrides to save, if there are any.
@@ -149,7 +154,7 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	current, files, unmanaged, err := l.read(locked)
+	current, files, others, err := l.read(locked)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +166,7 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	unmanaged := slices.Sorted(maps.Keys(others))
 	if err := l.checkFree(item, &desired, unmanaged); err != nil {
 		return nil, invalid(item, err)
 	}
@@ -170,18 +176,26 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 		paths = append(paths, file.path)
 	}
 	settings := schema.settings(l.normalize, overridden.normalize)
-	err = l.complete(&desired, item, audio, paths, settings)
+	completion, err := l.complete(&desired, item, audio, Folder{
+		Current: current.Files, Paths: paths, Others: others,
+	}, settings)
 	if err != nil {
 		return nil, err
 	}
 
+	changes := diff(schema, &current, &desired)
+	for _, file := range completion.Files {
+		changes = append(changes, Add(file))
+	}
 	plan := &Plan{
-		Item:    item,
-		Changes: diff(schema, &current, &desired),
-		texts:   read,
-		after:   after,
-		desired: desired,
-		files:   files,
+		Item:     item,
+		Changes:  changes,
+		Warnings: completion.Warnings,
+		content:  completion.Content,
+		texts:    read,
+		after:    after,
+		desired:  desired,
+		files:    files,
 	}
 	for _, name := range unmanaged {
 		if l.Kind.IsMedia(name) {
@@ -191,11 +205,11 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 	return plan, nil
 }
 
-// read reads the files that the lockfile names, and also returns the names of
-// everything else in the folder.
+// read reads the files that the lockfile names, and also returns everything
+// else in the folder, by name.
 func (l *Library) read(
 	locked lock,
-) (Item, []foundFile, []string, error) {
+) (Item, []foundFile, map[string]string, error) {
 	item := locked.item
 	found, err := list(filepath.Join(l.Root, item.Path))
 	if err != nil {
@@ -213,8 +227,8 @@ func (l *Library) read(
 			missing = append(missing, MissingFile{file.Key, file.Name})
 		}
 	}
-	unmanaged := slices.Sorted(maps.Keys(found))
 	if len(missing) > 0 {
+		unmanaged := slices.Sorted(maps.Keys(found))
 		return Item{}, nil, nil, &MismatchError{item.Path, missing, unmanaged}
 	}
 
@@ -271,7 +285,7 @@ func (l *Library) read(
 			Extra:  data.Extra,
 		})
 	}
-	return current, files, unmanaged, nil
+	return current, files, found, nil
 }
 
 // readFile reads a file, with its hash unless that is unstable.

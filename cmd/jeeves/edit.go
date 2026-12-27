@@ -43,7 +43,7 @@ func (a *app) edit(o options) (bool, error) {
 		a.discard()
 		return true, nil
 	}
-	a.warnUnmanaged(plan)
+	a.warnPlan(plan)
 	// Overrides that change nothing else were seen in the editor.
 	settled := len(plan.Changes) == 0
 	if settled {
