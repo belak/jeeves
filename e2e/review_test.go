@@ -201,14 +201,6 @@ func TestHashesAreKeptWhenAFileFails(t *testing.T) {
 
 func TestPicturesThatCannotBeKeptAreSaidAtOnce(t *testing.T) {
 	t.Parallel()
-	for name, tag := range map[string]string{
-		"compressed": rawTag(4, 0, frame("APIC", 4, 8, "\x00\x08", "zzzzzzzz")),
-	} {
-		l := bonus(t)
-		l.write(bonusPath, tag+l.read(bonusPath))
-		assert.Contains(t, l.fails("in"), "a picture that can't be kept", "%s", name)
-	}
-
 	l := settled(t)
 	content := l.read(first)
 	l.write(first, content[:42]+"\x06\x00\x00\x02no"+content[42:])
@@ -242,6 +234,13 @@ func TestTwoTagsOfAKind(t *testing.T) {
 	assert.Contains(t, l.ok("in"), "ID3v1 tag:\n    - (data)\n")
 	l.fix(".")
 
+	// TagLib only reads the first.
+	l = bonus(t)
+	l.write(bonusPath, id3Tag(4, [2]string{"TIT2", "\x03one"})+
+		id3Tag(3, [2]string{"TIT2", "\x00two"})+l.read(bonusPath))
+	assert.Contains(t, l.ok("in"), "ID3v2 tag:\n    - (data)\n")
+	l.fix(".")
+
 	flac := settled(t)
 	original := flac.read(first)
 	flac.write(first, id3Tag(4, [2]string{"TIT2", "\x03one"})+
@@ -249,7 +248,7 @@ func TestTwoTagsOfAKind(t *testing.T) {
 		id3v1("three")+id3v1("four"))
 	screen := flac.ok(album)
 	for _, want := range []string{
-		"ID3v2 TIT2:\n    - one\n    - two\n",
+		"ID3v2 tag:\n    - (data)\n",
 		"ID3v1 tag:\n    - (data)\n",
 	} {
 		assert.Contains(t, screen, want)
@@ -309,12 +308,7 @@ func TestSeveralCommentsAreShown(t *testing.T) {
 	flac := settled(t)
 	flac.write(first, tag+flac.read(first))
 	screen = flac.ok(album)
-	for _, want := range []string{
-		"ID3v2 COMM:\n    - hello\n    - hallo\n",
-		"ID3v2 COMM name:\n    - salut\n", "ID3v2 USLT:\n    - la\n",
-	} {
-		assert.Contains(t, screen, want)
-	}
+	assert.Contains(t, screen, "ID3v2 tag:\n    - (data)\n")
 }
 
 func TestADamagedFlacWithoutAnMD5(t *testing.T) {
@@ -338,8 +332,8 @@ func TestAnID3v23ExtendedHeader(t *testing.T) {
 	extended := "\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00"
 	l.write(bonusPath, rawTag(3, 0x40, extended+
 		frame("TIT2", 3, len(title), "\x00\x00", title))+l.read(bonusPath))
-	// TagLib can't read past one, and its frames aren't listed.
-	assert.Contains(t, l.ok("in"), "other ID3v2 data:\n    - (can't be listed)\n")
+	// TagLib can't read past one.
+	assert.Contains(t, l.ok("in"), "ID3v2 tag:\n    - (data)\n")
 	l.fix(".")
 	assert.Equal(t, measuredBonusTags(), l.taglib("get", fixedBonus))
 }

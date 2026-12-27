@@ -284,7 +284,7 @@ func TestAnID3TagInFrontOfAFlacIsRemoved(t *testing.T) {
 		id3Tag(4, [2]string{"TIT2", "\x03Lost"})+l.read("../rip/1.flac"))
 	out := l.jeeves(keepImport...)
 	assert.Equal(t, 0, out.code, "%s", out.stderr)
-	assert.Contains(t, out.stdout, "ID3v2 TIT2:\n    - Lost\n")
+	assert.Contains(t, out.stdout, "ID3v2 tag:\n    - (data)\n")
 	assert.True(t, strings.HasPrefix(l.read(imported1(1)), "fLaC"))
 	l.assertHolds(imported1(1), cd, 1)
 }

@@ -667,13 +667,14 @@ replaces.
   warning in the review. If a FLAC doesn't say how long it is, its samples are
   counted.
 - **Tags:** fields in the schema are written, and any other tag is removed. The
-  review shows what would be lost, including what an ID3v2 tag in front of a FLAC
-  holds. Some of it is only named:
-  - APE, ID3v1, and Lyrics3 tags are one line each, without their contents.
-  - An ID3v2 tag that `bogem/id3v2` can't read, such as an ID3v2.2 one, one with
-    an extended header, or an unsynchronized one, is "other ID3v2 data" that can't
-    be listed. Frames that it skips in a damaged tag aren't shown, and neither are
-    empty tags.
+  review shows what would be lost, as far as TagLib reports it:
+  - APE, ID3v1, and Lyrics3 tags are one line each, without their contents. So are an
+    ID3v2 tag in front of a FLAC, any in an MP3 after the first, and one from which
+    TagLib reads nothing.
+  - Whatever else TagLib doesn't report in an MP3's ID3v2 tags, such as `POPM`,
+    `PRIV`, and `GEOB` frames, or a picture that it can't see, is removed without
+    being shown when the file is written. A file with nothing else to change is left
+    as it is. Empty tags aren't shown either.
   - The number of discs is the release's, or the highest disc number if that is
     more, as after an override of a file's `disc`. An override of `discs` itself is
     used as it is, even if it is lower.
@@ -682,10 +683,9 @@ replaces.
     `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` in FLACs, which says which speakers the
     channels are for.
 - **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1, APE, and Lyrics3 tags
-  are removed like any other tag, and shown first. Pictures are copied as they are.
-  One that TagLib can't copy that way, such as in an unsynchronized or compressed
-  frame, is an error. If TagLib sees none in a tag that can't be listed, the tag
-  is removed with whatever it holds.
+  are removed like any other tag, and shown first. Pictures that TagLib reports are
+  copied as they are. One that it can't copy that way, such as in an
+  unsynchronized frame, is an error.
 - **ReplayGain:** track and album gain and peak, exactly as `rsgain` prints them:
   ReplayGain 2, at -18 LUFS, with sample peaks, and without lowering a gain to
   prevent clipping. FLACs and MP3s get the same four tags, and any other
@@ -1030,7 +1030,6 @@ one function, so it can be replaced.
 | Reading tags, and writing MP3 tags and pictures | `go.senan.xyz/taglib`, which is TagLib as WebAssembly |
 | Writing FLAC tags | `metaflac` |
 | A FLAC's header and raw comments | `mewkiz/flac` |
-| Listing what an ID3v2 tag would lose | `bogem/id3v2` |
 | Decoding, checking, and encoding FLAC | `flac` |
 | MP3 encoding, and decoding to check it | `lame` |
 | Loudness | `rsgain` |
@@ -1048,8 +1047,9 @@ one function, so it can be replaced.
 Some of these fail quietly, so Jeeves checks for it:
 
 - TagLib leaves frames it doesn't know, ID3v1, and APE tags, and doesn't report
-  them. It also adds an ID3v1 tag to MP3s. So an MP3 is cut down to its audio before
-  tags are written, and only the ID3v2 tag is kept afterwards.
+  them, so those frames are removed without being shown. It also adds an ID3v1 tag to
+  MP3s. So an MP3 is cut down to its audio before tags are written, and only the ID3v2
+  tag is kept afterwards.
 - TagLib ends a value at a NUL, so a FLAC with one is refused. It also changes the
   bytes of a picture in a tag that wrongly says it is unsynchronized, so a picture
   has to be in the MP3's tag exactly as TagLib reads it.

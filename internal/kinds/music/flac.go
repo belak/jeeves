@@ -55,18 +55,14 @@ func readFLAC(path string) (core.FileData, error) {
 		delete(tags, name)
 	}
 	fields, extra := split(tags, schema)
+	other := named{}
 	if head.start > 0 {
-		dropped, err := frontExtra(path, head.start)
-		if err != nil {
-			return core.FileData{}, err
-		}
-		extra = append(extra, dropped...)
+		other.add("ID3v2 tag", dataValue)
 	}
-	end := named{}
 	for _, name := range head.tags {
-		end[name] = []string{dataValue}
+		other[name] = []string{dataValue}
 	}
-	extra = append(extra, end.extra()...)
+	extra = append(extra, other.extra()...)
 	data := core.FileData{Fields: fields, Extra: extra,
 		Length: duration(head.samples, head.rate), Shape: shape}
 	if head.md5 == [16]byte{} {
@@ -91,35 +87,6 @@ func hashFLAC(path string) (core.ContentHash, error) {
 		return "", err
 	}
 	return headerHash(head), nil
-}
-
-// frontExtra lists what the ID3v2 tags in front of a FLAC hold.
-func frontExtra(path string, size int64) ([]core.Extra, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	data := make([]byte, size)
-	if _, err := io.ReadFull(file, data); err != nil {
-		return nil, errID3CutOff
-	}
-	tags, _, err := cutID3v2(data)
-	if err != nil {
-		return nil, err
-	}
-	dropped := named{}
-	for name, values := range unlisted(tags, nil) {
-		if name != unlistable {
-			name = "ID3v2 " + name
-		}
-		dropped[name] = values
-	}
-	// A tag that holds nothing still goes.
-	if len(dropped) == 0 {
-		dropped.add("ID3v2 tag", fmt.Sprintf("%d bytes", size))
-	}
-	return dropped.extra(), nil
 }
 
 func readHeader(path string) (header, error) {

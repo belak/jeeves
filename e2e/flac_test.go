@@ -127,12 +127,9 @@ func TestID3TagsAroundAFlac(t *testing.T) {
 
 	screen := l.ok(album)
 	for _, want := range []string{
-		"1-01 ID3v2 TIT2:\n    - Other\n",
-		"1-01 ID3v2 TXXX MOOD:\n    - calm\n    - blue\n",
-		"1-01 ID3v2 PRIV:\n    - (data)\n",
-		"1-01 ID3v2 APIC:\n    - (data)\n",
+		"1-01 ID3v2 tag:\n    - (data)\n",
 		"1-01 ID3v1 tag:\n    - (data)\n",
-		"\n5 changes\n",
+		"\n2 changes\n",
 	} {
 		assert.Contains(t, screen, want)
 	}
@@ -161,7 +158,7 @@ func TestADamagedID3v2TagInFrontOfAFlac(t *testing.T) {
 	_, frames := audio(t, l.path(first))
 	l.write(first, rawTag(4, 0, "TIT2\x00\x00\x00\x7f\x00\x00x")+l.read(first))
 	assert.Contains(t, l.ok(album),
-		"1-01 other ID3v2 data:\n    - (can't be listed)\n")
+		"1-01 ID3v2 tag:\n    - (data)\n")
 	l.fix(".")
 	_, after := audio(t, l.path(first))
 	assert.True(t, frames == after, "the audio changed")

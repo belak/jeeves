@@ -317,7 +317,7 @@ func TestID3v2TagInFrontOfAFlac(t *testing.T) {
 	path := album + "/01. So What.flac"
 	l.write(path, id3v2()+l.read(path))
 	screen := l.ok(album)
-	assert.Contains(t, screen, "  1-01 ID3v2 TIT2:\n    - Other\n")
+	assert.Contains(t, screen, "  1-01 ID3v2 tag:\n    - (data)\n")
 	assert.Contains(t, screen, "\n1 change\n")
 	assert.NotContains(t, screen, " title:")
 }

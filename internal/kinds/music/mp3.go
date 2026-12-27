@@ -206,10 +206,18 @@ func readMP3(path string) (core.FileData, error) {
 	if _, err := keptPictures(path, file, properties.Images); err != nil {
 		return core.FileData{}, err
 	}
-	other := unlisted(file.id3v2, tags)
-	delete(other, "APIC") // pictures are kept
+	other := named{}
 	for _, name := range file.tags {
 		other[name] = []string{dataValue}
+	}
+	// TagLib only reads the first tag in front, and not one with an ID3v2.3
+	// extended header.
+	unread := len(tags)+len(properties.Images) == 0 &&
+		slices.ContainsFunc(file.id3v2, func(tag []byte) bool {
+			return len(bytes.Trim(tag[10:], "\x00")) > 0
+		})
+	if unread || len(file.id3v2) > 1 {
+		other["ID3v2 tag"] = []string{dataValue}
 	}
 	fields, extra := split(tags, schema)
 	return core.FileData{Fields: fields, Extra: append(extra, other.extra()...),
@@ -244,14 +252,6 @@ func readPictures(path string, file mp3File) ([]picture, error) {
 	return keptPictures(path, file, properties.Images)
 }
 
-// hasPicture says whether bogem/id3v2 finds a picture frame in a tag. Under
-// another ID it doesn't parse what the frame holds, which can fail.
-func hasPicture(tag []byte) bool {
-	renamed := bytes.ReplaceAll(tag, []byte("APIC"), []byte("XPIC"))
-	frames, _ := parseFrames(renamed)
-	return len(frames["XPIC"]) > 0
-}
-
 // keptPictures returns the pictures that TagLib sees, and refuses a file whose
 // pictures TagLib, which copies them, can't keep as they are.
 func keptPictures(
@@ -263,16 +263,10 @@ func keptPictures(
 			return bytes.Contains(tag, data)
 		})
 	}
-	// TagLib doesn't see all of them, such as a compressed one.
-	seen := len(images)
-	if len(unlisted(file.id3v2, nil)["APIC"]) > seen ||
-		seen == 0 && slices.ContainsFunc(file.id3v2, hasPicture) {
-		return nil, cantKeep
-	}
 	if file.front == 0 {
 		return nil, nil
 	}
-	out := make([]picture, seen)
+	out := make([]picture, len(images))
 	for i, desc := range images {
 		data, err := taglib.ReadImageOptions(path, i)
 		if err != nil {

@@ -230,7 +230,8 @@ func id3Tag(version int, frames ...[2]string) string {
 		syncsafe(body.Len()) + body.String()
 }
 
-// Every value that writing loses is shown, and the pictures stay.
+// Every value that TagLib reads and writing loses is shown, and the pictures
+// stay.
 func TestID3v2Versions(t *testing.T) {
 	t.Parallel()
 	picture := "\xff\xd8\xff\xe0 a picture"
@@ -246,7 +247,6 @@ func TestID3v2Versions(t *testing.T) {
 			},
 			[]string{
 				"title:\n    - Old\n", "COMMENT:X:\n    - note\n",
-				"other ID3v2 data:\n    - (can't be listed)\n",
 			},
 		},
 		3: {
@@ -256,10 +256,7 @@ func TestID3v2Versions(t *testing.T) {
 				{"PRIV", "me\x00data"}, {"GEOB", "\x00data"},
 				{"APIC", "\x00image/jpeg\x00\x04back\x00" + picture},
 			},
-			[]string{
-				"date:\n    - 1959-08-17\n", "PRIV:\n    - (data)\n",
-				"GEOB:\n    - (data)\n",
-			},
+			[]string{"date:\n    - 1959-08-17\n"},
 		},
 		4: {
 			[][2]string{
@@ -273,7 +270,6 @@ func TestID3v2Versions(t *testing.T) {
 				"genre:\n    - Jazz\n    - Modal\n    + Jazz\n",
 				"artist:\n    - A\n    - B\n",
 				"composer:\n    - C\n    - D\n",
-				"COMM:\n    - there\n", "XYZW:\n    - (data)\n",
 				"MOOD:\n    - \n",
 			},
 		},

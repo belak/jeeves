@@ -5,7 +5,6 @@ go 1.27
 require (
 	github.com/alecthomas/assert/v2 v2.11.0
 	github.com/anyascii/go v0.3.3
-	github.com/bogem/id3v2/v2 v2.1.4
 	github.com/creachadair/tomledit v0.0.29
 	github.com/dustin/go-humanize v1.0.1
 	github.com/mewkiz/flac v1.0.14

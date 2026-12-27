@@ -54,9 +54,8 @@ its code, and tick it here with anything the next session has to know.
 - [x] **Cleanup, after step 3.** Kaleb asked for common libraries and programs in place of
   our own code. DESIGN.md lists what is used now, and what it does quietly.
   - Hashing a FLAC without an MD5 needs `/dev/fd`, which was only tried on macOS.
-  - Still to do, after the audio part of step 4: drop `bogem/id3v2` and use only TagLib.
-    Kaleb accepted that frames TagLib's Go wrapper doesn't report, such as `POPM`, `PRIV`,
-    and `GEOB`, are then removed without being shown. Change DESIGN.md in the same commit.
+  - TagLib is the only library for ID3v2. Kaleb accepted that frames its Go wrapper
+    doesn't report, such as `POPM`, `PRIV`, and `GEOB`, are removed without being shown.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.
@@ -110,11 +109,31 @@ template, and `strip`, which cuts an MP3 down to its audio before writing tags.
 
 Not tried yet: running on Linux, and on FAT and exFAT.
 
+## Where it stands
+
+Next is the rest of step 4: covers, the Cover Art Archive, and previews. Nothing of it is
+started. A brief for the subagent is in `.git/jeeves-go-briefs/covers.md`, which is only on
+the machine it was made on, as is `audio-report.md` beside it. After that, run
+`.git/jeeves-turnip-compare/run.sh` to finish the step. It still builds and runs the Rust
+version, so point it at the Go one first (`just build` makes `tmp/jeeves`).
+
+Kaleb was asked to try `import --dry-run` on a real album, since nothing has talked to the
+real MusicBrainz yet. Ask how it went.
+
+An idea that waits for Kaleb: a patch for `go.senan.xyz/taglib` that returns TagLib's list
+of frames it doesn't support, so that the review can name them again. Don't send anything
+without asking.
+
 ## Working on it
 
 - One session leads: it plans a step, hands parts to a subagent with a cheaper model, has
   another one review the result against DESIGN.md, and reports. Give moving and deleting
   files a full review.
+  - What worked: a written brief, a Sonnet subagent that writes a failing test first and
+    never commits, an Opus review that tries inputs the tests lack, fixes by the first
+    subagent, then the leader runs `just lint`, `just test -count=1 ./...`, and
+    `treefmt --ci`, reads the code that touches files, and commits.
+  - Reviews found real problems in every step, so don't skip them.
 - Use the standard library, well-supported libraries, or common programs instead of
   writing our own, even if a rare edge case is then an error or isn't handled. It is less
   code to maintain, and security fixes come for free. Ask Kaleb before writing a parser
