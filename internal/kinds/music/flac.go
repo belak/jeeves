@@ -22,6 +22,7 @@ type header struct {
 	end   int64    // where those start, or the size of the file
 
 	md5      [16]byte
+	rate     int // samples in a second
 	channels int
 	depth    int
 	samples  uint64              // in each channel, or 0 if not known
@@ -61,7 +62,8 @@ func readFLAC(path string) (core.FileData, error) {
 		}
 	}
 	extra = append(extra, old.extra()...)
-	data := core.FileData{Fields: fields, Extra: extra}
+	data := core.FileData{Fields: fields, Extra: extra,
+		Length: duration(head.samples, head.rate)}
 	if head.md5 == [16]byte{} {
 		data.HashType = core.HashSlow
 	} else {
@@ -221,8 +223,10 @@ func readHeader(path string) (header, error) {
 		if !described {
 			described = true
 			copy(head.md5[:], content[18:])
-			// The channels, bit depth, and length take 3, 5, and 36 bits.
+			// The rate, channels, bit depth, and length take 20, 3, 5, and 36
+			// bits.
 			info := binary.BigEndian.Uint64(content[10:])
+			head.rate = int(info >> 44)
 			head.channels = int(info>>41&7) + 1
 			head.depth = int(info>>36&31) + 1
 			head.samples = info & (1<<36 - 1)

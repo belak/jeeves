@@ -52,6 +52,12 @@ its code, and tick it here with anything the next session has to know.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.
+  - Replace the ID3v2 reader in `internal/kinds/music/id3.go` with `bogem/id3v2`, and
+    let TagLib handle pictures if its Go wrapper keeps them intact. A tag that
+    `bogem/id3v2` can't read, such as any ID3v2.2 one, is shown as "other ID3v2 data that
+    can't be listed". It skips some damaged frames without an error, so those can be lost
+    without being shown. Kaleb accepted that for having less code. Change DESIGN.md's
+    library table and its rule about showing every lost value in the same commit.
 - [ ] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
   library, then devices. Done when a random
   series of changes gives the same library as a new sync. Tests: `sync`, `fill`, `mp3`,
@@ -105,6 +111,10 @@ the header with the result instead.
 - One session leads: it plans a step, hands parts to a subagent with a cheaper model, has
   another one review the result against DESIGN.md, and reports. Give moving and deleting
   files a full review.
+- Use the standard library, well-supported libraries, or common programs instead of
+  writing our own, even if a rare edge case is then an error or isn't handled. It is less
+  code to maintain, and security fixes come for free. Ask Kaleb before writing a parser
+  for a file format.
 - Never push. Commit each finished step to the local branch without asking.
 - Don't make disk images on this Mac, and don't touch a real library or the host `freya`.
 - Generate test media. Turnip (`~/Code/turnip`) is written in Go and has working code for

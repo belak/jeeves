@@ -270,8 +270,12 @@ func readMP3(path string) (core.FileData, error) {
 		}
 	}
 	fields, extra := split(tags, schema)
+	properties, err := taglib.ReadProperties(path)
+	if err != nil {
+		return core.FileData{}, fmt.Errorf("reading its length: %w", err)
+	}
 	return core.FileData{Fields: fields, Extra: append(extra, other.extra()...),
-		HashType: core.HashSlow}, nil
+		HashType: core.HashSlow, Length: properties.Length}, nil
 }
 
 // comments says which comment and lyrics frames there are several of.

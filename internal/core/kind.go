@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Kind is what core needs to know about one kind of media.
@@ -40,7 +41,8 @@ type FileData struct {
 	Fields   Fields
 	Extra    []Extra
 	HashType HashType
-	Hash     ContentHash // only set when HashType is HashQuick
+	Hash     ContentHash   // only set when HashType is HashQuick
+	Length   time.Duration // how long it plays, or 0 if not known
 }
 
 // HashType says what is known of a file's content hash after reading it.
@@ -183,7 +185,7 @@ func (f FieldDef) parse(value any) (Value, error) {
 		}
 		wanted = "a string"
 	case TypeDate:
-		if s, ok := value.(string); ok && isDate(s) {
+		if s, ok := value.(string); ok && IsDate(s) {
 			return Text(s), nil
 		}
 		wanted = `a quoted date such as "1959" or "1959-08-17"`
@@ -220,8 +222,8 @@ func stringList(value any) ([]string, bool) {
 	return out, true
 }
 
-// isDate says whether s is YYYY, YYYY-MM, or YYYY-MM-DD.
-func isDate(s string) bool {
+// IsDate says whether s is YYYY, YYYY-MM, or YYYY-MM-DD.
+func IsDate(s string) bool {
 	parts := strings.Split(s, "-")
 	if len(parts) > 3 {
 		return false

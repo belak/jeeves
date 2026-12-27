@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -52,7 +54,7 @@ func statFile(path string) (fileStat, error) {
 		return fileStat{}, invalid(path, err)
 	}
 	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
-		return fileStat{}, invalid(path, errors.New("not a regular file"))
+		return fileStat{}, invalid(path, errNotRegular)
 	}
 	return newFileStat(stat, onFAT(path)), nil
 }
@@ -184,6 +186,43 @@ func copyFile(from, to string) error {
 	if err := errors.Join(err, out.Close()); err != nil {
 		return invalid(to, err)
 	}
+	return nil
+}
+
+// copyChecked copies a file to a new one, flushes it, and checks that it reads
+// back the same.
+func copyChecked(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return invalid(from, err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return invalid(to, err)
+	}
+	read := sha256.New()
+	_, err = io.Copy(out, io.TeeReader(in, read))
+	if err := errors.Join(err, out.Close()); err != nil {
+		return invalid(to, err)
+	}
+	if err := flush(to); err != nil {
+		return err
+	}
+	runPoint("written", to)
+	back, err := os.Open(to)
+	if err != nil {
+		return invalid(to, err)
+	}
+	defer back.Close()
+	written := sha256.New()
+	if _, err := io.Copy(written, back); err != nil {
+		return invalid(to, err)
+	}
+	if !bytes.Equal(read.Sum(nil), written.Sum(nil)) {
+		return invalid(to, errors.New("didn't read back as written"))
+	}
+	crashPoint()
 	return nil
 }
 

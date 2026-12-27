@@ -4,9 +4,11 @@ package core
 
 import (
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var crashes, flushes int
@@ -16,7 +18,24 @@ func crashPoint() {
 	crashes++
 	if os.Getenv("JEEVES_CRASH_AT") == strconv.Itoa(crashes) {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-		select {}
+		// Not select {}, which Go can report as a deadlock first.
+		for {
+			time.Sleep(time.Second)
+		}
+	}
+}
+
+// runPoint runs a shell command on path when the run gets to a point, for
+// JEEVES_RUN_AT=point:command.
+func runPoint(point, path string) {
+	at, command, _ := strings.Cut(os.Getenv("JEEVES_RUN_AT"), ":")
+	if at != point {
+		return
+	}
+	cmd := exec.Command("sh", "-c", command, "sh", path)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		panic(err)
 	}
 }
 

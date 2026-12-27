@@ -16,22 +16,41 @@ import (
 
 // hashSamples decodes a FLAC with flac, and returns the MD5 of its samples.
 func hashSamples(path string, head header) (core.ContentHash, error) {
+	hash, _, err := decodeFLAC(path, head)
+	return hash, err
+}
+
+// decodeFLAC decodes a FLAC, and returns the MD5 of its samples and how many
+// there are in each channel.
+func decodeFLAC(path string, head header) (core.ContentHash, uint64, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer file.Close()
 	// flac fails on an ID3v1 tag, so it only gets what is between the tags.
 	stream := io.NewSectionReader(file, head.id3v2, head.end-head.id3v2)
 
 	sum := md5.New()
+	var size counter
 	err = runProgram(stream, func(wav io.Reader) error {
-		return readSamples(bufio.NewReader(wav), head, sum)
+		return readSamples(bufio.NewReader(wav), head,
+			io.MultiWriter(sum, &size))
 	}, "flac", "--decode", "--stdout", "--silent", "-")
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return core.ContentHash(fmt.Sprintf("flac-md5:%x", sum.Sum(nil))), nil
+	frame := (head.depth + 7) / 8 * head.channels
+	return core.ContentHash(fmt.Sprintf("flac-md5:%x", sum.Sum(nil))),
+		uint64(size) / uint64(frame), nil
+}
+
+// counter counts the bytes written to it.
+type counter uint64
+
+func (c *counter) Write(p []byte) (int, error) {
+	*c += counter(len(p))
+	return len(p), nil
 }
 
 // readSamples writes the samples of a WAV from flac to out, as FLAC's MD5

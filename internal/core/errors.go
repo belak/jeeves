@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -61,6 +62,21 @@ func (e *InterruptedError) Error() string {
 	return escape(e.Item) + ": an earlier run was interrupted"
 }
 
+// UnmatchedError means that some files of an input are no part of the entry.
+type UnmatchedError struct {
+	ID    string
+	Files []string
+}
+
+func (e *UnmatchedError) Error() string {
+	var out strings.Builder
+	out.WriteString("files don't match " + escape(e.ID))
+	for _, name := range e.Files {
+		out.WriteString("\n  no match: " + escape(name))
+	}
+	return out.String()
+}
+
 // ChangedError means that an item or file changed after it was read.
 type ChangedError struct{ Path string }
 
@@ -101,6 +117,8 @@ func Describe(err error) (message, help string) {
 		help = "run `jeeves fix` to finish renaming its files"
 	case *ChangedError:
 		help = "run it again to see what is needed now"
+	case *UnmatchedError:
+		help = "choose another entry with --metadata"
 	case *InvalidError:
 	default:
 		return escape(err.Error()), ""
@@ -108,7 +126,8 @@ func Describe(err error) (message, help string) {
 	return err.Error(), help
 }
 
-// escape replaces control characters with their escapes.
+// escape replaces control characters, and those that reorder text, with their
+// escapes.
 func escape(s string) string {
 	var out strings.Builder
 	for _, c := range s {
@@ -119,13 +138,25 @@ func escape(s string) string {
 			out.WriteString(`\r`)
 		case c == '\n':
 			out.WriteString(`\n`)
-		case unicode.IsControl(c):
+		// Those that reorder text can make a name look like another one.
+		case unicode.IsControl(c),
+			c >= '\u202a' && c <= '\u202e', c >= '\u2066' && c <= '\u2069':
 			fmt.Fprintf(&out, `\u{%x}`, c)
 		default:
 			out.WriteRune(c)
 		}
 	}
 	return out.String()
+}
+
+// Escape replaces every control character, for text that has to stay on one
+// line.
+func Escape(s string) string { return escape(s) }
+
+// Clock formats a length as minutes and seconds, as in "4:05".
+func Clock(d time.Duration) string {
+	seconds := int((d + time.Second/2) / time.Second)
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }
 
 // Printable escapes control characters, but keeps the lines of text that has

@@ -7,7 +7,7 @@ import (
 	"github.com/belak/jeeves/internal/core"
 )
 
-func (a app) fix(o options) (bool, error) {
+func (a *app) fix(o options) (bool, error) {
 	library, items, err := a.find(o.args)
 	if err != nil {
 		return false, err
@@ -61,7 +61,7 @@ func (a app) fix(o options) (bool, error) {
 		return ok, nil
 	}
 	if !o.yes {
-		agreed, err := a.approve("Make these changes?")
+		agreed, err := a.approve("Make these changes?", false)
 		if err != nil || !agreed {
 			return ok, err
 		}

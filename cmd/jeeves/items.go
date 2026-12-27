@@ -7,12 +7,12 @@ import (
 	"github.com/belak/jeeves/internal/core"
 )
 
-func (a app) warn(message, path string) {
+func (a *app) warn(message, path string) {
 	fmt.Fprintf(a.stderr, "warning: %s: %s\n", message, core.Printable(path))
 }
 
 // find returns the library that holds the paths, and the items in them.
-func (a app) find(paths []string) (*core.Library, []string, error) {
+func (a *app) find(paths []string) (*core.Library, []string, error) {
 	library, err := core.Open(paths[0], kinds)
 	if err != nil {
 		return nil, nil, err
@@ -31,7 +31,7 @@ func (a app) find(paths []string) (*core.Library, []string, error) {
 }
 
 // plan works out an item's changes, and warns about what it leaves alone.
-func (a app) plan(library *core.Library, item string) (*core.Plan, error) {
+func (a *app) plan(library *core.Library, item string) (*core.Plan, error) {
 	plan, err := library.Plan(item)
 	if err != nil {
 		return nil, err

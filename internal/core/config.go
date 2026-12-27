@@ -27,6 +27,7 @@ func lockPath(item string) string {
 type Library struct {
 	Root      string
 	Kind      Kind
+	kindName  string
 	normalize map[string]string
 	names     *names
 	cache     cache
@@ -131,8 +132,8 @@ func load(root string, kinds map[string]Kind) (*Library, error) {
 		return nil, err
 	}
 	return &Library{
-		Root: root, Kind: kind, normalize: normalize, names: compiled,
-		cache: userCache(),
+		Root: root, Kind: kind, kindName: name, normalize: normalize,
+		names: compiled, cache: userCache(),
 	}, nil
 }
 

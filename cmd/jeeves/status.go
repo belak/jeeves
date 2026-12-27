@@ -6,7 +6,7 @@ import (
 	"github.com/belak/jeeves/internal/core"
 )
 
-func (a app) status(o options) (bool, error) {
+func (a *app) status(o options) (bool, error) {
 	library, items, err := a.find(o.args)
 	if err != nil {
 		return false, err

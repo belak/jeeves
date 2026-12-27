@@ -20,6 +20,7 @@ var (
 	_ core.Kind       = Kind{}
 	_ core.Normalizer = Kind{}
 	_ core.Writer     = Kind{}
+	_ core.Source     = Kind{}
 )
 
 const featuredArtists = "featured_artists"

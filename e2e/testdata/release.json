@@ -1,0 +1,246 @@
+{
+  "id": "11111111-2222-3333-4444-555555555555",
+  "title": "Test Release",
+  "status": "Official",
+  "date": "2001-05-02",
+  "country": "XE",
+  "barcode": "0123456789012",
+  "disambiguation": "",
+  "packaging": "Jewel Case",
+  "quality": "normal",
+  "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+  },
+  "artist-credit": [
+    {
+      "name": "Band",
+      "joinphrase": " & ",
+      "artist": {
+        "id": "aaaaaaaa-0000-0000-0000-000000000001",
+        "name": "The Band",
+        "sort-name": "Band, The",
+        "disambiguation": ""
+      }
+    },
+    {
+      "name": "Guest",
+      "joinphrase": "",
+      "artist": {
+        "id": "aaaaaaaa-0000-0000-0000-000000000002",
+        "name": "Guest",
+        "sort-name": "Guest",
+        "disambiguation": ""
+      }
+    }
+  ],
+  "release-group": {
+    "id": "bbbbbbbb-0000-0000-0000-000000000001",
+    "title": "Test Release",
+    "first-release-date": "1999",
+    "primary-type": "Album",
+    "secondary-types": [],
+    "disambiguation": ""
+  },
+  "label-info": [
+    {
+      "catalog-number": "CAT-1",
+      "label": {
+        "id": "cccccccc-0000-0000-0000-000000000001",
+        "name": "Label One"
+      }
+    }
+  ],
+  "release-events": [
+    {
+      "date": "2001-05-02",
+      "area": {
+        "id": "89a675c2-3e37-3518-b83c-418bad59a85a",
+        "name": "Europe",
+        "iso-3166-1-codes": [
+          "XE"
+        ]
+      }
+    }
+  ],
+  "media": [
+    {
+      "position": 1,
+      "format": "CD",
+      "title": "",
+      "track-count": 2,
+      "track-offset": 0,
+      "tracks": [
+        {
+          "id": "rt-1",
+          "position": 1,
+          "number": "1",
+          "title": "First",
+          "length": 100,
+          "artist-credit": [
+            {
+              "name": "Band",
+              "joinphrase": "",
+              "artist": {
+                "id": "aaaaaaaa-0000-0000-0000-000000000001",
+                "name": "The Band",
+                "sort-name": "Band, The"
+              }
+            }
+          ],
+          "recording": {
+            "id": "rec-1",
+            "title": "First",
+            "length": 401,
+            "video": false,
+            "relations": [
+              {
+                "type": "performance",
+                "target-type": "work",
+                "direction": "forward",
+                "attributes": [],
+                "work": {
+                  "id": "work-1",
+                  "title": "First",
+                  "relations": [
+                    {
+                      "type": "composer",
+                      "target-type": "artist",
+                      "direction": "backward",
+                      "artist": {
+                        "id": "dddddddd-0000-0000-0000-000000000001",
+                        "name": "Comp One",
+                        "sort-name": "One, Comp"
+                      }
+                    },
+                    {
+                      "type": "lyricist",
+                      "target-type": "artist",
+                      "direction": "backward",
+                      "artist": {
+                        "id": "dddddddd-0000-0000-0000-000000000003",
+                        "name": "Words",
+                        "sort-name": "Words"
+                      }
+                    },
+                    {
+                      "type": "composer",
+                      "target-type": "artist",
+                      "direction": "backward",
+                      "artist": {
+                        "id": "dddddddd-0000-0000-0000-000000000002",
+                        "name": "Comp Two",
+                        "sort-name": "Two, Comp"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "performance",
+                "target-type": "work",
+                "direction": "forward",
+                "attributes": [
+                  "medley"
+                ],
+                "work": {
+                  "id": "work-2",
+                  "title": "First Reprise",
+                  "relations": [
+                    {
+                      "type": "composer",
+                      "target-type": "artist",
+                      "direction": "backward",
+                      "artist": {
+                        "id": "dddddddd-0000-0000-0000-000000000001",
+                        "name": "Comp One",
+                        "sort-name": "One, Comp"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "producer",
+                "target-type": "artist",
+                "direction": "backward",
+                "artist": {
+                  "id": "eeeeeeee-0000-0000-0000-000000000001",
+                  "name": "Prod",
+                  "sort-name": "Prod"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "rt-2",
+          "position": 2,
+          "number": "2",
+          "title": "Second",
+          "length": 100,
+          "artist-credit": [
+            {
+              "name": "Band",
+              "joinphrase": " feat. ",
+              "artist": {
+                "id": "aaaaaaaa-0000-0000-0000-000000000001",
+                "name": "The Band",
+                "sort-name": "Band, The"
+              }
+            },
+            {
+              "name": "Guest",
+              "joinphrase": "",
+              "artist": {
+                "id": "aaaaaaaa-0000-0000-0000-000000000002",
+                "name": "Guest",
+                "sort-name": "Guest"
+              }
+            }
+          ],
+          "recording": {
+            "id": "rec-2",
+            "title": "Second",
+            "length": 380,
+            "video": false,
+            "relations": []
+          }
+        }
+      ]
+    },
+    {
+      "position": 2,
+      "format": "CD",
+      "title": "Bonus",
+      "track-count": 1,
+      "track-offset": 0,
+      "tracks": [
+        {
+          "id": "rt-3",
+          "position": 1,
+          "number": "1",
+          "title": "Third",
+          "length": null,
+          "artist-credit": [
+            {
+              "name": "Band",
+              "joinphrase": "",
+              "artist": {
+                "id": "aaaaaaaa-0000-0000-0000-000000000001",
+                "name": "The Band",
+                "sort-name": "Band, The"
+              }
+            }
+          ],
+          "recording": {
+            "id": "rec-3",
+            "title": "Third",
+            "length": null,
+            "video": false
+          }
+        }
+      ]
+    }
+  ]
+}

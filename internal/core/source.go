@@ -1,0 +1,72 @@
+package core
+
+import "time"
+
+// Source is a kind with a metadata source, which new items can be imported
+// from. IDs are those of the lockfile, such as "musicbrainz:...".
+type Source interface {
+	// CheckInput refuses input that can't become an item. The names are
+	// relative to the input folder, with slashes.
+	CheckInput(media, others []string) error
+	// Verify checks a file's content, beyond what reading it does.
+	Verify(path string) (Verified, error)
+	// ParseID reads an ID or URL that a user gave.
+	ParseID(text string) (string, error)
+	// Identify returns the ID of the entry that the files' tags name.
+	Identify(files []InputFile) (string, bool)
+	// SearchHelp says what Search takes, for a prompt.
+	SearchHelp() string
+	// Search finds entries for the text, or for the files if it is empty.
+	Search(files []InputFile, text string) ([]Candidate, error)
+	// Fetch gets an entry.
+	Fetch(id string) (Entry, error)
+	// Assign returns the part that each file is, or -1, and warnings about
+	// matches that are in doubt.
+	Assign(files []InputFile, parts []Part) ([]int, []string)
+	// Describe gives files keys and values without an entry.
+	Describe(files []InputFile) ([]Described, error)
+}
+
+// Verified is what checking a file found.
+type Verified struct {
+	Length time.Duration // or 0 to keep what reading found
+	// Warning is about the file, to be shown after its name.
+	Warning string
+	// MaybeCut says that nothing in the file tells whether it was cut short.
+	MaybeCut bool
+}
+
+// InputFile is a media file that is being imported.
+type InputFile struct {
+	Name   string // relative to the input folder
+	Fields Fields
+	Length time.Duration // 0 if not known
+}
+
+// Entry is one entry of a metadata source.
+type Entry struct {
+	ID          string
+	Description string
+	Fields      Fields // the item's
+	Parts       []Part
+}
+
+// Part is one part of an entry, such as a track, which a file can be.
+type Part struct {
+	Key    FileKey
+	ID     string // its own ID in the metadata source
+	Fields Fields
+	Length time.Duration // 0 if not known
+}
+
+// Candidate is an entry that a search found.
+type Candidate struct {
+	ID          string
+	Description string
+}
+
+// Described is a file's key and values.
+type Described struct {
+	Key    FileKey
+	Fields Fields
+}

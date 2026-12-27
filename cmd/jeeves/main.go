@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,11 +27,17 @@ const usage = `usage: jeeves [-C DIR] COMMAND
                   list the items that are out of date
   fix [--dry-run|--yes] [--all] [PATH...]
                   make files match their lockfile and overrides
+  import [--metadata ID] [--keep-tags] [--dry-run|--yes] [--all] INPUT
+                  add a folder of files to the library
 
   -C DIR     run as if started in DIR
   --dry-run  stop after showing the changes
   --yes      make the changes without asking
   --all      show every change, including IDs and sort names
+  --metadata ID
+             the release to use, as an ID or URL
+  --keep-tags
+             use no release, and keep the files' tags as overrides
 `
 
 func main() {
@@ -41,7 +48,10 @@ type options struct {
 	command, dir string
 	dryRun, yes  bool
 	all          bool
-	// args is the kind for init, and otherwise the paths to look in.
+	keepTags     bool
+	metadata     string
+	// args is the kind for init, the input for import, and otherwise the paths
+	// to look in.
 	args []string
 }
 
@@ -72,7 +82,17 @@ func parse(args []string) (options, error) {
 	set := flags(o.command)
 	switch o.command {
 	case "init", "status":
-	case "fix":
+	case "fix", "import":
+		if o.command == "import" {
+			set.BoolVar(&o.keepTags, "keep-tags", false, "")
+			set.Func("metadata", "", func(id string) error {
+				if id == "" {
+					return errors.New("empty ID")
+				}
+				o.metadata = id
+				return nil
+			})
+		}
 		set.BoolVar(&o.dryRun, "dry-run", false, "")
 		set.BoolVar(&o.yes, "yes", false, "")
 		set.BoolVar(&o.all, "all", false, "")
@@ -106,6 +126,11 @@ func parse(args []string) (options, error) {
 		return o, errors.New("empty path")
 	case o.command == "init" && len(o.args) != 1:
 		return o, errors.New("init needs one kind: music or books")
+	case o.command == "import" && len(o.args) != 1:
+		return o, errors.New("import needs one folder")
+	case o.keepTags && o.metadata != "":
+		return o, errors.New(
+			"--keep-tags and --metadata can't be used together")
 	case o.command != "init" && len(o.args) == 0:
 		o.args = []string{"."}
 	}
@@ -116,6 +141,7 @@ func parse(args []string) (options, error) {
 type app struct {
 	stdin          *os.File
 	stdout, stderr io.Writer
+	lines          *bufio.Reader // of stdin, once something is asked
 }
 
 func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
@@ -128,7 +154,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %s\n%s", core.Printable(err.Error()), usage)
 		return 2
 	}
-	a := app{stdin, stdout, stderr}
+	a := &app{stdin: stdin, stdout: stdout, stderr: stderr}
 	ok, err := a.run(o)
 	if err != nil {
 		a.report(err)
@@ -141,7 +167,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 
 // run returns whether every item went well. The errors of single items are
 // reported as they happen.
-func (a app) run(o options) (bool, error) {
+func (a *app) run(o options) (bool, error) {
 	if o.dir != "" {
 		if err := os.Chdir(o.dir); err != nil {
 			return false, err
@@ -152,11 +178,13 @@ func (a app) run(o options) (bool, error) {
 		return a.init(o)
 	case "status":
 		return a.status(o)
+	case "import":
+		return a.importItem(o)
 	}
 	return a.fix(o)
 }
 
-func (a app) init(o options) (bool, error) {
+func (a *app) init(o options) (bool, error) {
 	path, err := core.Init(".", o.args[0], kinds)
 	if err != nil {
 		return false, err
@@ -165,7 +193,7 @@ func (a app) init(o options) (bool, error) {
 	return true, nil
 }
 
-func (a app) report(err error) {
+func (a *app) report(err error) {
 	message, help := core.Describe(err)
 	fmt.Fprintf(a.stderr, "error: %s\n", message)
 	if help != "" {
