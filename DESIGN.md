@@ -510,8 +510,8 @@ file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ number | pad(2) }}. {{ title 
   apply to, such as MP3s, are copied.
 - `include` and `exclude` list folders of the source library, each with everything
   below it. Without `include`, everything is synced, and `exclude` always wins. A
-  folder that isn't there gets a warning, since it is probably a typo or was
-  renamed. There are no patterns.
+  folder that isn't there or holds no items gets a warning, since it is probably a
+  typo or was renamed. There are no patterns.
 - The other `[sync]` settings are declared by the kind. For music they are about
   [covers](#music).
 - `[normalize]` is an error here, since field values come from the other library,
@@ -559,7 +559,8 @@ These are errors for the item, and the others are synced anyway:
 - Something that Jeeves didn't make is in the way.
 - `fix` is changing the item, or was interrupted.
 
-An item with an error keeps the copy that is here.
+An item with an error keeps the copy that is here, also if its source folder was renamed
+and its audio still says which copy that is.
 
 **Removals.** The review names every item that is removed, before everything else.
 A disk that isn't mounted must not look like an empty library, so:
@@ -573,12 +574,29 @@ A disk that isn't mounted must not look like an empty library, so:
   finish, since albums can be missing there for the moment. The rest is synced as
   usual, with a warning.
 
-**Writing.** Items are put together in `.jeeves/staging` and moved into place.
-Files that only need new tags are copied there, changed, checked, and renamed over
-the old ones. The manifest is saved last. `.jeeves/syncing` is there from the first
-change until a run gets to its end. After a crash, the next `sync` empties staging,
-reads whatever doesn't match its manifest, and does the rest again. That can encode
-an album twice, but needs no journal. Only one `sync` can run in a library at a time.
+**Writing.** Each item is done in this order, so that no journal is needed:
+
+1. Its new files are made in `.jeeves/staging`, and those that only need new tags are
+   copied there and changed. Nothing in the library has changed yet, so a failing encoder
+   costs nothing.
+2. Its old files that are removed, renamed, replaced, or in another folder move to staging.
+3. The manifest is saved, as it will be.
+4. The new files are renamed into place, without replacing anything but a file that only
+   gets new tags.
+
+So a file at a name in a manifest is always the recorded one, or missing, and none of
+Jeeves's files is anywhere else. After a crash, the next `sync` empties staging and makes
+what is missing. That can encode an album twice. If an item goes to a folder that another
+one is leaving, the files of that other one are moved to staging before anything else, and
+taken out of its manifest until its turn.
+
+Items move file by file, so a file that Jeeves didn't make stays in its folder. If one
+appears at a name that an item needs after the review, the next `sync` makes that item's
+file again. Items in one parent folder spell it the same, and one that is there already
+keeps its letter case, as with `fix`, so there a new library can differ from an updated one.
+
+`.jeeves/syncing` is there from the first change until a run gets to its end. Only one
+`sync` can run in a library at a time.
 
 #### Devices
 
@@ -622,11 +640,21 @@ hash = "mpeg-md5:91ac..."     # its own audio
 made = "mp3-v0"               # or "copy"
 size = 23817204
 modified = 2026-12-26T10:00:00.123456789Z
+other = []                    # pictures and such that no field holds, if any
 
 [file."1-03".fields]
 title = "Blue in Green"
 number = 3
+
+[extra."cover.jpg"]   # a file that a [sync] setting asks for
+name = "cover.jpg"
+hash = "sha256:7d1f..."
+size = 48211
+modified = 2026-12-26T10:00:00.123456789Z
 ```
+
+A manifest that can't be read, or that is of the same item as another, is an error, and
+nothing of it is removed.
 
 When the source is itself a synced library, its manifests say what its items are, where
 an archive has lockfiles and overrides. Values and `[names]` come from there. Nothing

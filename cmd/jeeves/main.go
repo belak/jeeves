@@ -23,6 +23,7 @@ var kinds = map[string]core.Kind{
 const usage = `usage: jeeves [-C DIR] COMMAND
 
   init KIND       make this folder a library of music or books
+  init --from DIR make this folder a library that is synced from another
   status [PATH...]
                   list the items that are out of date
   fix [--dry-run|--yes] [--all] [PATH...]
@@ -37,6 +38,9 @@ const usage = `usage: jeeves [-C DIR] COMMAND
                   fetch metadata again, and make files match it
   rm [--dry-run|--yes] FILE...
                   remove files, with their lockfile entries and overrides
+
+  sync [--from DIR] [--dry-run|--yes] [--all]
+                  update a synced library from the one it is from
 
   -C DIR     run as if started in DIR
   --dry-run  stop after showing the changes
@@ -61,6 +65,7 @@ type options struct {
 	keepTags     bool
 	metadata     string
 	cover        string
+	from         string
 	// args is the kind for init, the input for import, the files for rm, and
 	// otherwise the paths to look in.
 	args []string
@@ -92,8 +97,20 @@ func parse(args []string) (options, error) {
 	o.command, args = args[0], args[1:]
 	set := flags(o.command)
 	switch o.command {
-	case "init", "status":
-	case "fix", "import", "edit", "update", "rm":
+	case "status":
+	case "init", "fix", "import", "edit", "update", "rm", "sync":
+		if o.command == "init" || o.command == "sync" {
+			set.Func("from", "", func(dir string) error {
+				if dir == "" {
+					return errors.New("empty folder name")
+				}
+				o.from = dir
+				return nil
+			})
+		}
+		if o.command == "init" {
+			break
+		}
 		if o.command == "import" {
 			set.BoolVar(&o.keepTags, "keep-tags", false, "")
 			set.Func("cover", "", func(file string) error {
@@ -146,8 +163,12 @@ func parse(args []string) (options, error) {
 	// The same goes for paths, which would mean the current folder.
 	case slices.Contains(o.args, ""):
 		return o, errors.New("empty path")
-	case o.command == "init" && len(o.args) != 1:
+	case o.command == "init" && o.from == "" && len(o.args) != 1:
 		return o, errors.New("init needs one kind: music or books")
+	case o.command == "init" && o.from != "" && len(o.args) != 0:
+		return o, errors.New("init takes a kind or --from, not both")
+	case o.command == "sync" && len(o.args) != 0:
+		return o, errors.New("sync takes no paths")
 	case o.command == "import" && len(o.args) != 1:
 		return o, errors.New("import needs one folder")
 	case o.command == "edit" && len(o.args) > 1:
@@ -157,7 +178,7 @@ func parse(args []string) (options, error) {
 	case o.keepTags && o.metadata != "":
 		return o, errors.New(
 			"--keep-tags and --metadata can't be used together")
-	case o.command != "init" && len(o.args) == 0:
+	case o.command != "init" && o.command != "sync" && len(o.args) == 0:
 		o.args = []string{"."}
 	}
 	return o, nil
@@ -217,11 +238,25 @@ func (a *app) run(o options) (bool, error) {
 		return a.update(o)
 	case "rm":
 		return a.rm(o)
+	case "sync":
+		return a.sync(o)
 	}
 	return a.fix(o)
 }
 
 func (a *app) init(o options) (bool, error) {
+	if o.from != "" {
+		path, converts, err := core.InitFrom(".", o.from, kinds)
+		if err != nil {
+			return false, err
+		}
+		fmt.Fprintf(a.stdout, "created %s\n", core.Printable(path))
+		if converts {
+			fmt.Fprintln(a.stdout, "files are copied as they are unless "+
+				"`convert` is set in library.toml")
+		}
+		return true, nil
+	}
 	path, err := core.Init(".", o.args[0], kinds)
 	if err != nil {
 		return false, err

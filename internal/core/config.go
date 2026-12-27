@@ -37,6 +37,10 @@ type Library struct {
 	// spool holds downloads until they are written.
 	spool *spool
 
+	// Synced is nil unless the library is synced from another one.
+	Synced *Synced
+	target Target // of a synced library, or nil if it can't be synced
+
 	// Progress is told about slow work as it starts, if set. It can be called
 	// from several goroutines.
 	Progress func(string)
@@ -97,14 +101,9 @@ func load(root string, kinds map[string]Kind) (*Library, error) {
 	if !ok {
 		return nil, top.error("unknown kind: %s", name)
 	}
-	if _, ok := top.table["sync_from"]; ok {
-		return nil, top.error("synced libraries don't work yet")
-	}
-	if _, ok := top.table["convert"]; ok {
-		return nil, top.error("convert needs sync_from")
-	}
-	if _, ok := top.table["sync"]; ok {
-		return nil, top.error("[sync] needs sync_from")
+	synced, target, err := syncSettings(top, kind)
+	if err != nil {
+		return nil, err
 	}
 
 	table, ok, err := top.sub("names")
@@ -145,6 +144,8 @@ func load(root string, kinds map[string]Kind) (*Library, error) {
 		names: compiled, cache: userCache(),
 		measured: &sync.Map{},
 		spool:    &spool{},
+		Synced:   synced,
+		target:   target,
 	}, nil
 }
 

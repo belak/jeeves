@@ -229,12 +229,21 @@ func (c *covers) keep(file *core.File, i int) error {
 		return err
 	}
 	now := c.folder.Current[i]
-	if cover, ok := now.Fields[coverField]; ok {
+	path := c.folder.Paths[i]
+	// Offered too, for a synced library that wants it smaller.
+	served := func(data core.Data) {
+		c.serve(data, func() ([]byte, error) {
+			return readEmbedded(path, data.Hash)
+		})
+	}
+	if cover, ok := now.Fields[coverField].(core.Data); ok {
 		file.Fields[coverField] = cover
+		served(cover)
 	}
 	for _, extra := range now.Extra {
-		if _, ok := extra.Value.(core.Data); ok {
+		if data, ok := extra.Value.(core.Data); ok {
 			file.Extra = append(file.Extra, extra)
+			served(data)
 		}
 	}
 	return nil

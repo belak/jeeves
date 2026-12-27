@@ -13,7 +13,7 @@ func (a *app) warn(message, path string) {
 
 // find returns the library that holds the paths, and the items in them.
 func (a *app) find(paths []string) (*core.Library, []string, error) {
-	library, err := core.Open(paths[0], kinds)
+	library, err := a.open(paths[0])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -78,4 +78,13 @@ func (a *app) apply(library *core.Library, plans []*core.Plan) int {
 		done++
 	}
 	return done
+}
+
+// open returns the library that holds path, which can't be a synced one.
+func (a *app) open(path string) (*core.Library, error) {
+	library, err := core.Open(path, kinds)
+	if err != nil {
+		return nil, err
+	}
+	return library, library.Writable()
 }

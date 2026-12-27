@@ -15,7 +15,7 @@ import (
 const keepTags = "tags"
 
 func (a *app) importItem(o options) (bool, error) {
-	library, err := core.Open(".", kinds)
+	library, err := a.open(".")
 	if err != nil {
 		return false, err
 	}

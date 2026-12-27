@@ -36,6 +36,8 @@ type Plan struct {
 	after   *texts
 	desired Item
 	files   []foundFile // in the order of desired's
+	// names are the overrides for templates.
+	names nameOverrides
 }
 
 // texts are an item's lockfile and overrides as they are on disk.
@@ -206,6 +208,7 @@ func (l *Library) planWith(
 		after:    after,
 		desired:  desired,
 		files:    files,
+		names:    overridden.names,
 	}
 	for _, name := range unmanaged {
 		if l.Kind.IsMedia(name) {

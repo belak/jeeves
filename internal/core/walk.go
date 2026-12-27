@@ -24,6 +24,8 @@ type Found struct {
 
 type walk struct {
 	Found
+	// apart leaves out other libraries.
+	apart bool
 	// inner is the first item found inside another one, outer.
 	inner, outer string
 }
@@ -55,7 +57,7 @@ func comparePaths(a, b string) int {
 }
 
 func (l *Library) itemsAt(path string) (Found, error) {
-	start, err := l.relative(path)
+	start, err := l.Relative(path)
 	if err != nil {
 		return Found{}, err
 	}
@@ -86,7 +88,7 @@ func (l *Library) itemsAt(path string) (Found, error) {
 
 // ItemAt returns the item whose folder is at path, and false if there is none.
 func (l *Library) ItemAt(path string) (string, bool, error) {
-	folder, err := l.relative(path)
+	folder, err := l.Relative(path)
 	if err != nil || folder == "" {
 		return "", false, err
 	}
@@ -94,9 +96,9 @@ func (l *Library) ItemAt(path string) (string, bool, error) {
 	return folder, is, err
 }
 
-// relative returns the path of a folder from the root, spelled as the
+// Relative returns the path of a folder from the root, spelled as the
 // filesystem has it.
-func (l *Library) relative(path string) (string, error) {
+func (l *Library) Relative(path string) (string, error) {
 	resolved, err := resolve(path)
 	if err != nil {
 		return "", err
@@ -203,6 +205,12 @@ func (l *Library) walk(folder, inside string, w *walk) error {
 			continue
 		}
 		below := filepath.Join(folder, entry.Name())
+		if w.apart {
+			found, err := exists(libraryPath(filepath.Join(l.Root, below)))
+			if err == nil && found {
+				continue
+			}
+		}
 		err := l.walk(below, inside, w)
 		if errors.Is(err, fs.ErrPermission) {
 			w.Unreadable = append(w.Unreadable, below)

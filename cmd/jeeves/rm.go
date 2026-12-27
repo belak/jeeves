@@ -21,7 +21,7 @@ func (a *app) rm(o options) (bool, error) {
 		}
 		if library == nil {
 			var err error
-			if library, err = core.Open(folder, kinds); err != nil {
+			if library, err = a.open(folder); err != nil {
 				return false, err
 			}
 		}

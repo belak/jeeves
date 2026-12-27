@@ -7,6 +7,13 @@ import (
 )
 
 func (a *app) status(o options) (bool, error) {
+	first, err := core.Open(o.args[0], kinds)
+	if err != nil {
+		return false, err
+	}
+	if first.Synced != nil {
+		return a.statusSynced(first, o.args)
+	}
 	library, items, err := a.find(o.args)
 	if err != nil {
 		return false, err

@@ -2,10 +2,8 @@ package core
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 )
 
 // Init makes start the root of a new library, and returns the path of its
@@ -15,33 +13,11 @@ func Init(start, kind string, kinds map[string]Kind) (string, error) {
 	if !ok {
 		return "", errors.New("unknown kind: " + kind)
 	}
-	root, err := resolve(start)
+	root, err := newRoot(start)
 	if err != nil {
 		return "", err
 	}
-	for above := root; ; above = filepath.Dir(above) {
-		is, err := exists(libraryPath(above))
-		if err != nil {
-			return "", invalid(above, err)
-		}
-		if is {
-			return "", invalid(root,
-				fmt.Errorf("already in the library %s", above))
-		}
-		if above == filepath.Dir(above) {
-			break
-		}
-	}
-
-	folder, path := filepath.Join(root, dir), libraryPath(root)
-	err = os.Mkdir(folder, 0o755)
-	if err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", invalid(folder, err)
-	}
-	if err := writeNew(path, found.DefaultConfig()); err != nil {
-		return "", err
-	}
-	return path, errors.Join(flush(folder), flush(root))
+	return create(root, found.DefaultConfig())
 }
 
 // writeNew makes a file that isn't there yet, with all of its content or none.

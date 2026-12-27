@@ -71,6 +71,9 @@ its code, and tick it here with anything the next session has to know.
   series of changes gives the same library as a new sync. Tests: `sync`, `fill`, `mp3`,
   `sync_covers`, `keep`, `moves`, `chain`, `devices`, `random`. Most of `lost` and
   `losses`, and a good part of `chain`, test what was cut.
+  - Done: from an archive, with `init --from` and `status`. Left: from another synced
+    library, devices, and the random test.
+  - A synced library as the source only has to replace `wantedFrom` in `wanted.go`.
 - [ ] **6. Clean up.** Remove the Rust code, update README.md, and remove Rust from
   `flake.nix`.
 

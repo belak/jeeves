@@ -260,6 +260,10 @@ func (t *template) render(
 ) (string, error) {
 	context := map[string]any{}
 	for _, def := range schema.Fields {
+		// Templates can't use these, and some aren't text.
+		if def.Role == RoleMeasured {
+			continue
+		}
 		value, ok := overrides[def.Name]
 		if !ok {
 			value = fields[def.Name]

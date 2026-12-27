@@ -546,8 +546,8 @@ func TestBadConfigsAreErrors(t *testing.T) {
 		{"[names]", "[names]\nextra = 1", "unknown key: extra"},
 		{"[names]", "[names]\nascii = 1", "ascii must be true or false"},
 		{"[names]", "convert = \"mp3-v0\"\n[names]", "convert needs sync_from"},
-		{"[names]", "sync_from = \"/x\"\n[names]",
-			"synced libraries don't work yet"},
+		{"[names]", "sync_from = \"x\"\n[names]",
+			"sync_from must be an absolute path"},
 		{"[names]", "[other]", "unknown key: other"},
 	} {
 		l.write(configPath, strings.Replace(music, c.old, c.new, 1))
