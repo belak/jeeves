@@ -75,19 +75,6 @@ func (c claim) with(stat fileStat) claim {
 	return c
 }
 
-// hashOf is the hash that a file of a synced library has.
-func (l *Library) hashOf(path string) (ContentHash, error) {
-	if l.Kind.IsMedia(filepath.Base(path)) {
-		data, err := l.readFile(path)
-		return data.Hash, err
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", invalid(path, err)
-	}
-	return NewData(content, "").Hash, nil
-}
-
 // look finds a file of the manifest. The hash of one whose size or time
 // changed is read.
 func (l *Library) look(
@@ -112,7 +99,15 @@ func (l *Library) look(
 	if recorded {
 		return diskRecorded, out, nil
 	}
-	if hash, err := l.hashOf(path); err == nil && hash == file.hash {
+	if file.key != "" {
+		data, err := l.readFile(path)
+		if err == nil && data.Hash == file.hash &&
+			(file.fingerprint == "" || file.fingerprint == data.identity().syncFingerprint()) {
+			out.fingerprint = data.identity().syncFingerprint()
+			return diskTouched, out, nil
+		}
+	} else if content, err := os.ReadFile(path); err == nil &&
+		NewData(content, "").Hash == file.hash {
 		return diskTouched, out, nil
 	}
 	return diskOther, out, nil
@@ -180,6 +175,7 @@ func (s *Sync) wantedSteps(
 			item := w.item.Files[i]
 			file.key, file.name = item.Key, item.Name
 			file.source, file.made = w.files[i].hash, w.files[i].made
+			file.sourceFingerprint = w.files[i].fingerprint
 			file.fields, extra = item.Fields, item.Extra
 			file.other = otherOf(extra)
 		} else {
@@ -197,8 +193,13 @@ func (s *Sync) wantedSteps(
 			}
 		}
 		p := step{file: i, name: file.name}
+		oldFingerprint := was.sourceFingerprint
+		if oldFingerprint == "" {
+			oldFingerprint = string(was.source)
+		}
 		p.act = decide(situation{wanted: true, known: known, disk: state,
-			remade: was.source != file.source || was.made != file.made,
+			remade: was.source != file.source || was.made != file.made ||
+				file.key != "" && oldFingerprint != file.sourceFingerprint,
 			differs: known && file.key != "" &&
 				s.differs(one, i, folder, state, disk, was, file)})
 		if p.act == changedFile {
@@ -210,6 +211,19 @@ func (s *Sync) wantedSteps(
 				norm.NFC.String(disk.name) != file.name
 		}
 		if p.act == keepFile {
+			// A legacy record may lack the result's fingerprint even
+			// when its source hash was sufficient to keep the file.
+			if file.key != "" && disk.fingerprint == "" {
+				path := found[norm.NFC.String(was.name)]
+				data, err := s.library.readFile(path)
+				if err != nil {
+					return nil, nil, err
+				}
+				if data.Hash != was.hash || data.Hash == "" {
+					return nil, nil, changedByOthers(filepath.Join(folder, disk.name))
+				}
+				disk.fingerprint = data.identity().syncFingerprint()
+			}
 			file.claim, file.hash, file.name = disk.claim, was.hash, p.name
 		}
 		record.files = append(record.files, file)
@@ -229,8 +243,10 @@ func (s *Sync) differs(
 	wanted := effective(schema, &one.w.item, i)
 	// One whose size or time changed is read.
 	if state == diskTouched {
-		return l.verify(filepath.Join(l.Root, folder, disk.name),
-			foundFile{hash: was.hash}, wanted, one.w.item.Files[i].Extra) != nil
+		_, err := l.verify(filepath.Join(l.Root, folder, disk.name),
+			was.hash, disk.fingerprint,
+			wanted, one.w.item.Files[i].Extra)
+		return err != nil
 	}
 	holds := Item{Fields: one.m.fields, Files: []File{{Fields: was.fields}}}
 	return !sameHoldings(effective(schema, &holds, 0), wanted,

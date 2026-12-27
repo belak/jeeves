@@ -3,7 +3,7 @@ package core
 // Carrying out what sync planned. An item's new files are made in the staging
 // folder of the library, its old ones moved there, its manifest saved, and
 // then all of it put in place. Whenever this is cut short, a file at a name in
-// a manifest has the recorded audio or isn't there, and none of the item's is
+// a manifest has the recorded content or isn't there, and none of the item's is
 // anywhere else, so the next run only has to make what is missing.
 
 import (
@@ -559,14 +559,14 @@ func (s *Sync) produce(
 		p := one.steps[i]
 		l.progress(fmt.Sprintf("%d of %d: %s", started.Add(1), len(todo),
 			escape(one.to)))
-		var hash ContentHash
+		var file claim
 		var err error
 		if p.file >= len(w.files) {
 			added := w.added[p.file-len(w.files)]
-			hash = added.Data.Hash
+			file.hash = added.Data.Hash
 			err = writeFile(staged[i], added, w.content)
 		} else {
-			hash, err = s.produceMedia(one, p, old, i, staged[i])
+			file, err = s.produceMedia(one, p, old, i, staged[i])
 		}
 		if err != nil {
 			return err
@@ -578,60 +578,71 @@ func (s *Sync) produce(
 		if err != nil {
 			return err
 		}
-		file := &record.files[p.file]
-		file.claim = claim{name: p.name, hash: hash}.with(stat)
+		file.name = p.name
+		record.files[p.file].claim = file.with(stat)
 		return nil
 	})
 	return staged, err
 }
 
-// produceMedia makes the file of one step at to, and returns its audio hash.
+// produceMedia makes the file of one step at to, and returns its content identity.
 func (s *Sync) produceMedia(
 	one *syncItem, p step, old func(int) string, i int, to string,
-) (ContentHash, error) {
+) (claim, error) {
 	l := s.library
 	from := one.w.files[p.file]
 	converted := from.made != madeCopy
 	var hash ContentHash
+	var fingerprint string
 	switch {
 	case !converted:
 		if err := copyChecked(from.path, to); err != nil {
-			return "", err
+			return claim{}, err
 		}
-		hash = from.hash
+		hash, fingerprint = from.hash, from.fingerprint
 	case p.act == retagFile:
 		if err := copyChecked(old(i), to); err != nil {
-			return "", err
+			return claim{}, err
 		}
 		if err := keepMode(old(i), to); err != nil {
-			return "", err
+			return claim{}, err
 		}
-		hash = p.old.hash
+		hash, fingerprint = p.old.hash, p.old.fingerprint
 	default:
-		if err := l.target.Convert(from.path, to); err != nil {
-			return "", invalid(from.path, err)
+		if err := l.target.Conversion.Convert(from.path, to); err != nil {
+			return claim{}, invalid(from.path, err)
 		}
 		crashPoint()
 		data, err := l.readFile(to)
 		if err != nil {
-			return "", err
+			return claim{}, err
 		}
-		hash = data.Hash
+		hash, fingerprint = data.Hash, data.identity().syncFingerprint()
 	}
 	fields := effective(l.Kind.Schema(), &one.w.item, p.file)
 	extra := one.w.item.Files[p.file].Extra
-	err := l.target.Write(to, from.path, fields, extra, one.w.content)
-	if err == nil {
-		runPoint("written", to)
-		err = l.verify(to, foundFile{hash: hash}, fields, extra)
+	var err error
+	if write := l.target.Write; write != nil {
+		err = write(to, from.path, fields, extra, one.w.content)
+	} else {
+		err = l.Kind.(Writer).Write(to, fields, extra, one.w.content)
 	}
 	if err != nil {
-		return "", invalid(from.path, err)
+		return claim{}, invalid(from.path, err)
+	}
+	runPoint("written", to)
+	data, err := l.verify(to, hash, fingerprint, fields, extra)
+	if err != nil {
+		return claim{}, invalid(from.path, err)
+	}
+	if data.Hash == "" {
+		return claim{}, invalid(from.path, errors.New("sync needs a stable content hash"))
 	}
 	crashPoint()
 	// What it was made from has to be what was reviewed.
 	runPoint("made", from.path)
-	return hash, unchanged(from.path, from.stat)
+	return claim{hash: data.Hash, fingerprint: data.identity().syncFingerprint()},
+		unchanged(from.path, from.stat)
 }
 
 // spelled returns a folder's path as the filesystem has it, which can differ

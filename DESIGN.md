@@ -638,6 +638,8 @@ album = "KoB"
 name = "03. Blue in Green.mp3"
 source = "flac-md5:6030..."   # the audio in the other library that it was made from
 hash = "mpeg-md5:91ac..."     # its own audio
+source_fingerprint = "flac-md5:6030... 44100/2/16/" # includes playback properties
+fingerprint = "mpeg-md5:91ac..."
 made = "mp3-v0"               # or "copy"
 size = 23817204
 modified = 2026-12-26T10:00:00.123456789Z
@@ -656,6 +658,12 @@ modified = 2026-12-26T10:00:00.123456789Z
 
 A manifest that can't be read, or that is of the same item as another, is an error, and
 nothing of it is removed.
+
+Sync uses the source fingerprint to decide when to rebuild a file. The
+fingerprint includes the content hash and any additional media properties
+reported by the kind. Older manifests without fingerprints still open. The next
+sync rebuilds copies whose source has additional properties and records the
+fingerprints for future runs.
 
 When the source is itself a synced library, its manifests say what its items are, where
 an archive has lockfiles and overrides. Values and `[names]` come from there. Nothing
@@ -979,11 +987,12 @@ type Kind interface {
 
 | Optional interface | What it adds | Needed by |
 |---|---|---|
-| `Writer` | writes fields to a copy of a file | `fix` |
+| `Writer` | writes fields to a copy of a file | `fix`, `import`, `sync` |
 | `Normalizer` | tidy-up rules and calculated fields | nothing, if missing |
 | `Completer` | what depends on the files themselves, such as covers and loudness | nothing, if missing |
-| `Source` | finding, fetching, and matching metadata | `import`, `update` |
-| `Converter` | turning input into the archive's format | nothing, if missing |
+| `Importer` | checks input files and describes their local metadata | `import` |
+| `Source` | finding, fetching, and matching external metadata | metadata lookup during `import` and `update` |
+| `ArchiveConverter` | plans and makes archive-format copies | nothing, if missing |
 | `Syncer` | converting, and adapting items to `[sync]` settings | `convert`, `[sync]` |
 
 These are a starting point. The methods get settled in the step that first needs
@@ -994,7 +1003,10 @@ the wrong place.
   which files are managed and what their keys are.
 - Core gives `Writer` a copy, and reads it back before using it.
 - `Completer` runs last, sees the folder as it is, and never uses the network. It
-  returns files to add to the folder, such as a cover, and warnings.
+  returns files to add to the folder, such as a cover, and warnings. Kinds can
+  cache the work that fills in their fields and decide when it applies to an
+  archive copy.
+- Copy-only sync uses the usual writer and requires a stable content hash.
 - `Source.Fetch` returns an entry rather than an item, because an entry has parts,
   such as tracks, before anything says which files they are.
 

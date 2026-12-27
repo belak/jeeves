@@ -4,12 +4,15 @@ package music
 
 import (
 	"bufio"
+	"cmp"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,9 +24,9 @@ const noLoudness = "-∞"
 
 var errUnexpected = errors.New("rsgain printed something unexpected")
 
-// Measure measures the loudness of the files of an album. FLACs are decoded
+// measure measures the loudness of the files of an album. FLACs are decoded
 // first, since rsgain doesn't notice damage.
-func (Kind) Measure(paths []string) ([]core.Measurement, error) {
+func measure(paths []string) ([]measurement, error) {
 	for _, path := range paths {
 		if extension(path) != ".flac" {
 			continue
@@ -96,10 +99,10 @@ func parseRows(out io.Reader) (map[string][]string, error) {
 // measurements takes each file's values, as printed, from the rows.
 func measurements(
 	paths, names []string, rows map[string][]string,
-) ([]core.Measurement, error) {
+) ([]measurement, error) {
 	// The loudness is left out of what is kept.
 	values := func(row []string, gainName, peakName string,
-		out core.Measurement) error {
+		out measurement) error {
 		for _, value := range row[1:] {
 			n, err := strconv.ParseFloat(value, 64)
 			if err != nil || math.IsInf(n, 0) || math.IsNaN(n) {
@@ -109,7 +112,7 @@ func measurements(
 		out[gainName], out[peakName] = row[1]+" dB", row[2]
 		return nil
 	}
-	out := make([]core.Measurement, len(paths))
+	out := make([]measurement, len(paths))
 	heard := false
 	for i, name := range names {
 		row, ok := rows[name]
@@ -119,7 +122,7 @@ func measurements(
 				Err: errors.New("rsgain couldn't measure it")}
 		}
 		heard = heard || row[0] != noLoudness
-		out[i] = core.Measurement{}
+		out[i] = measurement{}
 		if err := values(row, "track_gain", "track_peak", out[i]); err != nil {
 			return nil, err
 		}
@@ -144,10 +147,20 @@ func measurements(
 // Complete gives each file its loudness, without that of the album with gain =
 // "track", and its cover.
 func (Kind) Complete(
-	item *core.Item, found []core.Measurement, folder core.Folder,
+	item *core.Item, folder core.Folder,
 	settings core.Settings,
 ) (core.Completion, error) {
-	set := func(fields core.Fields, m core.Measurement, names ...string) {
+	order, key := measurementKey(folder.Identities)
+	found := recallMeasurements(folder.Cache, order, key)
+	if found == nil {
+		folder.Progress("measuring " + core.Escape(item.Path))
+		var err error
+		if found, err = measure(folder.Paths); err != nil {
+			return core.Completion{}, err
+		}
+		cacheMeasurements(folder.Cache, order, key, found)
+	}
+	set := func(fields core.Fields, m measurement, names ...string) {
 		for _, name := range names {
 			delete(fields, name)
 			if value := m[name]; value != "" {
@@ -165,5 +178,75 @@ func (Kind) Complete(
 	}
 	delete(item.Fields, "album_gain")
 	delete(item.Fields, "album_peak")
-	return completeCovers(item, folder, settings)
+	completion, err := completeCovers(item, folder, settings)
+	if err == nil && folder.Importing {
+		completion.RememberCopies = func(copies []core.FileIdentity) {
+			for i, copy := range copies {
+				if copy == folder.Identities[i] {
+					continue
+				}
+				// PCM archive conversion preserves the sound while replacing
+				// the input's whole-file hash with a FLAC sample hash.
+				if pcmType(folder.Paths[i]) == "" ||
+					!strings.HasPrefix(string(copy.Hash), "flac-md5:") {
+					return
+				}
+			}
+			order, key := measurementKey(copies)
+			cacheMeasurements(folder.Cache, order, key, found)
+		}
+	}
+	return completion, err
+}
+
+type measurement map[string]string
+
+// measurementKey ignores names and item order. The version identifies the
+// measurement algorithm and settings, and each file includes its playback
+// properties as well as its content hash.
+func measurementKey(files []core.FileIdentity) ([]int, string) {
+	order := make([]int, len(files))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		if n := cmp.Compare(files[a].Hash, files[b].Hash); n != 0 {
+			return n
+		}
+		return cmp.Compare(files[a].Fingerprint, files[b].Fingerprint)
+	})
+	sorted := make([]core.FileIdentity, len(files))
+	for i, at := range order {
+		sorted[i] = files[at]
+	}
+	key, _ := json.Marshal(sorted)
+	return order, "music:replaygain:v1:" + string(key)
+}
+
+func recallMeasurements(cache core.Notes, order []int, key string) []measurement {
+	text, ok := cache.Recall(key)
+	if !ok {
+		return nil
+	}
+	var stored []measurement
+	if json.Unmarshal([]byte(text), &stored) != nil || len(stored) != len(order) {
+		return nil
+	}
+	found := make([]measurement, len(order))
+	for i, at := range order {
+		if len(stored[i]) == 0 {
+			return nil
+		}
+		found[at] = stored[i]
+	}
+	return found
+}
+
+func cacheMeasurements(cache core.Notes, order []int, key string, found []measurement) {
+	sorted := make([]measurement, len(order))
+	for i, at := range order {
+		sorted[i] = found[at]
+	}
+	text, _ := json.Marshal(sorted)
+	cache.Note(key, string(text))
 }

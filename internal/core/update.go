@@ -39,10 +39,6 @@ type Masked struct {
 // Update works out what fetching an item's metadata again changes, or
 // switching it to the entry id.
 func (l *Library) Update(item, id string) (*Update, error) {
-	source, err := l.Source()
-	if err != nil {
-		return nil, err
-	}
 	before, err := l.readItem(item)
 	if err != nil {
 		return nil, err
@@ -63,6 +59,10 @@ func (l *Library) Update(item, id string) (*Update, error) {
 	out := &Update{}
 	if id == noMetadata {
 		return out, nil
+	}
+	source, err := l.Source()
+	if err != nil {
+		return nil, err
 	}
 	entry, err := source.Fetch(id)
 	if err != nil {
@@ -142,6 +142,7 @@ func (l *Library) Update(item, id string) (*Update, error) {
 	if entry.ID == raw.metadata {
 		return out, nil
 	}
+	importer, canVerify := l.Kind.(Importer)
 	for i, found := range out.Plan.files {
 		want := entry.Parts[parts[i]].Length
 		if want == 0 {
@@ -152,8 +153,8 @@ func (l *Library) Update(item, id string) (*Update, error) {
 			return nil, invalid(found.path, err)
 		}
 		length := data.Length
-		if length == 0 {
-			verified, err := source.Verify(found.path)
+		if length == 0 && canVerify {
+			verified, err := importer.Verify(found.path)
 			if err != nil {
 				return nil, invalid(found.path, err)
 			}

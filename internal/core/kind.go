@@ -41,16 +41,10 @@ type Normalizer interface {
 	Derive(Item) Item
 }
 
-// Completer is a kind with fields that are measured from its files, and from
-// what is in their folder.
+// Completer fills in desired fields and sidecar files from the available input.
 type Completer interface {
-	// Measure measures the files of an item together, and returns what it
-	// found of each. That depends on their audio alone, so it is cached.
-	Measure(paths []string) ([]Measurement, error)
-	// Complete sets an item's measured fields, from that and from what is in
-	// the folder. It never uses the network.
-	Complete(item *Item, found []Measurement, folder Folder,
-		settings Settings) (Completion, error)
+	// Complete uses the folder and any offers already fetched by the caller.
+	Complete(item *Item, folder Folder, settings Settings) (Completion, error)
 }
 
 // Folder is what a Completer sees of an item's folder.
@@ -59,11 +53,14 @@ type Folder struct {
 	// Paths is where they are.
 	Current []File
 	Paths   []string
+	// Identities describe those files in the same order.
+	Identities []FileIdentity
 	// Others is what isn't managed, by name, with its path.
 	Others map[string]string
 	// Importing is set for the folder of an input.
 	Importing bool
 	Cache     Notes
+	Progress  func(string)
 	// Chosen is what the user chose for an import, if anything.
 	Chosen *Offer
 	// Offered is what the metadata source has, if it was asked. Unavailable
@@ -89,6 +86,8 @@ type Completion struct {
 	Warnings []string
 	// Content has the bytes of the Data in Files and in the fields it set.
 	Content Content
+	// RememberCopies can reuse work for verified archive copies, in item order.
+	RememberCopies func([]FileIdentity)
 }
 
 // Unused is content that lost to what an item gets.
@@ -104,31 +103,23 @@ type NewFile struct {
 	Data Data
 }
 
-// Measurement is what measuring found of one file.
-type Measurement map[string]string
-
-// Converter is a kind that makes the input of an import into its archive
-// format.
-type Converter interface {
-	// Conversion says what happens to a file with this name, and the
-	// extension of the result.
-	Conversion(name string) (Conversion, string)
-	// Convert makes the file at from into a new one at to, and checks that it
-	// holds the same audio. It can change from, which is a copy.
-	Convert(from, to string) error
+// ArchiveConverter can transform imported files into an archive format.
+type ArchiveConverter interface {
+	// ArchiveFormat describes the transformation of an input file.
+	ArchiveFormat(name string) ArchiveFormat
 }
 
-// Conversion is what an import does to a file's content.
-type Conversion int
-
-const (
-	// Kept files are copied, and only their tags are written.
-	Kept Conversion = iota
-	// Compressed files are encoded again, after their tags are written.
-	Compressed
-	// Converted files get another format, and then their tags.
-	Converted
-)
+// ArchiveFormat describes the output of a transformation. The zero value
+// copies the input in its existing format and writes metadata to the copy.
+type ArchiveFormat struct {
+	Extension string
+	Review    string // e.g. "recompressed", completing "will be ..."
+	Progress  string // e.g. "compressing"
+	// Produce transforms a verified private copy at from into to and checks
+	// that the result preserves the intended media. It can call write on
+	// either path to apply and verify the approved metadata.
+	Produce func(from, to string, write func(path string) error) error
+}
 
 // FileData is one file as read.
 type FileData struct {
@@ -137,9 +128,26 @@ type FileData struct {
 	HashType HashType
 	Hash     ContentHash   // only set when HashType is HashQuick
 	Length   time.Duration // how long it plays, or 0 if not known
-	// Shape is what decides besides the hash what is measured, such as the
-	// sample rate.
-	Shape string
+	// Fingerprint adds content properties absent from the hash, such as
+	// playback rate. It stays the same when metadata is rewritten.
+	Fingerprint string
+}
+
+// FileIdentity describes content independently of its editable metadata.
+type FileIdentity struct {
+	Hash        ContentHash
+	Fingerprint string
+}
+
+func (f FileData) identity() FileIdentity {
+	return FileIdentity{Hash: f.Hash, Fingerprint: f.Fingerprint}
+}
+
+func (f FileIdentity) syncFingerprint() string {
+	if f.Hash == "" || f.Fingerprint == "" {
+		return string(f.Hash)
+	}
+	return string(f.Hash) + " " + f.Fingerprint
 }
 
 // HashType says what is known of a file's content hash after reading it.

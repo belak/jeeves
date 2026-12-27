@@ -92,25 +92,34 @@ func verifyPCM(path string) (core.Verified, error) {
 
 // Conversion says that FLACs are compressed, and that WAV and AIFF files
 // become FLACs.
-func (Kind) Conversion(name string) (core.Conversion, string) {
+func (Kind) ArchiveFormat(name string) core.ArchiveFormat {
 	switch {
 	case extension(name) == ".flac":
-		return core.Compressed, ".flac"
+		return core.ArchiveFormat{
+			Extension: ".flac", Review: "recompressed", Progress: "compressing",
+			Produce: func(from, to string, write func(string) error) error {
+				// Remove tags the encoder can't handle before recompressing.
+				if err := write(from); err != nil {
+					return err
+				}
+				return compress(from, to)
+			},
+		}
 	case pcmType(name) != "":
-		return core.Converted, ".flac"
+		return core.ArchiveFormat{
+			Extension: ".flac", Review: "converted to FLAC", Progress: "converting",
+			Produce: func(from, to string, write func(string) error) error {
+				if err := convertPCM(from, to, "-8"); err != nil {
+					return err
+				}
+				if err := carryPictures(from, to); err != nil {
+					return err
+				}
+				return write(to)
+			},
+		}
 	}
-	return core.Kept, extension(name)
-}
-
-// Convert encodes a FLAC, WAV, or AIFF as a FLAC with the same audio.
-func (Kind) Convert(from, to string) error {
-	if extension(from) == ".flac" {
-		return compress(from, to)
-	}
-	if err := convertPCM(from, to, "-8"); err != nil {
-		return err
-	}
-	return carryPictures(from, to)
+	return core.ArchiveFormat{}
 }
 
 // carryPictures adds the pictures of a WAV or AIFF to the FLAC made from it.

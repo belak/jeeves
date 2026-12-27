@@ -279,3 +279,53 @@ func TestBooksCantBeSynced(t *testing.T) {
 	assert.Contains(t, out.stderr, "can't be synced")
 	assert.False(t, dst.exists(".jeeves"))
 }
+
+func TestSyncReencodesWhenSampleRateChanges(t *testing.T) {
+	t.Parallel()
+	long := cd.with(func(s *sound) { s.seconds = 1.5 })
+	src := untagged(t, []string{"0.flac"}, []sound{long})
+	src.fix(".")
+	entries, err := os.ReadDir(src.path("A/Name"))
+	assert.NoError(t, err)
+	var name string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".flac") {
+			name = "A/Name/" + entry.Name()
+		}
+	}
+	assert.True(t, name != "")
+	before := src.hash(name)
+	s := newSynced(t, src, "convert = \"mp3-v5\"")
+	s.sync()
+	assert.Equal(t, 1, s.encoded())
+	middle := newSyncedAs(t, src, "middle", "")
+	middle.sync()
+	device := newSyncedAs(t, middle.dst, "device", "convert = \"mp3-v5\"")
+	device.sync()
+	assert.Equal(t, 1, device.encoded())
+
+	src.raw(name, long.data(0), 32_000)
+	assert.Equal(t, before, src.hash(name))
+	out := s.sync()
+	assert.Equal(t, 1, s.encoded(), "%s", out)
+	s.settled()
+	middle.sync()
+	out = device.sync()
+	assert.Equal(t, 1, device.encoded(), "%s", out)
+	device.settled()
+
+	// Old manifests remain readable and rebuild once when the legacy hash
+	// didn't describe the source's playback properties.
+	manifest := ".jeeves/manifest/1.toml"
+	var legacy []string
+	for line := range strings.SplitSeq(s.dst.read(manifest), "\n") {
+		if !strings.HasPrefix(line, "fingerprint = ") &&
+			!strings.HasPrefix(line, "source_fingerprint = ") {
+			legacy = append(legacy, line)
+		}
+	}
+	s.dst.write(manifest, strings.Join(legacy, "\n"))
+	s.sync()
+	assert.Equal(t, 1, s.encoded())
+	s.settled()
+}

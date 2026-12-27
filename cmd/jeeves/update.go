@@ -12,14 +12,14 @@ func (a *app) update(o options) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	source, err := library.Source()
-	if err != nil {
-		return false, err
-	}
 	id := ""
 	if o.metadata != "" {
 		if _, err := only(o.args[0], items); err != nil || len(o.args) > 1 {
 			return false, errors.New("--metadata needs one item")
+		}
+		source, err := library.Source()
+		if err != nil {
+			return false, err
 		}
 		if id, err = source.ParseID(o.metadata); err != nil {
 			return false, err

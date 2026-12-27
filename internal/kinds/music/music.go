@@ -17,12 +17,13 @@ var defaultConfig string
 type Kind struct{}
 
 var (
-	_ core.Kind       = Kind{}
-	_ core.Normalizer = Kind{}
-	_ core.Writer     = Kind{}
-	_ core.Source     = Kind{}
-	_ core.Completer  = Kind{}
-	_ core.Converter  = Kind{}
+	_ core.Kind             = Kind{}
+	_ core.Normalizer       = Kind{}
+	_ core.Writer           = Kind{}
+	_ core.Importer         = Kind{}
+	_ core.Source           = Kind{}
+	_ core.Completer        = Kind{}
+	_ core.ArchiveConverter = Kind{}
 )
 
 const (

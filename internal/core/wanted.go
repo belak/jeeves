@@ -39,11 +39,12 @@ func (w *wanted) sameAs(other *wanted) bool {
 
 // original is a file of the other library.
 type original struct {
-	path string
-	stat fileStat
-	hash ContentHash
-	made string
-	size int64 // about that of the file made from it
+	path        string
+	stat        fileStat
+	hash        ContentHash
+	fingerprint string
+	made        string
+	size        int64 // about that of the file made from it
 }
 
 // wantedFrom works out what an item of an archive should be here, as fix
@@ -56,8 +57,9 @@ func (l *Library) wantedFrom(source *Library, item string) (*wanted, error) {
 	out := &wanted{source: item, names: plan.names, warnings: plan.Warnings}
 	desired := clone(plan.desired)
 	for i, file := range plan.files {
-		ext, converts := l.target.Extension(desired.Files[i].Name)
-		from, err := l.original(file.path, file.stat, file.hash, converts)
+		ext, converts := l.target.extension(desired.Files[i].Name)
+		from, err := l.original(file.path, file.stat, file.hash,
+			file.identity.syncFingerprint(), converts)
 		if err != nil {
 			return nil, err
 		}
@@ -69,23 +71,42 @@ func (l *Library) wantedFrom(source *Library, item string) (*wanted, error) {
 	if err := l.names.apply(&desired, plan.names); err != nil {
 		return nil, invalid(name, err)
 	}
-	out.added, out.content, err = l.target.Adapt(&desired, plan.content, l.cache)
-	if err != nil {
-		return nil, about(name, err)
-	}
 	out.item = desired
-	return out, nil
+	return out, l.adapt(out, plan.content, name)
+}
+
+func (t *Target) extension(name string) (string, bool) {
+	if t.Conversion != nil {
+		return t.Conversion.Extension(name)
+	}
+	return extension(name), false
+}
+
+func (l *Library) adapt(out *wanted, content Content, name string) error {
+	out.content = content
+	if l.target.Adapt == nil {
+		return nil
+	}
+	var err error
+	out.added, out.content, err = l.target.Adapt(&out.item, content, l.cache)
+	if err != nil {
+		return about(name, err)
+	}
+	return nil
 }
 
 // original is a file of the other library, which is converted or copied.
 func (l *Library) original(
-	path string, stat fileStat, hash ContentHash, converts bool,
+	path string, stat fileStat, hash ContentHash, fingerprint string, converts bool,
 ) (original, error) {
-	out := original{path, stat, hash, madeCopy, stat.size}
+	out := original{path, stat, hash, fingerprint, madeCopy, stat.size}
+	if fingerprint == "" {
+		return out, invalid(path, errors.New("sync needs a stable content hash"))
+	}
 	if !converts {
 		return out, nil
 	}
-	size, err := l.target.Check(path)
+	size, err := l.target.Conversion.Check(path)
 	if err != nil {
 		return out, invalid(path, err)
 	}
@@ -121,14 +142,19 @@ func (l *Library) wantedFromManifest(
 		var extra []Extra
 		// The manifest only names what a file holds besides its fields, and
 		// pictures can have been changed in one that was touched.
-		if state == diskTouched || state == diskRecorded && len(file.other) > 0 {
+		fingerprint := disk.fingerprint
+		if state == diskTouched || state == diskRecorded &&
+			(len(file.other) > 0 || fingerprint == "") {
 			data, err := source.readFile(path)
 			if err != nil {
 				return nil, err
 			}
 			extra = data.Extra
+			fingerprint = data.identity().syncFingerprint()
 			if !slices.Equal(otherOf(extra), file.other) ||
-				!sameData(source.Kind.Schema(), data.Fields, m.fields, file.fields) {
+				!sameData(source.Kind.Schema(), data.Fields, m.fields, file.fields) ||
+				data.Hash != file.hash ||
+				file.fingerprint != "" && file.fingerprint != fingerprint {
 				state = diskOther
 			}
 		}
@@ -136,8 +162,8 @@ func (l *Library) wantedFromManifest(
 			changed = append(changed, file.name)
 			continue
 		}
-		ext, converts := l.target.Extension(file.name)
-		from, err := l.original(path, disk.stat, file.hash, converts)
+		ext, converts := l.target.extension(file.name)
+		from, err := l.original(path, disk.stat, file.hash, fingerprint, converts)
 		if err != nil {
 			return nil, err
 		}
@@ -154,16 +180,12 @@ func (l *Library) wantedFromManifest(
 			"`jeeves sync` there first", source.Root))
 	}
 
-	content := l.contentOf(&desired, paths)
+	content := source.contentOf(&desired, paths)
 	if err := l.names.apply(&desired, m.names); err != nil {
 		return nil, invalid(m.path, err)
 	}
-	out.added, out.content, err = l.target.Adapt(&desired, content, l.cache)
-	if err != nil {
-		return nil, about(m.path, err)
-	}
 	out.item = desired
-	return out, nil
+	return out, l.adapt(out, content, m.path)
 }
 
 func notAsSynced(root string, missing, changed []string) error {
@@ -215,7 +237,11 @@ func (l *Library) contentOf(item *Item, paths []string) Content {
 		if !ok {
 			return nil, errors.New("no file holds " + string(data.Hash))
 		}
-		return l.target.Content(path, data)
+		reader, ok := l.Kind.(ContentReader)
+		if !ok {
+			return nil, errors.New("this kind can't read embedded data")
+		}
+		return reader.Content(path, data)
 	}
 }
 

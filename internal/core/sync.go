@@ -97,7 +97,7 @@ func (s *Sync) Ready() error {
 	if !converts {
 		return nil
 	}
-	return s.library.target.Ready()
+	return s.library.target.Conversion.Ready()
 }
 
 // changes says whether anything on disk does, apart from the manifest.

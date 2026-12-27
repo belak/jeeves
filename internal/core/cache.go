@@ -1,6 +1,6 @@
 package core
 
-// Remembers hashes, measurements, and notes that are slow to calculate. Losing
+// Remembers hashes and notes that are slow to calculate. Losing
 // them, or damage to them, only costs time.
 
 import (
@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 )
 
 type cache struct {
@@ -139,33 +140,6 @@ func writeCache(path string, content any) {
 	}
 }
 
-func (c cache) measuredPath(key string) string {
-	return filepath.Join(c.dir, "measured", key+".json")
-}
-
-// loadMeasured returns the cached measurements, which are nil if they can't be
-// read.
-func (c cache) loadMeasured(key string) []Measurement {
-	if c.dir == "" {
-		return nil
-	}
-	text, err := os.ReadFile(c.measuredPath(key))
-	if err != nil {
-		return nil
-	}
-	var out []Measurement
-	if json.Unmarshal(text, &out) != nil {
-		return nil
-	}
-	return out
-}
-
-func (c cache) saveMeasured(key string, found []Measurement) {
-	if c.dir != "" {
-		writeCache(c.measuredPath(key), found)
-	}
-}
-
 // drop forgets an item.
 func (c cache) drop(item string) {
 	if c.dir != "" {
@@ -196,4 +170,23 @@ func (c cache) Note(key, value string) {
 	if c.dir != "" {
 		writeCache(c.notePath(key), value)
 	}
+}
+
+// memoNotes keeps notes available during a command even when disk caching is
+// disabled, including while checking staged files.
+type memoNotes struct {
+	memory *sync.Map
+	disk   cache
+}
+
+func (m memoNotes) Recall(key string) (string, bool) {
+	if value, ok := m.memory.Load(key); ok {
+		return value.(string), true
+	}
+	return m.disk.Recall(key)
+}
+
+func (m memoNotes) Note(key, value string) {
+	m.memory.Store(key, value)
+	m.disk.Note(key, value)
 }

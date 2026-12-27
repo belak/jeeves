@@ -9,9 +9,9 @@ const (
 	diskGone diskState = iota
 	// diskRecorded has the recorded size and time.
 	diskRecorded
-	// diskTouched has other ones, but the recorded audio.
+	// diskTouched has other ones, but the recorded content.
 	diskTouched
-	// diskOther has other audio.
+	// diskOther has other content.
 	diskOther
 )
 
@@ -20,7 +20,7 @@ type situation struct {
 	wanted bool // it is to be here
 	known  bool // the manifest has it
 	disk   diskState
-	// remade means that the audio it is from, or how it is made, changed.
+	// remade means that the source content, or how it is made, changed.
 	remade bool
 	// differs means that the fields or pictures that it holds, or that the
 	// manifest says it holds if it wasn't read, aren't the wanted ones.

@@ -34,12 +34,13 @@ func (a *app) importItem(o options) (bool, error) {
 			return false, err
 		}
 	}
-	source, err := library.Source()
-	if err != nil {
-		return false, err
-	}
+	var source core.Source
 	id := ""
 	if o.metadata != "" {
+		source, err = library.Source()
+		if err != nil {
+			return false, err
+		}
 		if id, err = source.ParseID(o.metadata); err != nil {
 			return false, err
 		}
@@ -52,6 +53,10 @@ func (a *app) importItem(o options) (bool, error) {
 
 	keep := o.keepTags
 	if !keep && id == "" {
+		source, err = library.Source()
+		if err != nil {
+			return false, err
+		}
 		var found bool
 		if id, found = source.Identify(input.Files()); !found {
 			if id, keep, err = a.choose(o, source, input); err != nil {
@@ -295,15 +300,10 @@ func (a *app) show(o options, library *core.Library, plan *core.Import) {
 	}
 	fmt.Fprintln(a.stdout, core.Render(
 		library.Kind.Schema(), plan.Target, plan.Changes, plan.Unused, o.all))
-	a.encodes(plan.Converted, "converted to FLAC")
-	a.encodes(plan.Compressed, "recompressed")
+	for _, transform := range plan.Transforms {
+		fmt.Fprintf(a.stdout, "%s will be %s\n",
+			core.Count(transform.Count, "file"), transform.Description)
+	}
 	a.progress.clear()
 	fmt.Fprint(a.stdout, a.previews.Import(plan), a.previews.Rest())
-}
-
-// encodes says how many files an import will encode, and how.
-func (a *app) encodes(files int, how string) {
-	if files > 0 {
-		fmt.Fprintf(a.stdout, "%s will be %s\n", core.Count(files, "file"), how)
-	}
 }

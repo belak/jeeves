@@ -93,18 +93,18 @@ func (s *Sync) pair(
 		gone, unchosen = hold(gone, everything), hold(unchosen, everything)
 	}
 	for _, item := range broken {
-		audio, err := s.recordedAudio(item)
+		key, err := s.recordedContentKey(item)
 		if err != nil {
 			if len(gone)+len(unchosen) > 0 {
 				s.Warnings = append(s.Warnings,
-					"nothing is removed, since it can't be told what audio "+
+					"nothing is removed, since it can't be told what content "+
 						"this has: "+item)
 			}
 			gone, unchosen = hold(gone, everything), hold(unchosen, everything)
 			continue
 		}
 		could := func(m *manifest) bool {
-			if m.audio() != audio {
+			if m.sourceContentKey() != key {
 				return false
 			}
 			s.Warnings = append(s.Warnings, fmt.Sprintf(
@@ -115,7 +115,7 @@ func (s *Sync) pair(
 		gone, unchosen = hold(gone, could), hold(unchosen, could)
 	}
 
-	pairByAudio(gone, fresh)
+	pairByContent(gone, fresh)
 	for _, one := range items {
 		gone = slices.DeleteFunc(gone, func(m *manifest) bool {
 			return m == one.m
@@ -136,7 +136,7 @@ func (s *Sync) pair(
 	return items, held
 }
 
-// lacks says whether an item here has audio that what is wanted doesn't.
+// lacks says whether an item here has content that what is wanted doesn't.
 func lacks(w *wanted, m *manifest) bool {
 	return slices.ContainsFunc(m.files, func(file syncedFile) bool {
 		return file.key != "" &&
@@ -146,10 +146,10 @@ func lacks(w *wanted, m *manifest) bool {
 	})
 }
 
-// recordedAudio is the audio of an item of the other library, as its lockfile
+// recordedContentKey is the content key of an item of the other library, as its lockfile
 // or manifest says. A lockfile is replaced in one step, so it can be read
 // without the guard.
-func (s *Sync) recordedAudio(item string) (string, error) {
+func (s *Sync) recordedContentKey(item string) (string, error) {
 	if s.source.Synced != nil {
 		var hashes []ContentHash
 		for _, file := range s.middle[norm.NFC.String(item)].files {
@@ -160,7 +160,7 @@ func (s *Sync) recordedAudio(item string) (string, error) {
 		if len(hashes) == 0 {
 			return "", errors.New("its manifest names no files")
 		}
-		return audioKey(hashes), nil
+		return contentKey(hashes), nil
 	}
 	text, err := os.ReadFile(lockPath(filepath.Join(s.source.Root, item)))
 	if err != nil {
@@ -170,11 +170,11 @@ func (s *Sync) recordedAudio(item string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return audioKey(slices.Collect(maps.Values(locked.hashes))), nil
+	return contentKey(slices.Collect(maps.Values(locked.hashes))), nil
 }
 
-// audioKey is the same for two items with exactly the same audio.
-func audioKey(hashes []ContentHash) string {
+// contentKey is the same for two items with the same content hashes.
+func contentKey(hashes []ContentHash) string {
 	slices.Sort(hashes)
 	var out strings.Builder
 	for _, hash := range hashes {
@@ -183,23 +183,23 @@ func audioKey(hashes []ContentHash) string {
 	return out.String()
 }
 
-// audio is the audioKey of what an item was made from.
-func (m *manifest) audio() string {
+// sourceContentKey is the content key of what an item was made from.
+func (m *manifest) sourceContentKey() string {
 	var hashes []ContentHash
 	for _, file := range m.files {
 		if file.key != "" {
 			hashes = append(hashes, file.source)
 		}
 	}
-	return audioKey(hashes)
+	return contentKey(hashes)
 }
 
-// pairByAudio gives new items the manifest of one that has exactly the same
-// audio, if only one of each does.
-func pairByAudio(gone []*manifest, fresh []*syncItem) {
+// pairByContent gives new items the manifest of one that has the same
+// content hashes, if only one of each does.
+func pairByContent(gone []*manifest, fresh []*syncItem) {
 	old := map[string][]*manifest{}
 	for _, m := range gone {
-		old[m.audio()] = append(old[m.audio()], m)
+		old[m.sourceContentKey()] = append(old[m.sourceContentKey()], m)
 	}
 	now := map[string][]*syncItem{}
 	for _, one := range fresh {
@@ -207,7 +207,7 @@ func pairByAudio(gone []*manifest, fresh []*syncItem) {
 		for _, file := range one.w.files {
 			hashes = append(hashes, file.hash)
 		}
-		key := audioKey(hashes)
+		key := contentKey(hashes)
 		now[key] = append(now[key], one)
 	}
 	for key, items := range now {

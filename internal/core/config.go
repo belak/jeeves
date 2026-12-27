@@ -32,14 +32,14 @@ type Library struct {
 	normalize map[string]string
 	names     *names
 	cache     cache
-	// measured keeps what was measured in this run, also without a cache.
-	measured *sync.Map
+	// notes remembers a kind's work between planning and verification.
+	notes *sync.Map
 	// spool holds downloads until they are written.
 	spool *spool
 
 	// Synced is nil unless the library is synced from another one.
 	Synced *Synced
-	target Target // of a synced library, or nil if it can't be synced
+	target *Target // settings of a synced library
 
 	// Progress is told about slow work as it starts, if set. It can be called
 	// from several goroutines.
@@ -142,10 +142,10 @@ func load(root string, kinds map[string]Kind) (*Library, error) {
 	return &Library{
 		Root: root, Kind: kind, kindName: name, normalize: normalize,
 		names: compiled, cache: userCache(),
-		measured: &sync.Map{},
-		spool:    &spool{},
-		Synced:   synced,
-		target:   target,
+		notes:  &sync.Map{},
+		spool:  &spool{},
+		Synced: synced,
+		target: target,
 	}, nil
 }
 

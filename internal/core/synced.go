@@ -38,7 +38,7 @@ func (l *Library) Writable() error {
 
 // syncSettings reads sync_from and what goes with it. It returns nil for any
 // other library.
-func syncSettings(top section, kind Kind) (*Synced, Target, error) {
+func syncSettings(top section, kind Kind) (*Synced, *Target, error) {
 	if _, ok := top.table["sync_from"]; !ok {
 		if _, ok := top.table["convert"]; ok {
 			return nil, nil, top.error("convert needs sync_from")
@@ -89,15 +89,19 @@ func syncSettings(top section, kind Kind) (*Synced, Target, error) {
 		}
 	}
 
-	syncer, ok := kind.(Syncer)
-	if !ok {
+	if _, ok := kind.(Writer); !ok {
 		return nil, nil, top.error("this kind of library can't be synced yet")
 	}
-	target, err := syncer.Syncing(out.Convert, out.settings)
-	if err != nil {
-		return nil, nil, top.error("%w", err)
+	var target Target
+	if syncer, ok := kind.(Syncer); ok {
+		target, err = syncer.Syncing(out.Convert, out.settings)
+		if err != nil {
+			return nil, nil, top.error("%w", err)
+		}
+	} else if out.Convert != "" || len(out.settings) > 0 {
+		return nil, nil, top.error("this kind of library has no conversion or custom sync settings")
 	}
-	return out, target, nil
+	return out, &target, nil
 }
 
 // folders reads a list of folders of the library synced from.
@@ -165,12 +169,15 @@ func InitFrom(start, from string, kinds map[string]Kind) (string, bool, error) {
 		return "", false, invalid(libraryPath(source.Root), err)
 	}
 
-	syncer, ok := source.Kind.(Syncer)
-	if !ok {
+	if _, ok := source.Kind.(Writer); !ok {
 		return "", false, invalid(source.Root,
 			errors.New("this kind of library can't be synced yet"))
 	}
-	formats, settings := syncer.SyncFormats(), syncer.SyncSettings()
+	var formats []string
+	var settings []SyncSetting
+	if syncer, ok := source.Kind.(Syncer); ok {
+		formats, settings = syncer.SyncFormats(), syncer.SyncSettings()
+	}
 	var offer strings.Builder
 	if len(formats) > 0 {
 		fmt.Fprintf(&offer, "# Files are copied as they are unless this is "+

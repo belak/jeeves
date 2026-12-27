@@ -33,10 +33,9 @@ func (in *Input) Choose(chosen *Offer) { in.chosen = chosen }
 // inputMedia is what core needs to know of a file besides its fields.
 type inputMedia struct {
 	extra    []Extra
-	hash     ContentHash
+	identity FileIdentity
 	stat     fileStat
 	maybeCut bool
-	shape    string
 }
 
 type inputOther struct {
@@ -44,29 +43,29 @@ type inputOther struct {
 	stat fileStat
 }
 
-// conversion says what an import does to a file, and the extension it gets.
-func (l *Library) conversion(name string) (Conversion, string) {
-	if converter, ok := l.Kind.(Converter); ok {
-		return converter.Conversion(name)
-	}
-	return Kept, extension(name)
-}
-
 // Files are the input's media files.
 func (in *Input) Files() []InputFile { return in.files }
 
-// Source is the library's kind as something that can be imported.
-func (l *Library) Source() (Source, error) {
-	source, ok := l.Kind.(Source)
+func (l *Library) importer() (Importer, error) {
+	importer, ok := l.Kind.(Importer)
 	if _, writes := l.Kind.(Writer); !ok || !writes {
 		return nil, errors.New(l.kindName + " can't be imported yet")
+	}
+	return importer, nil
+}
+
+// Source returns the library's external metadata provider.
+func (l *Library) Source() (Source, error) {
+	source, ok := l.Kind.(Source)
+	if !ok {
+		return nil, errors.New(l.kindName + " has no external metadata source")
 	}
 	return source, nil
 }
 
 // ReadInput lists a folder once, and reads and checks its media.
 func (l *Library) ReadInput(folder string) (*Input, error) {
-	source, err := l.Source()
+	importer, err := l.importer()
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +90,7 @@ func (l *Library) ReadInput(folder string) (*Input, error) {
 			others = append(others, name)
 		}
 	}
-	if err := source.CheckInput(media, others); err != nil {
+	if err := importer.CheckInput(media, others); err != nil {
 		return nil, invalid(dir, err)
 	}
 	if len(media) == 0 {
@@ -105,7 +104,7 @@ func (l *Library) ReadInput(folder string) (*Input, error) {
 		input.others = append(input.others, inputOther{name, stat})
 	}
 	for _, name := range media {
-		if err := input.read(l.Kind, source, name); err != nil {
+		if err := input.read(l.Kind, importer, name); err != nil {
 			return nil, err
 		}
 	}
@@ -237,7 +236,7 @@ func clash(names []string) (string, string, bool) {
 }
 
 // read reads one media file, and checks its content.
-func (in *Input) read(kind Kind, source Source, name string) error {
+func (in *Input) read(kind Kind, importer Importer, name string) error {
 	file := in.path(name)
 	// Taken first, so that a change while reading is noticed.
 	stat, err := statFile(file)
@@ -248,7 +247,10 @@ func (in *Input) read(kind Kind, source Source, name string) error {
 	if err != nil {
 		return err
 	}
-	verified, err := source.Verify(file)
+	if data.Hash == "" {
+		return invalid(file, errors.New("import needs a stable content hash"))
+	}
+	verified, err := importer.Verify(file)
 	if err != nil {
 		return invalid(file, err)
 	}
@@ -259,8 +261,8 @@ func (in *Input) read(kind Kind, source Source, name string) error {
 	in.files = append(in.files,
 		InputFile{Name: name, Fields: data.Fields, Length: length})
 	in.media = append(in.media, inputMedia{
-		extra: data.Extra, hash: data.Hash, stat: stat,
-		maybeCut: verified.MaybeCut, shape: data.Shape,
+		extra: data.Extra, identity: data.identity(), stat: stat,
+		maybeCut: verified.MaybeCut,
 	})
 	if verified.Warning != "" {
 		in.warnings = append(in.warnings, name+" "+verified.Warning)

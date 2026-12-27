@@ -38,19 +38,21 @@ type manifest struct {
 
 // claim is what tells a file of an item from one of someone else's.
 type claim struct {
-	name     string
-	hash     ContentHash
-	size     int64
-	modified time.Time
+	name        string
+	hash        ContentHash
+	size        int64
+	modified    time.Time
+	fingerprint string
 }
 
 // syncedFile is one file of an item here. One without a key is added.
 type syncedFile struct {
 	claim
-	key    FileKey
-	source ContentHash // the audio that it was made from
-	made   string
-	fields Fields
+	key               FileKey
+	source            ContentHash // the content hash it was made from
+	sourceFingerprint string
+	made              string
+	fields            Fields
 	// other lists what it holds besides fields, as names and values.
 	other []string
 }
@@ -161,11 +163,13 @@ type claimText struct {
 
 type fileText struct {
 	claimText
-	Source string         `toml:"source"`
-	Made   string         `toml:"made"`
-	Other  []string       `toml:"other,omitempty"`
-	Fields map[string]any `toml:"fields,omitempty"`
-	Names  map[string]any `toml:"names,omitempty"`
+	Source            string         `toml:"source"`
+	SourceFingerprint string         `toml:"source_fingerprint,omitempty"`
+	Fingerprint       string         `toml:"fingerprint,omitempty"`
+	Made              string         `toml:"made"`
+	Other             []string       `toml:"other,omitempty"`
+	Fields            map[string]any `toml:"fields,omitempty"`
+	Names             map[string]any `toml:"names,omitempty"`
 }
 
 func (l *Library) readManifest(id int) (*manifest, error) {
@@ -220,7 +224,7 @@ func (in *manifestText) manifest(schema *Schema) (*manifest, error) {
 		if !ok || !isFileName(c.Name) {
 			problems = append(problems, errors.New("not a file: "+c.Name))
 		}
-		return claim{c.Name, hash, c.Size, c.Modified}
+		return claim{name: c.Name, hash: hash, size: c.Size, modified: c.Modified}
 	}
 	m := &manifest{source: in.Source, path: in.Path, fields: fields(in.Item),
 		names: nameOverrides{
@@ -229,7 +233,9 @@ func (in *manifestText) manifest(schema *Schema) (*manifest, error) {
 		file := in.File[key]
 		out := syncedFile{claim: claimed(file.claimText), key: FileKey(key),
 			source: ContentHash(file.Source), made: file.Made,
-			fields: fields(file.Fields), other: file.Other}
+			sourceFingerprint: file.SourceFingerprint,
+			fields:            fields(file.Fields), other: file.Other}
+		out.fingerprint = file.Fingerprint
 		if len(file.Names) > 0 {
 			m.names.files[out.key] = fields(file.Names)
 		}
@@ -273,6 +279,7 @@ func (m *manifest) encode() []byte {
 		}
 		text.File[string(f.key)] = &fileText{claimText: c,
 			Source: string(f.source), Made: f.made, Other: f.other,
+			SourceFingerprint: f.sourceFingerprint, Fingerprint: f.fingerprint,
 			Fields: values(f.fields), Names: values(m.names.files[f.key])}
 	}
 	out, err := toml.Marshal(text)

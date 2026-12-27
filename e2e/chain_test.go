@@ -81,6 +81,8 @@ func (s synced) fields() []string {
 		var lines []string
 		for line := range strings.SplitSeq(record, "\n") {
 			if !strings.HasPrefix(line, "source = ") &&
+				!strings.HasPrefix(line, "source_fingerprint = ") &&
+				!strings.HasPrefix(line, "fingerprint = ") &&
 				!strings.HasPrefix(line, "hash = ") &&
 				!strings.HasPrefix(line, "size = ") &&
 				!strings.HasPrefix(line, "made = ") {

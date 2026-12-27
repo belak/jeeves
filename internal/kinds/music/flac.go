@@ -66,7 +66,7 @@ func readFLAC(path string) (core.FileData, error) {
 	}
 	extra = append(extra, other.extra()...)
 	data := core.FileData{Fields: fields, Extra: extra,
-		Length: duration(head.samples, head.rate), Shape: shape}
+		Length: duration(head.samples, head.rate), Fingerprint: shape}
 	addPictures(&data, head.pictures)
 	if head.md5 == [16]byte{} {
 		data.HashType = core.HashSlow

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +46,7 @@ type Draft struct {
 	order []int // which input file each of the lockfile's is
 	// Overrides is the text of the new item's overrides.toml, or nil.
 	Overrides []byte
+	formats   []ArchiveFormat // in lockfile order
 
 	edited bool
 	// asked is what the metadata source gave, once it was asked.
@@ -75,16 +78,22 @@ type Import struct {
 	input     *Input
 	lock      lockFile
 	order     []int
+	formats   []ArchiveFormat
 	overrides []byte
 	desired   Item
-	found     []Measurement // of the files, in the order of desired's
 	// added is what the import makes besides the input's files.
 	added Completion
 
-	// Converted and Compressed count the files that Run will encode.
-	Converted, Compressed int
+	// Transforms describes the transformations shown in the review.
+	Transforms []ArchiveReview
 	// Saved is how many bytes smaller Run made those, if at all.
 	Saved int64
+}
+
+// ArchiveReview describes a group of files transformed in the same way.
+type ArchiveReview struct {
+	Description string
+	Count       int
 }
 
 // Match drafts the import of an input as an entry of the metadata source.
@@ -141,13 +150,19 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 // Unmatched drafts the import of an input without an entry. The values of its
 // files become overrides.
 func (l *Library) Unmatched(input *Input) (*Draft, error) {
-	source, err := l.Source()
+	importer, err := l.importer()
 	if err != nil {
 		return nil, err
 	}
-	described, err := source.Describe(input.files)
+	described, err := importer.Describe(input.files)
 	if err != nil {
 		return nil, invalid(input.dir, err)
+	}
+	if len(described) != len(input.files) {
+		return nil, invalid(input.dir, errors.New("the kind didn't describe every input file"))
+	}
+	for i := range described {
+		described[i].Fields = maps.Clone(described[i].Fields)
 	}
 	schema := l.Kind.Schema()
 	item := Fields{}
@@ -208,7 +223,15 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 func (d *Draft) add(file int, key FileKey, id string, fields Fields) {
 	table := tomlFields(fields)
 	// The real name and hash are those of the copy.
-	_, ext := d.library.conversion(d.input.files[file].Name)
+	name := d.input.files[file].Name
+	var format ArchiveFormat
+	if converter, ok := d.library.Kind.(ArchiveConverter); ok {
+		format = converter.ArchiveFormat(name)
+	}
+	ext := format.Extension
+	if ext == "" {
+		ext = extension(name)
+	}
 	table["name"] = string(key) + ext
 	table["hash"] = "none:00"
 	if id != "" {
@@ -216,6 +239,7 @@ func (d *Draft) add(file int, key FileKey, id string, fields Fields) {
 	}
 	d.lock.files = append(d.lock.files, lockEntry{key, table})
 	d.order = append(d.order, file)
+	d.formats = append(d.formats, format)
 }
 
 // checkCut warns about a file that could be cut short, if no length of an
@@ -356,10 +380,11 @@ func (d *Draft) Plan() (*Import, error) {
 			Extra:  d.input.media[file].extra,
 		})
 	}
-	var audio, paths []string
+	var paths []string
+	var identities []FileIdentity
 	for _, file := range d.order {
 		media := d.input.media[file]
-		audio = append(audio, sounds(media.hash, media.shape))
+		identities = append(identities, media.identity)
 		paths = append(paths, d.input.path(d.input.files[file].Name))
 	}
 	others := map[string]string{}
@@ -368,14 +393,15 @@ func (d *Draft) Plan() (*Import, error) {
 	}
 	settings := schema.settings(l.normalize, o.normalize)
 	folder := Folder{
-		Current: current.Files, Paths: paths, Others: others, Importing: true,
+		Current: current.Files, Paths: paths, Identities: identities,
+		Others: others, Importing: true,
 		Chosen: d.input.chosen,
 	}
 	got, err := d.ask(&folder, settings)
 	if err != nil {
 		return nil, err
 	}
-	added, err := l.complete(&desired, d.input.dir, audio, folder, settings)
+	added, err := l.complete(&desired, d.input.dir, folder, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -401,9 +427,7 @@ func (d *Draft) Plan() (*Import, error) {
 		warnings = append(warnings, got.err.Error())
 	}
 	warnings = append(warnings, added.Warnings...)
-	found, _ := l.recall(audio)
 	out := &Import{
-		found:     found,
 		Target:    desired.Path,
 		Changes:   changes,
 		added:     added,
@@ -415,17 +439,18 @@ func (d *Draft) Plan() (*Import, error) {
 		input:     d.input,
 		lock:      d.lock,
 		order:     d.order,
+		formats:   d.formats,
 		overrides: d.Overrides,
 		desired:   desired,
 	}
-	for _, file := range d.order {
-		switch how, _ := l.conversion(d.input.files[file].Name); how {
-		case Converted:
-			out.Converted++
-		case Compressed:
-			out.Compressed++
-		case Kept:
+	reviews := map[string]int{}
+	for _, format := range d.formats {
+		if format.Produce != nil {
+			reviews[format.Review]++
 		}
+	}
+	for _, review := range slices.Sorted(maps.Keys(reviews)) {
+		out.Transforms = append(out.Transforms, ArchiveReview{review, reviews[review]})
 	}
 	return out, nil
 }
@@ -708,10 +733,10 @@ func (i *Import) build(staged string) (slowHashes, error) {
 	lock := i.lock
 	lock.files = nil
 	slow := slowHashes{}
-	var audio []string
+	identities := make([]FileIdentity, len(copies))
 	for n, file := range i.desired.Files {
 		made := copies[n].data
-		audio = append(audio, sounds(made.Hash, made.Shape))
+		identities[n] = made.identity()
 		if made.HashType == HashSlow {
 			slow[file.Name] = made.Hash
 		}
@@ -723,9 +748,8 @@ func (i *Import) build(staged string) (slowHashes, error) {
 		lock.files = append(lock.files, lockEntry{file.Key, table})
 		i.Saved += copies[n].saved
 	}
-	// The results have the audio that was measured, under hashes of their own.
-	if len(i.found) > 0 {
-		l.keep(audio, i.found)
+	if remember := i.added.RememberCopies; remember != nil {
+		remember(identities)
 	}
 
 	for _, other := range i.input.others {
@@ -778,7 +802,7 @@ func (i *Import) build(staged string) (slowHashes, error) {
 // what was read.
 func (i *Import) copy(folder string, n int) (copied, error) {
 	l := i.library
-	source, err := l.Source()
+	importer, err := l.importer()
 	if err != nil {
 		return copied{}, err
 	}
@@ -788,17 +812,21 @@ func (i *Import) copy(folder string, n int) (copied, error) {
 		path: filepath.Join(folder, i.desired.Files[n].Name),
 		size: media.stat.size,
 	}
-	if how, _ := l.conversion(input.Name); how != Kept {
-		// What is encoded waits elsewhere, with its own extension.
+	if i.formats[n].Produce != nil {
+		// Transforms use a private directory and the input's extension.
+		work := filepath.Join(inputDir(folder), strconv.Itoa(n))
+		if err := os.Mkdir(work, 0o755); err != nil {
+			return copied{}, invalid(work, err)
+		}
 		name := i.desired.Files[n].Name
-		out.path = filepath.Join(inputDir(folder),
+		out.path = filepath.Join(work,
 			strings.TrimSuffix(name, extension(name))+extension(input.Name))
 	}
 	if err := copyInput(from, out.path, media.stat); err != nil {
 		return copied{}, err
 	}
 	runPoint("copied", out.path)
-	if _, err := source.Verify(out.path); err != nil {
+	if _, err := importer.Verify(out.path); err != nil {
 		return copied{}, invalid(from, err)
 	}
 	// The changes that were approved are from what was read then.
@@ -808,7 +836,7 @@ func (i *Import) copy(folder string, n int) (copied, error) {
 	}
 	if !reflect.DeepEqual(out.data.Fields, input.Fields) ||
 		!reflect.DeepEqual(out.data.Extra, media.extra) ||
-		out.data.Hash != media.hash {
+		out.data.identity() != media.identity {
 		return copied{}, &ChangedError{from}
 	}
 	out.stat, err = statFile(out.path)
@@ -818,81 +846,74 @@ func (i *Import) copy(folder string, n int) (copied, error) {
 // encode writes the tags of the copies, and compresses or converts those that
 // need it, several at once.
 func (i *Import) encode(folder string, copies []copied) error {
-	total := i.Converted + i.Compressed
+	total := 0
+	for _, review := range i.Transforms {
+		total += review.Count
+	}
 	var started atomic.Int64
 	return atOnce(len(copies), func(n int) error {
 		from := i.input.path(i.input.files[i.order[n]].Name)
-		how, _ := i.library.conversion(from)
-		if how != Kept {
-			verb := "compressing"
-			if how == Converted {
-				verb = "converting"
-			}
+		format := i.formats[n]
+		if format.Produce != nil {
 			i.library.progress(fmt.Sprintf("%d of %d: %s %s",
-				started.Add(1), total, verb, escape(i.Target)))
+				started.Add(1), total, format.Progress, escape(i.Target)))
 		}
-		return renamed(i.encodeFile(folder, n, how, &copies[n]), from)
+		return renamed(i.produceFile(folder, n, &copies[n]), from)
 	})
 }
 
-func (i *Import) encodeFile(
-	folder string, n int, how Conversion, c *copied,
-) error {
+func (i *Import) produceFile(folder string, n int, c *copied) error {
 	l := i.library
 	file := &i.desired.Files[n]
-	staging := stagingDir(folder)
 	final := filepath.Join(folder, file.Name)
 	found := foundFile{key: file.Key, path: c.path, stat: c.stat,
-		hash: c.data.Hash}
-	if how == Kept {
-		return l.replace(&i.desired, file, found, staging, i.added.Content)
+		hash: c.data.Hash, identity: c.data.identity()}
+	produce := i.formats[n].Produce
+	if produce == nil {
+		return l.replace(&i.desired, file, found, stagingDir(folder), i.added.Content)
 	}
-	converter, ok := l.Kind.(Converter)
-	if !ok {
-		return invalid(c.path, errors.New("this kind can't convert files"))
+	work := filepath.Join(filepath.Dir(c.path), "write")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		return invalid(work, err)
 	}
-	// Tags are written first, which leaves out what an encoder trips on.
-	if how == Compressed {
-		err := l.replace(&i.desired, file, found, staging, i.added.Content)
-		if err != nil {
+	write := func(path string) error {
+		before := found
+		if path != c.path {
+			stat, err := statFile(path)
+			if err != nil {
+				return err
+			}
+			data, err := l.readFile(path)
+			if err != nil {
+				return err
+			}
+			before = foundFile{key: file.Key, path: path, stat: stat,
+				hash: data.Hash, identity: data.identity()}
+		}
+		return l.replace(&i.desired, file, before, work, i.added.Content)
+	}
+	if err := produce(c.path, final, write); err != nil {
+		var changed *ChangedError
+		if errors.As(err, &changed) {
 			return err
 		}
-	}
-	if err := converter.Convert(c.path, final); err != nil {
-		return invalid(c.path, err)
+		return about(c.path, err)
 	}
 	crashPoint()
 	data, _, err := readHashed(l.Kind, final)
 	if err != nil {
 		return renamed(err, c.path)
 	}
+	if err := flush(final); err != nil {
+		return err
+	}
 	stat, err := statFile(final)
 	if err != nil {
 		return err
 	}
-	if how == Converted {
-		found = foundFile{key: file.Key, path: final, stat: stat,
-			hash: data.Hash}
-		err := l.replace(&i.desired, file, found, staging, i.added.Content)
-		if err != nil {
-			return renamed(err, c.path)
-		}
-	} else {
-		if data.Hash != c.data.Hash {
-			return invalid(c.path, errors.New("the audio changed"))
-		}
-		if err := flush(final); err != nil {
-			return err
-		}
-	}
-	// Writing the tags again doesn't change the hash.
-	c.data.Hash, c.data.HashType, c.data.Shape = data.Hash, data.HashType,
-		data.Shape
-	if stat, err = statFile(final); err != nil {
-		return err
-	}
+	c.data = data
 	c.saved = c.size - stat.size
-	return os.Remove(c.path)
+	return nil
 }
 
 // checkSettled makes sure that the staged item is what was approved, and that

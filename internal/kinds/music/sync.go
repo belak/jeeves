@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	_ core.Syncer = Kind{}
-	_ core.Target = target{}
+	_ core.Syncer         = Kind{}
+	_ core.SyncConversion = target{}
+	_ core.ContentReader  = Kind{}
 )
 
 const (
@@ -64,7 +65,7 @@ func (k Kind) Syncing(
 	var out target
 	if convert != "" {
 		if !slices.Contains(k.SyncFormats(), convert) {
-			return nil, fmt.Errorf("convert must be one of: %s",
+			return core.Target{}, fmt.Errorf("convert must be one of: %s",
 				strings.Join(k.SyncFormats(), ", "))
 		}
 		out.quality = strings.TrimPrefix(convert, "mp3-v")
@@ -75,21 +76,28 @@ func (k Kind) Syncing(
 		case coverSize:
 			n, ok := value.(int64)
 			if !ok || n < 1 || n > 1<<16 {
-				return nil, errors.New("[sync] cover_size must be a number " +
+				return core.Target{}, errors.New("[sync] cover_size must be a number " +
 					"of pixels")
 			}
 			out.side = int(n)
 		case coverFile:
 			on, ok := value.(bool)
 			if !ok {
-				return nil, errors.New("[sync] cover_file must be true or false")
+				return core.Target{}, errors.New("[sync] cover_file must be true or false")
 			}
 			out.file = on
 		default:
-			return nil, fmt.Errorf("[sync] unknown key: %s", name)
+			return core.Target{}, fmt.Errorf("[sync] unknown key: %s", name)
 		}
 	}
-	return out, nil
+	result := core.Target{Write: out.Write}
+	if out.quality != "" {
+		result.Conversion = out
+	}
+	if out.side != 0 || out.file {
+		result.Adapt = out.Adapt
+	}
+	return result, nil
 }
 
 // Extension says that FLACs become MP3s with convert.
@@ -208,7 +216,7 @@ func (c *scaler) scale(cover core.Data, side int) (core.Data, error) {
 }
 
 // Content reads a picture of a file.
-func (target) Content(path string, data core.Data) ([]byte, error) {
+func (Kind) Content(path string, data core.Data) ([]byte, error) {
 	return readEmbedded(path, data.Hash)
 }
 

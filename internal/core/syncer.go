@@ -2,8 +2,7 @@ package core
 
 // What a kind can add to its synced libraries.
 
-// Syncer is a kind whose synced libraries can convert files or have settings
-// of their own. Only these can be synced yet.
+// Syncer adds conversion or custom settings to a kind's synced libraries.
 type Syncer interface {
 	// SyncFormats lists what convert can be.
 	SyncFormats() []string
@@ -19,8 +18,17 @@ type SyncSetting struct {
 	Name, Example, Help string
 }
 
-// Target is what the settings of one synced library make of an item.
-type Target interface {
+// Target adds optional operations to the default copy-and-write workflow.
+type Target struct {
+	Conversion SyncConversion
+	// Adapt can modify the desired fields and add files beside the media.
+	Adapt func(*Item, Content, Notes) ([]NewFile, Content, error)
+	// Write can customize how metadata is written for this target.
+	Write func(path, source string, fields Fields, extra []Extra, content Content) error
+}
+
+// SyncConversion describes the conversion selected for a synced library.
+type SyncConversion interface {
 	// Extension returns that of the file made from one with this name, and
 	// whether it is converted.
 	Extension(name string) (string, bool)
@@ -29,15 +37,11 @@ type Target interface {
 	// Check refuses a file that can't be converted, and returns about how
 	// large the one made from it gets.
 	Check(path string) (int64, error)
-	// Convert makes a new file at to with the audio of from, and checks it.
+	// Convert makes a new file at to and checks the result.
 	Convert(from, to string) error
-	// Adapt fits an item to the settings. It returns the files to put beside
-	// the item's own, and the content of the Data in those and in the fields.
-	Adapt(item *Item, content Content, notes Notes) (
-		[]NewFile, Content, error)
-	// Content reads what a file holds that data describes.
+}
+
+// ContentReader retrieves embedded data from a managed file.
+type ContentReader interface {
 	Content(path string, data Data) ([]byte, error)
-	// Write is like Writer.Write, for the file made from the one at source.
-	Write(path, source string, fields Fields, extra []Extra,
-		content Content) error
 }

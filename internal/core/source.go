@@ -2,14 +2,19 @@ package core
 
 import "time"
 
-// Source is a kind with a metadata source, which new items can be imported
-// from. IDs are those of the lockfile, such as "musicbrainz:...".
-type Source interface {
+// Importer handles local input, including imports from embedded metadata.
+type Importer interface {
 	// CheckInput refuses input that can't become an item. The names are
 	// relative to the input folder, with slashes.
 	CheckInput(media, others []string) error
 	// Verify checks a file's content, beyond what reading it does.
 	Verify(path string) (Verified, error)
+	// Describe gives files keys and values without an entry.
+	Describe(files []InputFile) ([]Described, error)
+}
+
+// Source provides external metadata. IDs are those of the lockfile.
+type Source interface {
 	// ParseID reads an ID or URL that a user gave.
 	ParseID(text string) (string, error)
 	// Identify returns the ID of the entry that the files' tags name.
@@ -23,8 +28,6 @@ type Source interface {
 	// Assign returns the part that each file is, or -1, and warnings about
 	// matches that are in doubt.
 	Assign(files []InputFile, parts []Part) ([]int, []string)
-	// Describe gives files keys and values without an entry.
-	Describe(files []InputFile) ([]Described, error)
 }
 
 // Verified is what checking a file found.

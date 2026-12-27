@@ -98,7 +98,7 @@ type foundFile struct {
 	slow bool        // whether the hash is worth caching
 	// recalled is set if the hash came from the cache.
 	recalled bool
-	shape    string
+	identity FileIdentity
 }
 
 func readTexts(folder string) (texts, error) {
@@ -179,14 +179,15 @@ func (l *Library) planWith(
 	if err := l.checkFree(item, &desired, unmanaged); err != nil {
 		return nil, invalid(item, err)
 	}
-	var audio, paths []string
+	var paths []string
+	var identities []FileIdentity
 	for _, file := range files {
-		audio = append(audio, sounds(file.hash, file.shape))
+		identities = append(identities, file.identity)
 		paths = append(paths, file.path)
 	}
 	settings := schema.settings(l.normalize, overridden.normalize)
-	completion, err := l.complete(&desired, item, audio, Folder{
-		Current: current.Files, Paths: paths, Others: others,
+	completion, err := l.complete(&desired, item, Folder{
+		Current: current.Files, Paths: paths, Identities: identities, Others: others,
 		Offered: got.offer, Unavailable: got.err != nil,
 	}, settings)
 	if err != nil {
@@ -282,7 +283,7 @@ func (l *Library) read(
 			}
 		}
 		files = append(files, foundFile{
-			file.Key, paths[i], stat, expected, slow, recalled, data.Shape})
+			file.Key, paths[i], stat, expected, slow, recalled, data.identity()})
 		if data.HashType != HashUnstable && data.Hash != expected {
 			return Item{}, nil, nil, &WrongContentError{
 				Path:     filepath.Join(item.Path, file.Name),

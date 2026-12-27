@@ -242,7 +242,8 @@ func (l *Library) replace(
 		return invalid(found.path, err)
 	}
 	crashPoint()
-	if err := l.verify(staged, found, fields, file.Extra); err != nil {
+	if _, err := l.verify(staged, found.hash, found.identity.syncFingerprint(),
+		fields, file.Extra); err != nil {
 		if stale := l.stale(found); stale != nil {
 			return stale
 		}
@@ -292,11 +293,11 @@ func (l *Library) stale(found foundFile) error {
 
 // verify reads a written copy back, and compares it with what it should hold.
 func (l *Library) verify(
-	path string, found foundFile, fields Fields, extra []Extra,
-) error {
+	path string, hash ContentHash, fingerprint string, fields Fields, extra []Extra,
+) (FileData, error) {
 	data, err := l.readFile(path)
 	if err != nil {
-		return err
+		return FileData{}, err
 	}
 	for _, def := range l.Kind.Schema().Fields {
 		got := data.Fields[def.Name]
@@ -304,16 +305,17 @@ func (l *Library) verify(
 			got = nil
 		}
 		if def.InFiles() && !valuesEqual(got, fields[def.Name]) {
-			return unwritten(def.Name)
+			return FileData{}, unwritten(def.Name)
 		}
 	}
 	if name, ok := differs(data.Extra, extra); ok {
-		return unwritten(name)
+		return FileData{}, unwritten(name)
 	}
-	if data.HashType != HashUnstable && data.Hash != found.hash {
-		return unwritten("the audio")
+	if data.HashType != HashUnstable && data.Hash != hash ||
+		fingerprint != "" && data.identity().syncFingerprint() != fingerprint {
+		return FileData{}, unwritten("the media content")
 	}
-	return nil
+	return data, nil
 }
 
 // differs names one that only one of the two has, or has more often.
