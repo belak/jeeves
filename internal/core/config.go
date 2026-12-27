@@ -1,0 +1,336 @@
+package core
+
+import (
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// dir is the folder that holds Jeeves's own files.
+const dir = ".jeeves"
+
+func libraryPath(root string) string {
+	return filepath.Join(root, dir, "library.toml")
+}
+
+func lockPath(item string) string {
+	return filepath.Join(item, dir, "lock.toml")
+}
+
+// Library is a root folder holding one kind of item.
+type Library struct {
+	Root      string
+	Kind      Kind
+	normalize map[string]string
+	names     *names
+}
+
+// Open finds the library holding the folder start, looking upward from it.
+func Open(start string, kinds map[string]Kind) (*Library, error) {
+	resolved, err := resolve(start)
+	if err != nil {
+		return nil, err
+	}
+	for root := resolved; ; root = filepath.Dir(root) {
+		info, err := os.Stat(libraryPath(root))
+		if err == nil && info.Mode().IsRegular() {
+			return load(root, kinds)
+		}
+		if root == filepath.Dir(root) {
+			return nil, invalid(resolved, errors.New("not inside a library"))
+		}
+	}
+}
+
+// resolve returns the absolute path of something, without symlinks.
+func resolve(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", invalid(path, err)
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	var pathError *fs.PathError
+	if errors.As(err, &pathError) {
+		err = pathError.Err
+	}
+	if err != nil {
+		return "", invalid(path, err)
+	}
+	return resolved, nil
+}
+
+func load(root string, kinds map[string]Kind) (*Library, error) {
+	top, err := readSection(libraryPath(root))
+	if err != nil {
+		return nil, err
+	}
+	if err := top.checkVersion(); err != nil {
+		return nil, err
+	}
+	err = top.only("version", "kind", "sync_from", "convert", "sync",
+		"normalize", "names")
+	if err != nil {
+		return nil, err
+	}
+	name, err := top.string("kind")
+	if err != nil {
+		return nil, err
+	}
+	kind, ok := kinds[name]
+	if !ok {
+		return nil, top.error("unknown kind: %s", name)
+	}
+	if _, ok := top.table["sync_from"]; ok {
+		return nil, top.error("synced libraries don't work yet")
+	}
+	if _, ok := top.table["convert"]; ok {
+		return nil, top.error("convert needs sync_from")
+	}
+	if _, ok := top.table["sync"]; ok {
+		return nil, top.error("[sync] needs sync_from")
+	}
+
+	table, ok, err := top.sub("names")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, top.error("names is missing")
+	}
+	if err := table.only("path", "file", "ascii"); err != nil {
+		return nil, err
+	}
+	folders, ok := stringList(table.table["path"])
+	if !ok || len(folders) == 0 {
+		return nil, table.error("path must be a list of templates")
+	}
+	file, err := table.string("file")
+	if err != nil {
+		return nil, err
+	}
+	ascii := false
+	if value, ok := table.table["ascii"]; ok {
+		if ascii, ok = value.(bool); !ok {
+			return nil, table.error("ascii must be true or false")
+		}
+	}
+	compiled, err := newNames(folders, file, ascii, kind.Schema())
+	if err != nil {
+		return nil, table.error("%w", err)
+	}
+
+	normalize, err := normalizeSettings(top, kind.Schema())
+	if err != nil {
+		return nil, err
+	}
+	return &Library{
+		Root: root, Kind: kind, normalize: normalize, names: compiled,
+	}, nil
+}
+
+func normalizeSettings(
+	top section, schema *Schema,
+) (map[string]string, error) {
+	out := map[string]string{}
+	table, ok, err := top.sub("normalize")
+	if err != nil || !ok {
+		return out, err
+	}
+	for _, name := range table.keys() {
+		value, err := table.string(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := schema.checkSetting(name, value); err != nil {
+			return nil, table.error("%w", err)
+		}
+		out[name] = value
+	}
+	return out, nil
+}
+
+// lock is what an item's lock.toml says.
+type lock struct {
+	item   Item // the metadata source's values, before normalizing
+	hashes map[FileKey]ContentHash
+}
+
+// readLock reads the lockfile of item, which is relative to the root.
+func readLock(root, item string, schema *Schema) (lock, error) {
+	out := lock{
+		item:   Item{Path: item, Fields: Fields{}},
+		hashes: map[FileKey]ContentHash{},
+	}
+	top, err := readSection(lockPath(filepath.Join(root, item)))
+	if err != nil {
+		return out, err
+	}
+	if err := top.checkVersion(); err != nil {
+		return out, err
+	}
+	err = top.only("version", "metadata", "fetched", "item", "file")
+	if err != nil {
+		return out, err
+	}
+	if _, err := top.string("metadata"); err != nil {
+		return out, err
+	}
+	if err := top.checkDate("fetched"); err != nil {
+		return out, err
+	}
+
+	files, err := top.files()
+	if err != nil {
+		return out, err
+	}
+	if len(files) == 0 {
+		return out, top.error("no files are listed")
+	}
+	seen := map[string]bool{}
+	for _, file := range files {
+		name, err := file.string("name")
+		if err != nil {
+			return out, err
+		}
+		if !isFileName(name) {
+			return out, file.error("name must be a plain file name")
+		}
+		if seen[norm.NFC.String(name)] {
+			return out, file.error("another file has the same name")
+		}
+		seen[norm.NFC.String(name)] = true
+		text, err := file.string("hash")
+		if err != nil {
+			return out, err
+		}
+		hash, ok := parseContentHash(text)
+		if !ok {
+			return out, file.error("hash isn't valid")
+		}
+		out.hashes[file.key] = hash
+		if _, ok := file.table["metadata_id"]; ok {
+			if _, err := file.string("metadata_id"); err != nil {
+				return out, err
+			}
+		}
+		fields, err := lockFields(
+			file.section, schema, "name", "hash", "metadata_id")
+		if err != nil {
+			return out, err
+		}
+		out.item.Files = append(out.item.Files,
+			File{Key: file.key, Name: name, Fields: fields})
+	}
+
+	table, ok, err := top.sub("item")
+	if err != nil || !ok {
+		return out, err
+	}
+	if out.item.Fields, err = lockFields(table, schema); err != nil {
+		return out, err
+	}
+	return out, table.noFileFields(schema, out.item.Fields)
+}
+
+func lockFields(s section, schema *Schema, skip ...string) (Fields, error) {
+	fields, err := s.fields(schema, []Role{RoleStored, RoleSource}, skip...)
+	maps.DeleteFunc(fields, func(_ string, v Value) bool { return isEmpty(v) })
+	return fields, err
+}
+
+// isFileName says whether a name stays inside the folder it is joined to.
+func isFileName(name string) bool {
+	return !slices.Contains([]string{"", ".", "..", dir}, name) &&
+		!strings.ContainsAny(name, "/\\\x00")
+}
+
+// overrides is what an item's overrides.toml says. An empty value clears the
+// field.
+type overrides struct {
+	item      Fields
+	files     map[FileKey]Fields
+	normalize map[string]string
+	names     nameOverrides
+}
+
+// nameOverrides are values that only the name templates see.
+type nameOverrides struct {
+	item  Fields
+	files map[FileKey]Fields // these win over the item's
+}
+
+// nameRoles are the roles of the fields that templates see.
+var nameRoles = []Role{RoleStored, RoleDerived, RoleNameOnly}
+
+// readOverrides reads the overrides of the item that the lock belongs to, if
+// it has any.
+func readOverrides(root string, l lock, schema *Schema) (overrides, error) {
+	out := overrides{
+		files: map[FileKey]Fields{},
+		names: nameOverrides{files: map[FileKey]Fields{}},
+	}
+	path := filepath.Join(root, l.item.Path, dir, "overrides.toml")
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	top, err := readSection(path)
+	if err != nil {
+		return out, err
+	}
+	if err := top.only("item", "file", "normalize", "names"); err != nil {
+		return out, err
+	}
+	if out.normalize, err = normalizeSettings(top, schema); err != nil {
+		return out, err
+	}
+	// itemTable reads a table of fields that are for the whole item.
+	itemTable := func(name string, roles []Role) (Fields, error) {
+		table, ok, err := top.sub(name)
+		if err != nil || !ok {
+			return nil, err
+		}
+		fields, err := table.fields(schema, roles)
+		if err != nil {
+			return nil, err
+		}
+		return fields, table.noFileFields(schema, fields)
+	}
+	if out.item, err = itemTable("item", []Role{RoleStored}); err != nil {
+		return out, err
+	}
+	if out.names.item, err = itemTable("names", nameRoles); err != nil {
+		return out, err
+	}
+
+	files, err := top.files()
+	if err != nil {
+		return out, err
+	}
+	for _, file := range files {
+		if _, ok := l.hashes[file.key]; !ok {
+			return out, file.error("no such file in the lockfile")
+		}
+		names, ok, err := file.sub("names")
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			out.names.files[file.key], err = names.fields(schema, nameRoles)
+			if err != nil {
+				return out, err
+			}
+		}
+		out.files[file.key], err = file.fields(
+			schema, []Role{RoleStored}, "names")
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}

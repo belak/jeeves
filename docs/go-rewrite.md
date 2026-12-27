@@ -24,14 +24,22 @@ player doesn't check that the MP3 library is up to date with the archive.
 Do one at a time, and stop after each for review. Port the tests of a step before its
 code, and tick it here with anything the next session has to know.
 
-- [ ] **1. Compare.** Items, config, lockfile, overrides, templates, and the review
+- [x] **1. Compare.** Items, config, lockfile, overrides, templates, and the review
   screen. Read FLAC and EPUB. Done when `fix --dry-run ITEM` works for an album and a
-  book, and a test shows that core imports neither kind. Tests: `compare`, `review`.
+  book, and a test shows that core imports neither kind. Tests: `compare`.
+  - Nothing measures ReplayGain yet, so `keepMeasured` in core takes what files hold as
+    right. It goes away in step 4. Embedded pictures aren't read or shown, so until then
+    `fix` must leave them alone.
+  - Left for step 2: MP3s, FLACs without an MD5, the letter case of shared parent folders,
+    and listing what an ID3v2 tag in front of a FLAC holds, which only shows its size now.
+  - TagLib leaves out empty tags and cuts values at a NUL, so the FLAC reader compares its
+    result with the raw comments. The channel mask is skipped there, so writing has to
+    keep it.
 - [ ] **2. `init`, `status`, `fix`.** MP3 tags, safe writes, renames, crash recovery.
   Done when a second `fix` changes nothing, and killing it anywhere loses nothing.
   Tests: `fix`, `status`.
 - [ ] **3. `import`, `edit`, `update`, `rm`.** MusicBrainz, with a local fake server in
-  tests. Done when a rip becomes a settled item. Tests: `import`, `edit`.
+  tests. Done when a rip becomes a settled item. Tests: `import`, `edit`, `review`.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.
@@ -43,7 +51,8 @@ code, and tick it here with anything the next session has to know.
 - [ ] **6. Clean up.** Remove the Rust code, update README.md, and remove Rust from
   `flake.nix`.
 
-Step 1 needs Go in `flake.nix`. Ask before changing it, and before any CI change.
+Ask before changing `flake.nix`, and before any CI change. `just check` runs the
+formatters, the linter, and the tests.
 
 ## Tests
 

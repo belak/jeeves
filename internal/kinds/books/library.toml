@@ -1,0 +1,7 @@
+version = 1
+kind = "books"
+
+[names]
+# One template per folder level, then the file name.
+path = ["{{ author | join(', ') }}", "{{ title }}"]
+file = "{{ title }}"

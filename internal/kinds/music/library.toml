@@ -1,0 +1,16 @@
+version = 1
+kind = "music"
+
+[normalize]
+featured_artists = "artist"   # or "title", "none"
+art = "album"   # or "track", to keep each file's own cover
+gain = "album"   # or "track", for no album ReplayGain
+
+[names]
+# One template per folder level, then the file name.
+path = [
+  "{{ albumartist }}",
+  "{{ album }}{% if year %} ({{ year }}){% endif %}",
+]
+file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ number | pad(2) }}. {{ title }}{% if compilation and artist %} ({{ artist }}){% endif %}"
+ascii = false   # true spells names without accents or other scripts
