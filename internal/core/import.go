@@ -167,11 +167,11 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 		library: l, input: input, lock: lockFile{metadata: noMetadata},
 	}
 	var text tomlWriter
-	write := func(fields Fields, table ...string) {
+	write := func(fields Fields, table string, key ...string) {
 		if len(fields) == 0 {
 			return
 		}
-		text.table(table...)
+		text.table(table, key...)
 		for _, def := range schema.Fields {
 			if value, ok := fields[def.Name]; ok {
 				text.value(def.Name, tomlAny(value))
@@ -184,7 +184,7 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 		draft.checkCut(i)
 		write(file.Fields, "file", string(file.Key))
 	}
-	draft.Overrides = []byte(strings.TrimPrefix(string(text.bytes()), "\n"))
+	draft.Overrides = []byte(strings.TrimPrefix(text.String(), "\n"))
 	return draft, nil
 }
 

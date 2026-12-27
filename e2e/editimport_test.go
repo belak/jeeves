@@ -119,7 +119,7 @@ func TestATitleThatIsTooLongCanBeOverridden(t *testing.T) {
 
 	title := strings.Repeat("x", 250)
 	assert.Contains(t, l.shown(1),
-		"#= title = \""+title+"\"   # from musicbrainz\n")
+		"#= title = '"+title+"'   # from musicbrainz\n")
 	assert.Contains(t, l.shown(2), "\ngenre = \"Jazz\"\n")
 	assert.Equal(t, jazz+mine+"\n", l.read(itemOverrides))
 	assert.SliceContains(t, l.tags(target+"/1.01. Short.flac"), "TITLE="+title)
@@ -148,7 +148,7 @@ func TestOtherNamesThatCannotBeUsedCanBeOverridden(t *testing.T) {
 	t.Parallel()
 	// Two that are the same.
 	l, s := plainRip(t), newServer(t)
-	same := "awk '/^\\[file.\"1-01\"\\]/ " +
+	same := "awk '/^\\[file\\..1-01.\\]/ " +
 		"{ print; print \"number = 2\\ntitle = \\\"Second\\\"\"; next } 1' " +
 		"\"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\""
 	fixed := "sed -i.old 's/^number = 2$/number = 1/' \"$1\"\nrm \"$1.old\""
@@ -177,7 +177,7 @@ func TestOtherNamesThatCannotBeUsedCanBeOverridden(t *testing.T) {
 func TestEditsAddUp(t *testing.T) {
 	t.Parallel()
 	l, s := plainRip(t), newServer(t)
-	disc := "awk '{ print } /^\\[file.\"2-01\"\\]/ { print \"disc = 3\" }' " +
+	disc := "awk '{ print } /^\\[file\\..2-01.\\]/ { print \"disc = 3\" }' " +
 		"\"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\""
 	out := s.typeWith(l, importAsking, "e\ne\ny\n",
 		disc, uncomment("genre", `"Jazz"   # sure`))
@@ -185,7 +185,7 @@ func TestEditsAddUp(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(out, "    + Jazz\n"), "%s", out)
 
 	assert.Contains(t, l.shown(1), "#= discs = 2   # from musicbrainz\n")
-	assert.Contains(t, l.shown(1), "[file.\"1-01\"]   #= 1.01. First.flac\n")
+	assert.Contains(t, l.shown(1), "[file.'1-01']   #= 1.01. First.flac\n")
 	assert.Contains(t, l.shown(2), "#= discs = 3   # calculated\n")
 	assert.Contains(t, l.shown(2), "#= disc is overridden here, and is 2 in")
 	text := l.read(itemOverrides)
@@ -366,8 +366,8 @@ func TestKeptTagsCanBeEdited(t *testing.T) {
 	out := s.typeWith(l, []string{"import", "--keep-tags", "../rip"},
 		"y\ne\ny\n", script, uncomment("genre", `"Noise"`))
 	assert.Contains(t, out, tooLong)
-	assert.Contains(t, l.shown(1), "\ntitle = \""+long+"\"\n")
-	assert.Contains(t, l.shown(1), "\nalbum = \"Demo\"\n")
+	assert.Contains(t, l.shown(1), "\ntitle = '"+long+"'\n")
+	assert.Contains(t, l.shown(1), "\nalbum = 'Demo'\n")
 	text := l.read("Me/Demo/.jeeves/overrides.toml")
 	assert.Contains(t, text, "title = \"One\"   # was long\n")
 	assert.Contains(t, text, "genre = \"Noise\"\n")

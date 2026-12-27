@@ -102,11 +102,11 @@ func TestEditOverridesAField(t *testing.T) {
 	shown := l.read("../editor.shown")
 	for _, line := range []string{
 		"#= genre is only set here",
-		`#= album = "Kind of Blue"   # from musicbrainz`,
+		`#= album = 'Kind of Blue'   # from musicbrainz`,
 		"#= year is 1959, which is calculated",
 		`#= lyrics = ""   # not set`,
-		`[file."1-02"]   #= 02. Blue in Green.flac`,
-		`#= title = "Blue in Green"   # from musicbrainz`,
+		`[file.'1-02']   #= 02. Blue in Green.flac`,
+		`#= title = 'Blue in Green'   # from musicbrainz`,
 	} {
 		assert.Contains(t, shown, line+"\n")
 	}
@@ -449,7 +449,7 @@ func TestUpdateSwitchesToAnotherRelease(t *testing.T) {
 	assert.True(t, l.exists(item+"/02. Other.flac"))
 	lock := l.read(item + "/.jeeves/lock.toml")
 	assert.Contains(t, lock, "musicbrainz:"+otherID)
-	assert.Contains(t, lock, `metadata_id = "ot-2"`)
+	assert.Contains(t, lock, `metadata_id = 'ot-2'`)
 
 	// Only one item can be switched.
 	out = s.fails(l, "update", "--yes", "--metadata", releaseID, ".", "new")

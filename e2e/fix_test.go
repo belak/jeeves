@@ -524,7 +524,7 @@ func TestPicturesTheChannelMaskAndOtherBlocksSurvive(t *testing.T) {
 	blocks, frames := audio(t, l.path(first))
 	assert.True(t, len(blocks) >= 4)
 	assert.HasSuffix(t, frames, id3v1)
-	assert.Contains(t, l.ok(album), "1-01 ID3v1 genre:\n    - 8\n")
+	assert.Contains(t, l.ok(album), "1-01 ID3v1 tag:\n    - (data)\n")
 	l.fix(".")
 
 	after, framesAfter := audio(t, l.path(first))
@@ -589,8 +589,8 @@ func TestEveryValueOfALockfileSurvivesARename(t *testing.T) {
 	assert.Equal(t, before, decode(t, l.read(lockPath)))
 	text := l.read(lockPath)
 	assert.Contains(t, text, "fetched = 2026-12-24\n")
-	assert.True(t, strings.Index(text, `[file."1-01"]`) <
-		strings.Index(text, `[file."1-02"]`))
+	assert.True(t, strings.Index(text, `[file.'1-01']`) <
+		strings.Index(text, `[file.'1-02']`))
 }
 
 func TestAHostilePendingFileIsRefused(t *testing.T) {

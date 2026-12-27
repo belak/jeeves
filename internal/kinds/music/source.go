@@ -79,8 +79,8 @@ func verifyFLAC(path string) (core.Verified, error) {
 		return out, err
 	}
 	defer file.Close()
-	// flac fails on an ID3v1 tag, so it only gets what is between the tags.
-	stream := io.NewSectionReader(file, head.id3v2, head.end-head.id3v2)
+	// flac fails on ID3 tags, so it only gets what is between the tags.
+	stream := io.NewSectionReader(file, head.start, head.end-head.start)
 	err = runProgram(stream, nil, "flac", "--test", "--silent", "-")
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.Exited() {
@@ -91,9 +91,11 @@ func verifyFLAC(path string) (core.Verified, error) {
 	}
 	samples := head.samples
 	if samples == 0 {
-		if _, samples, err = decodeFLAC(path, head); err != nil {
+		again, err := decodeFLAC(path, head)
+		if err != nil {
 			return out, err
 		}
+		samples = again.samples
 		out.MaybeCut = head.md5 == [16]byte{}
 	}
 	out.Length = duration(samples, head.rate)
@@ -103,6 +105,14 @@ func verifyFLAC(path string) (core.Verified, error) {
 // cutTolerance is how much less than it says an MP3 can decode to. The
 // encoder's delay and padding are far below it.
 const cutTolerance = time.Second
+
+// counter counts the bytes written to it.
+type counter uint64
+
+func (c *counter) Write(p []byte) (int, error) {
+	*c += counter(len(p))
+	return len(p), nil
+}
 
 // verifyMP3 decodes the audio to see how long it is. TagLib takes the length
 // that the file states, which a cut or damaged one still has.

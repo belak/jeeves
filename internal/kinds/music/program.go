@@ -16,6 +16,12 @@ func runProgram(
 ) error {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = stdin
+	return run(cmd, read)
+}
+
+// run is runProgram for a command that needs more set up.
+func run(cmd *exec.Cmd, read func(io.Reader) error) error {
+	name := cmd.Args[0]
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()

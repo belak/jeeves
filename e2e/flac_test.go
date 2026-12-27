@@ -2,7 +2,9 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,16 +46,33 @@ func TestAFlacWithoutAnMD5(t *testing.T) {
 // script makes a folder with a flac that runs these shell commands.
 func script(t *testing.T, commands string) string {
 	t.Helper()
+	return fake(t, "flac", commands)
+}
+
+// fake makes a folder with a program of this name, which runs these shell
+// commands.
+func fake(t *testing.T, program, commands string) string {
+	t.Helper()
 	folder := t.TempDir()
-	assert.NoError(t, os.WriteFile(filepath.Join(folder, "flac"),
+	assert.NoError(t, os.WriteFile(filepath.Join(folder, program),
 		[]byte("#!/bin/sh\n"+commands+"\n"), 0o755))
 	return folder
 }
 
 func TestFlacThatDoesNotWork(t *testing.T) {
 	t.Parallel()
+	real, err := exec.LookPath("flac")
+	assert.NoError(t, err)
+	// Only the second flac, which encodes what the first one decoded.
+	encoder := func(commands string) string {
+		return script(t, `case "$*" in *--decode*) exec `+real+
+			` "$@";; esac; `+commands)
+	}
 	for name, c := range map[string]struct{ path, want string }{
-		"missing": {t.TempDir(), "can't run flac: "},
+		"a killed encoder":  {encoder("kill -9 $$"), "flac was stopped"},
+		"a failing encoder": {encoder("exit 1"), "flac failed"},
+		"an idle encoder":   {encoder("exit 0"), "what flac decoded can't be read"},
+		"missing":           {t.TempDir(), "can't run flac: "},
 		"failing": {script(t, "echo oh no >&2; exit 3"),
 			"flac failed: exit status 3: oh no"},
 		"killed": {script(t, "kill -9 $$"), "flac was stopped: signal: killed"},
@@ -67,6 +86,29 @@ func TestFlacThatDoesNotWork(t *testing.T) {
 		assert.Error(t, err, "%s", name)
 		assert.Contains(t, out, c.want, "%s", name)
 		assert.Equal(t, before, snapshot(t, l.root), "%s", name)
+	}
+}
+
+func TestASignalWhileHashingLeavesNoTemporaryFile(t *testing.T) {
+	t.Parallel()
+	real, err := exec.LookPath("flac")
+	assert.NoError(t, err)
+	sleep, err := exec.LookPath("sleep")
+	assert.NoError(t, err)
+	for signal := range signals {
+		// The second flac stops jeeves, which started it.
+		path := script(t, fmt.Sprintf(`case "$*" in *--decode*) exec %s "$@";; `+
+			`esac; kill -%d "$PPID"; exec %s 1`, real, int(signal), sleep))
+		l := settled(t)
+		l.withoutMD5(first)
+		folder := t.TempDir()
+		out, err := l.jeevesEnv(
+			[]string{"PATH=" + path, "TMPDIR=" + folder}, "status")
+		assert.Error(t, err, "%s", out)
+		// TagLib also keeps a cache there.
+		left, err := filepath.Glob(filepath.Join(folder, "jeeves-*"))
+		assert.NoError(t, err)
+		assert.Equal(t, 0, len(left), "%s", signal)
 	}
 }
 
@@ -85,18 +127,22 @@ func TestID3TagsAroundAFlac(t *testing.T) {
 
 	screen := l.ok(album)
 	for _, want := range []string{
-		"1-01 ID3v2 TITLE:\n    - Other\n",
-		"1-01 ID3v2 MOOD:\n    - calm\n    - blue\n",
+		"1-01 ID3v2 TIT2:\n    - Other\n",
+		"1-01 ID3v2 TXXX MOOD:\n    - calm\n    - blue\n",
 		"1-01 ID3v2 PRIV:\n    - (data)\n",
-		"1-01 ID3v2 picture:\n    - 17 bytes\n",
-		"1-01 ID3v1 title:\n    - A title\n",
+		"1-01 ID3v2 APIC:\n    - (data)\n",
+		"1-01 ID3v1 tag:\n    - (data)\n",
 		"\n5 changes\n",
 	} {
 		assert.Contains(t, screen, want)
 	}
 	// Removing an ID3v1 tag is checked with flac.
+	only := t.TempDir()
+	metaflac, err := exec.LookPath("metaflac")
+	assert.NoError(t, err)
+	assert.NoError(t, os.Symlink(metaflac, filepath.Join(only, "metaflac")))
 	before := snapshot(t, l.root)
-	out, err := l.jeevesEnv([]string{"PATH=" + t.TempDir()}, "fix", "--yes")
+	out, err := l.jeevesEnv([]string{"PATH=" + only}, "fix", "--yes")
 	assert.Error(t, err)
 	assert.Contains(t, out, "can't run flac: ")
 	assert.Equal(t, before[l.path(first)], l.read(first))
@@ -112,6 +158,75 @@ func TestID3TagsAroundAFlac(t *testing.T) {
 func TestADamagedID3v2TagInFrontOfAFlac(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
-	l.write(first, id3Tag(4, [2]string{"tit2", "x"})+l.read(first))
-	assert.Contains(t, l.fails(album), "its ID3v2 tag is damaged")
+	_, frames := audio(t, l.path(first))
+	l.write(first, rawTag(4, 0, "TIT2\x00\x00\x00\x7f\x00\x00x")+l.read(first))
+	assert.Contains(t, l.ok(album),
+		"1-01 other ID3v2 data:\n    - (can't be listed)\n")
+	l.fix(".")
+	_, after := audio(t, l.path(first))
+	assert.True(t, frames == after, "the audio changed")
+}
+
+func TestMetaflacThatDoesNotWork(t *testing.T) {
+	t.Parallel()
+	real, err := exec.LookPath("metaflac")
+	assert.NoError(t, err)
+	// The last argument is the file.
+	const file = `for f; do :; done; `
+	for name, c := range map[string]struct{ commands, want string }{
+		"missing": {"", "can't run metaflac: "},
+		"failing": {"echo oh no >&2; exit 3",
+			"metaflac failed: exit status 3: oh no"},
+		"killed while it writes": {file + `printf fLaC > "$f"; kill -9 $$`,
+			"metaflac was stopped: signal: killed"},
+		"idle": {"exit 0", "didn't read back as written"},
+		"damaging the audio": {real + ` "$@" || exit; ` + file +
+			`python3 -I -c 'import sys
+d=bytearray(open(sys.argv[1],"rb").read()); d[-20]^=255
+open(sys.argv[1],"wb").write(d)' "$f"`, "writing tags changed the audio"},
+		"cutting the audio": {real + ` "$@" || exit; ` + file +
+			`python3 -I -c 'import os,sys
+os.truncate(sys.argv[1], os.path.getsize(sys.argv[1])-1)' "$f"`,
+			"writing tags changed the audio"},
+	} {
+		l := settled(t)
+		l.write(overridesPath, "[item]\ngenre = \"Jazz\"\n")
+		before := snapshot(t, l.root)
+		path := t.TempDir()
+		if name != "missing" {
+			path = fake(t, "metaflac", c.commands) + ":" + os.Getenv("PATH")
+		}
+		out, err := l.jeevesEnv([]string{"PATH=" + path}, "fix", "--yes")
+		assert.Error(t, err, "%s", name)
+		assert.Contains(t, out, c.want, "%s", name)
+		assert.Equal(t, before, snapshot(t, l.root), "%s", name)
+	}
+}
+
+// The values go to metaflac as they are, whatever the locale.
+func TestTagsAreWrittenAsUTF8(t *testing.T) {
+	t.Parallel()
+	l := settled(t)
+	l.write(overridesPath, "[item]\ngenre = \"Jàzz = ❤\"\n")
+	out, err := l.jeevesEnv([]string{"LC_ALL=C"}, "fix", "--yes")
+	assert.NoError(t, err, "%s", out)
+	assert.SliceContains(t, l.tags(first), "GENRE=Jàzz = ❤")
+	l.assertSettled()
+}
+
+func TestAPEAndLyrics3TagsAfterAFlac(t *testing.T) {
+	t.Parallel()
+	l := settled(t)
+	_, frames := audio(t, l.path(first))
+	l.write(first, l.read(first)+lyrics3("LYR00002la")+apeTag("MOOD", "calm"))
+	screen := l.ok(album)
+	for _, want := range []string{
+		"1-01 APE tag:\n    - (data)\n", "1-01 Lyrics3 tag:\n    - (data)\n",
+		"\n2 changes\n",
+	} {
+		assert.Contains(t, screen, want)
+	}
+	l.fix(".")
+	_, after := audio(t, l.path(first))
+	assert.True(t, frames == after, "the audio changed")
 }

@@ -231,7 +231,7 @@ func (p pending) save(item string) error {
 		out.value("from", file.from)
 		out.value("to", file.to)
 	}
-	return writeSmall(item, pendingPath(item), out.bytes())
+	return writeSmall(item, pendingPath(item), out.Bytes())
 }
 
 // finish carries out the renames from wherever they stopped, and returns the

@@ -141,7 +141,7 @@ func TestMP3(t *testing.T) {
 		"- la la",
 		"- 89.0",
 		// TagLib adds an ID3v1 tag, which only repeats the values.
-		"ID3v1 title:\n    - Bonus",
+		"ID3v1 tag:\n    - (data)",
 	} {
 		assert.Contains(t, screen, lost)
 	}
@@ -239,8 +239,8 @@ func TestID3v2Versions(t *testing.T) {
 				{"PIC", "\x00JPG\x04back\x00" + picture},
 			},
 			[]string{
-				"title:\n    - Old\n", "TDAT:\n    - 1708\n",
-				"COMMENT:X:\n    - note\n", "POPM:\n    - (data)\n",
+				"title:\n    - Old\n", "COMMENT:X:\n    - note\n",
+				"other ID3v2 data:\n    - (can't be listed)\n",
 			},
 		},
 		3: {
@@ -338,10 +338,8 @@ func TestAPEAndID3v1AreShownAndRemoved(t *testing.T) {
 
 	screen := l.ok(album)
 	for _, want := range []string{
-		"APE MOOD:\n    - calm\n", "ID3v1 title:\n    - A title\n",
-		"ID3v1 year:\n    - 1959\n", "ID3v1 comment:\n    - a comment\n",
-		"ID3v1 track:\n    - 7\n", "ID3v1 genre:\n    - 8\n",
-		"\n6 changes\n",
+		"APE tag:\n    - (data)\n", "ID3v1 tag:\n    - (data)\n",
+		"\n2 changes\n",
 	} {
 		assert.Contains(t, screen, want)
 	}
@@ -358,9 +356,6 @@ func TestDamagedMP3sAreErrors(t *testing.T) {
 		"a cut tag": {func(string) string {
 			return id3Tag(4, [2]string{"TIT2", "\x03Title"})[:15]
 		}, "its ID3v2 tag is cut off"},
-		"a damaged tag": {func(audio string) string {
-			return id3Tag(4, [2]string{"tit2", "\x03Title"}) + audio
-		}, "its ID3v2 tag is damaged"},
 		"a cut APE tag": {func(audio string) string {
 			ape := apeTag("MOOD", "calm")
 			return audio[:0] + "\xff\xfb" + ape[len(ape)-32:]
@@ -428,7 +423,7 @@ func TestMP3HashesAreCached(t *testing.T) {
 
 	// A cached hash that would be an error is calculated again.
 	assert.NoError(t, os.WriteFile(
-		file, []byte(before+"mpeg-md5:00\"\n"), 0o600))
+		file, []byte(before+`mpeg-md5:00"}}`), 0o600))
 	works("status")
 	again, err := os.ReadFile(file)
 	assert.NoError(t, err)
@@ -478,7 +473,7 @@ func TestFixOnFAT(t *testing.T) {
 	for _, file := range files {
 		content, err := os.ReadFile(file)
 		assert.NoError(t, err)
-		assert.Contains(t, string(content), ", 0, 0, 0, 0]")
+		assert.Contains(t, string(content), ",0,0,0,0]")
 	}
 }
 

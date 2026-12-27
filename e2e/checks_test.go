@@ -166,7 +166,7 @@ func TestAMergedReleaseKeepsItsNewID(t *testing.T) {
 	out := s.run(l, "import", "--yes", "--metadata", old, "../rip")
 	assert.Contains(t, out, "musicbrainz:"+releaseID+"\n")
 	assert.Contains(t, l.read(target+"/.jeeves/lock.toml"),
-		`metadata = "musicbrainz:`+releaseID+`"`)
+		`metadata = 'musicbrainz:`+releaseID+`'`)
 }
 
 // Each of these stands between the user and a damaged copy.

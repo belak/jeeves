@@ -33,17 +33,13 @@ its code, and tick it here with anything the next session has to know.
     `fix` must leave them alone.
   - Left for step 2: MP3s, FLACs without an MD5, the letter case of shared parent folders,
     and listing what an ID3v2 tag in front of a FLAC holds, which only shows its size now.
-  - TagLib leaves out empty tags and cuts values at a NUL, so the FLAC reader compares its
-    result with the raw comments. The channel mask is skipped there, so writing has to
-    keep it.
 - [x] **2. `init`, `status`, `fix`.** MP3 tags, safe writes, renames, crash recovery.
   Done when a second `fix` changes nothing, and killing it anywhere loses nothing.
   Tests: `fix`, `status`.
   - Embedded pictures are kept as they are, and not shown, until step 4.
-  - MP3s with anything between the tags and the first frame are refused, as in turnip. So
-    are damaged ID3v2 tags, including the wrong frame sizes that old iTunes versions wrote.
-  - TagLib can't read an ID3v2.3 tag with an extended header. Its values are listed as
-    lost, and those of the lockfile are written.
+  - MP3s with anything between the tags and the first frame are refused, as in turnip. 
+  - TagLib can't read an ID3v2.3 tag with an extended header, so the lockfile's values are
+    written, and the review only says that there was other data.
   - A read-only parent folder leaves an item interrupted until that is solved. Rewritten
     files lose extended attributes, their owner, and hard links.
   - `status` tests about synced libraries are left for step 5.
@@ -55,15 +51,12 @@ its code, and tick it here with anything the next session has to know.
     covers and measuring. Errors about covers that an override could solve have to be a
     `core.OverridableError`, so that the editor is offered.
   - `tomledit` counts lines wrong after a `'''` string, so it only removes overrides.
+- [x] **Cleanup, after step 3.** Kaleb asked for common libraries and programs in place of
+  our own code. DESIGN.md lists what is used now, and what it does quietly.
+  - Hashing a FLAC without an MD5 needs `/dev/fd`, which was only tried on macOS.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.
-  - Replace the ID3v2 reader in `internal/kinds/music/id3.go` with `bogem/id3v2`, and
-    let TagLib handle pictures if its Go wrapper keeps them intact. A tag that
-    `bogem/id3v2` can't read, such as any ID3v2.2 one, is shown as "other ID3v2 data that
-    can't be listed". It skips some damaged frames without an error, so those can be lost
-    without being shown. Kaleb accepted that for having less code. Change DESIGN.md's
-    library table and its rule about showing every lost value in the same commit.
 - [ ] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
   library, then devices. Done when a random
   series of changes gives the same library as a new sync. Tests: `sync`, `fill`, `mp3`,

@@ -152,20 +152,20 @@ fetching anything.
 
 ```toml
 version = 1
-metadata = "musicbrainz:7e2d1c3a-..."
+metadata = 'musicbrainz:7e2d1c3a-...'
 fetched = 2026-12-24   # when these values were new
 
 [item]
-album = "Kind of Blue"
-albumartist = "Miles Davis"
-date = "1959-08-17"
+album = 'Kind of Blue'
+albumartist = 'Miles Davis'
+date = '1959-08-17'
 
-[file."1-03"]
-name = "03. Blue in Green.flac"
-hash = "flac-md5:60303ae22b998861bce3b28f33eec1be"
-metadata_id = "..."
-title = "Blue in Green"
-artist_credit = ["Miles Davis"]
+[file.'1-03']
+name = '03. Blue in Green.flac'
+hash = 'flac-md5:60303ae22b998861bce3b28f33eec1be'
+metadata_id = '...'
+title = 'Blue in Green'
+artist_credit = ['Miles Davis']
 disc = 1
 number = 3
 ```
@@ -361,7 +361,7 @@ override it:
 
 ```toml
 [item]   #= the whole item
-#= album = "Kind of Blue"   # from musicbrainz
+#= album = 'Kind of Blue'   # from musicbrainz
 #= genre = ""   # not set
 #= year is 1959, which is calculated
 ```
@@ -664,8 +664,13 @@ replaces.
   warning in the review. If a FLAC doesn't say how long it is, its samples are
   counted.
 - **Tags:** fields in the schema are written, and any other tag is removed. The
-  review shows every value that would be lost. That includes an ID3v2 tag in front
-  of a FLAC.
+  review shows what would be lost, including what an ID3v2 tag in front of a FLAC
+  holds. Some of it is only named:
+  - APE, ID3v1, and Lyrics3 tags are one line each, without their contents.
+  - An ID3v2 tag that `bogem/id3v2` can't read, such as an ID3v2.2 one, one with
+    an extended header, or an unsynchronized one, is "other ID3v2 data" that can't
+    be listed. Frames that it skips in a damaged tag aren't shown, and neither are
+    empty tags.
   - The number of discs is the release's, or the highest disc number if that is
     more, as after an override of a file's `disc`. An override of `discs` itself is
     used as it is, even if it is lower.
@@ -673,8 +678,11 @@ replaces.
     aren't shown as a change, and can't be overridden. For now that is only
     `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` in FLACs, which says which speakers the
     channels are for.
-- **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1 and APE tags are removed
-  like any other tag, and shown first.
+- **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1, APE, and Lyrics3 tags
+  are removed like any other tag, and shown first. Pictures are copied as they are.
+  One that TagLib can't copy that way, such as in an unsynchronized or compressed
+  frame, is an error. If TagLib sees none in a tag that can't be listed, the tag
+  is removed with whatever it holds.
 - **ReplayGain:** track and album gain and peak, exactly as `rsgain` prints them:
   ReplayGain 2, at -18 LUFS, with sample peaks, and without lowering a gain to
   prevent clipping. FLACs and MP3s get the same four tags, and any other
@@ -1016,32 +1024,43 @@ one function, so it can be replaced.
 
 | Job | Use |
 |---|---|
-| Tags | `go.senan.xyz/taglib`, which is TagLib as WebAssembly |
-| Listing what an ID3v2 tag would lose | Go, in the music kind, since `bogem/id3v2` can't read ID3v2.2 and drops frames without saying so |
+| Reading tags, and writing MP3 tags and pictures | `go.senan.xyz/taglib`, which is TagLib as WebAssembly |
+| Writing FLAC tags | `metaflac` |
+| A FLAC's header and raw comments | `mewkiz/flac` |
+| Listing what an ID3v2 tag would lose | `bogem/id3v2` |
 | Decoding, checking, and encoding FLAC | `flac` |
 | MP3 encoding, and decoding to check it | `lame` |
 | Loudness | `rsgain` |
 | Images | `image/jpeg`, `image/png`, and `golang.org/x/image/draw` |
-| Reading config | `pelletier/go-toml/v2` |
+| Reading and writing TOML | `pelletier/go-toml/v2` |
 | Editing overrides, keeping comments | `creachadair/tomledit` |
 | Templates | `nikolalohinski/gonja/v2` |
 | Renames that never replace a file, locks, filesystem types | `golang.org/x/sys/unix` |
 | File names | `anyascii/go`, `golang.org/x/text` |
+| Telling whether there is a terminal | `golang.org/x/term` |
 | HTTP, JSON, EPUB | the standard library |
 | EPUB to KEPUB *(later)* *(proposed)* | `kepubify` |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
 
 Some of these fail quietly, so Jeeves checks for it:
 
-- TagLib leaves frames it doesn't know, ID3v1, APE tags, and an ID3v2 tag in front of
-  a FLAC, and doesn't report them. It also adds an ID3v1 tag to MP3s. So a file is cut
-  down to its audio before tags are written, and the ID3v1 tag is cut off afterwards.
+- TagLib leaves frames it doesn't know, ID3v1, and APE tags, and doesn't report
+  them. It also adds an ID3v1 tag to MP3s. So an MP3 is cut down to its audio before
+  tags are written, and only the ID3v2 tag is kept afterwards.
+- TagLib ends a value at a NUL, so a FLAC with one is refused. It also changes the
+  bytes of a picture in a tag that wrongly says it is unsynchronized, so a picture
+  has to be in the MP3's tag exactly as TagLib reads it.
+- `metaflac` keeps an ID3v2 tag in front, so that is cut off first. It converts text
+  from the locale's charset unless told not to.
 - `rsgain` leaves out files that it can't read, and still succeeds. Every file needs a
   line in its output. It doesn't notice damage either, so FLACs are checked with
   `flac --test`.
 - `flac` makes a shorter file from a WAV that is cut, with only a warning. It runs
   with `--warnings-as-errors`.
-- `flac` keeps a missing MD5 missing when it encodes a FLAC again.
+- `flac` keeps a missing MD5 missing when it encodes a FLAC again. To hash one, it
+  is decoded and encoded to a temporary file, since it can't fill in the MD5 of
+  what goes to a pipe. The file loses its name before `flac` gets it, so a
+  stopped run leaves nothing behind.
 - `tomledit` accepts keys that are there twice, so `go-toml` reads the text first.
 
 ### Output

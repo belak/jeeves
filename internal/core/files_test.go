@@ -235,7 +235,7 @@ func TestWrittenStringsReadBackAsThemselves(t *testing.T) {
 	var out tomlWriter
 	out.table("file", odd)
 	out.value(odd, []any{odd, int64(-1), true})
-	s, err := parseSection("x", out.bytes())
+	s, err := parseSection("x", out.Bytes())
 	assert.NoError(t, err)
 	files, err := s.files()
 	assert.NoError(t, err)

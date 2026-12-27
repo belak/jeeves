@@ -60,8 +60,8 @@ func TestCache(t *testing.T) {
 	}
 
 	for _, damaged := range []string{
-		"nonsense", "[x]\nstat = 1\n", "",
-		"['a.mp3']\nstat = [1, 3, 0, 0, 0, 2]\nhash = 'nope'\n",
+		"nonsense", `{"x":{"stat":1}}`, "", "null",
+		`{"a.mp3":{"stat":[1,3,0,0,0,2],"hash":"nope"}}`,
 	} {
 		write(t, c.path("/item"), damaged)
 		_, ok = c.load("/item").get("a.mp3", stat)

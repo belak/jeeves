@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"strings"
 
-	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 // isTerminal says whether there is someone to ask.
 func (a *app) isTerminal() bool {
-	_, err := unix.IoctlGetTermios(int(a.stdin.Fd()), readTermios)
-	return err == nil
+	return term.IsTerminal(int(a.stdin.Fd()))
 }
 
 // readLine reads one line. It returns false if the input ended, and what was

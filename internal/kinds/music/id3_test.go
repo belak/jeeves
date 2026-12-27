@@ -9,22 +9,17 @@ import (
 )
 
 func syncBytes(n int) string {
-	return string(appendSyncsafe(nil, n))
+	return string([]byte{byte(n >> 21 & 127), byte(n >> 14 & 127),
+		byte(n >> 7 & 127), byte(n & 127)})
 }
 
-// id3Frames builds a frame of each version, with the given ID and body.
-func id3Frame2(id, body string) string {
-	n := len(body)
-	return id + string([]byte{byte(n >> 16), byte(n >> 8), byte(n)}) + body
-}
-
-func id3Frame3(id, flags, body string) string {
+func id3Frame3(id, body string) string {
 	size := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
-	return id + string(size) + flags + body
+	return id + string(size) + "\x00\x00" + body
 }
 
-func id3Frame4(id, flags, body string) string {
-	return id + syncBytes(len(body)) + flags + body
+func id3Frame4(id, body string) string {
+	return id + syncBytes(len(body)) + "\x00\x00" + body
 }
 
 func id3Tag2(version byte, flags byte, content string) []byte {
@@ -32,131 +27,96 @@ func id3Tag2(version byte, flags byte, content string) []byte {
 		syncBytes(len(content)) + content)
 }
 
-const noFlags = "\x00\x00"
-
-type decoded struct {
-	label, name string
-	values      []string
-}
-
-func decodeAll(t *testing.T, data []byte) []decoded {
-	t.Helper()
-	tag, size, err := parseID3v2(data)
-	assert.NoError(t, err)
-	assert.Equal(t, len(data), size)
-	var out []decoded
-	for _, frame := range tag.frames {
-		label, name, values, _ := frame.decode()
-		out = append(out, decoded{label, name, values})
-	}
-	return out
-}
-
-func TestID3v2Versions(t *testing.T) {
+func TestFramesThatTagLibDidNotReadAreListed(t *testing.T) {
 	t.Parallel()
-	// "é" in UTF-16 with each byte order, and two values.
-	utf16 := "\x01\xff\xfe\xe9\x00\x00\x00\xfe\xff\x00a"
-	extended3 := "\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00"
-	extended4 := "\x00\x00\x00\x06\x01\x00"
-	for name, c := range map[string]struct {
-		data []byte
-		want []decoded
-	}{
-		"2.2": {
-			id3Tag2(2, 0, id3Frame2("TT2", "\x00T")+
-				id3Frame2("TXX", "\x00MusicBrainz Album Id\x00x")+
-				id3Frame2("COM", "\x00eng\x00hi")+
-				id3Frame2("ZZZ", "?")+"\x00\x00\x00\x00"),
-			[]decoded{
-				{"TIT2", "TITLE", []string{"T"}},
-				{"TXXX MusicBrainz Album Id", "MUSICBRAINZ_ALBUMID",
-					[]string{"x"}},
-				{"COMM", "COMMENT", []string{"hi"}},
-				{"ZZZ", "", nil},
-			},
-		},
-		"2.3 with an extended header": {
-			id3Tag2(3, 0x40, extended3+
-				id3Frame3("TYER", noFlags, "\x001959")+
-				id3Frame3("TPE1", noFlags, utf16)+
-				id3Frame3("PRIV", noFlags, "o\x00d")),
-			[]decoded{
-				{"TYER", "DATE", []string{"1959"}},
-				{"TPE1", "ARTIST", []string{"é", "a"}},
-				{"PRIV", "", nil},
-			},
-		},
-		"2.3 unsynchronized": {
-			// Sizes count the bytes before 0 is put after 0xff.
-			id3Tag2(3, 0x80, "TIT2\x00\x00\x00\x03\x00\x00\x00\xff\x00\xe0"),
-			[]decoded{{"TIT2", "TITLE", []string{"ÿà"}}},
-		},
-		"2.4": {
-			id3Tag2(4, 0x40, extended4+
-				id3Frame4("TIT2", noFlags, "\x03a\x00b\x00")+
-				id3Frame4("TCOM", "\x00\x02", "\x00\xff\x00\xe0")+
-				id3Frame4("TALB", "\x00\x41", "g\x00\x00\x00\x02\x00A")+
-				id3Frame4("COMM", noFlags, "\x03engfoo\x00c")+
-				id3Frame4("USLT", noFlags, "\x03engLYRICS\x00la")+
-				id3Frame4("UFID", noFlags, "http://musicbrainz.org\x00id")+
-				id3Frame4("TIT3", "\x00\x08", "zipped")+
-				id3Frame4("TPE1", noFlags, "")+
-				id3Frame4("WXXX", noFlags, "\x03home\x00http://a")+
-				strings.Repeat("\x00", 20)),
-			[]decoded{
-				{"TIT2", "TITLE", []string{"a", "b"}},
-				{"TCOM", "COMPOSER", []string{"ÿà"}},
-				{"TALB", "ALBUM", []string{"A"}},
-				{"COMM foo", "COMMENT:FOO", []string{"c"}},
-				{"USLT LYRICS", "LYRICS", []string{"la"}},
-				{"UFID", "MUSICBRAINZ_TRACKID", []string{"id"}},
-				{"TIT3", "", nil},
-				{"WXXX home", "URL:HOME", []string{"http://a"}},
-			},
-		},
+	utf16 := func(s string) string {
+		out := "\xff\xfe"
+		for _, c := range s {
+			out += string([]byte{byte(c), byte(c >> 8)})
+		}
+		return out
+	}
+	nul := "\x00\x00"
+	v3 := id3Tag2(3, 0,
+		id3Frame3("TYER", "\x001959")+
+			id3Frame3("TDAT", "\x001708")+
+			id3Frame3("TPE1", "\x01"+utf16("é")+nul)+
+			id3Frame3("TXXX", "\x01"+utf16("MOOD")+nul+utf16("calm"))+
+			id3Frame3("COMM", "\x01eng"+utf16("")+nul+utf16("hi"))+
+			id3Frame3("USLT", "\x01eng"+utf16("")+nul+utf16("la"))+
+			id3Frame3("PRIV", "o\x00d")+
+			id3Frame3("UFID", "http://musicbrainz.org\x00id")+
+			id3Frame3("UFID", "other\x00id")+
+			id3Frame3("WOAR", "http://a"))
+	read := map[string][]string{
+		"DATE": {"1959-08-17"}, "ARTIST": {"é"}, "MOOD": {"calm"},
+		"COMMENT": {"hi"}, "LYRICS": {"la"}, "MUSICBRAINZ_TRACKID": {"id"},
+		"ARTISTWEBPAGE": {"http://a"},
+	}
+	assert.Equal(t, named{"PRIV": {dataValue}, "UFID": {dataValue}},
+		unlisted([][]byte{v3}, read))
+
+	// A value only counts as read as often as TagLib gave it.
+	v4 := id3Tag2(4, 0, id3Frame4("TPE1", "\x03A\x00A\x00"))
+	assert.Equal(t, named{"TPE1": {"A"}},
+		unlisted([][]byte{v4}, map[string][]string{"ARTIST": {"A"}}))
+
+	// TagLib turns a numbered genre into its name.
+	rock := map[string][]string{"GENRE": {"Rock"}}
+	for _, value := range []string{"(17)", "17", "(17)Rock"} {
+		tag := id3Tag2(3, 0, id3Frame3("TCON", "\x00"+value))
+		assert.Equal(t, named{}, unlisted([][]byte{tag}, rock), "%s", value)
+		assert.Equal(t, named{"TCON": {value}},
+			unlisted([][]byte{tag}, nil), "%s", value)
+	}
+
+	for name, tag := range map[string][]byte{
+		"2.2":             id3Tag2(2, 0, "TT2\x00\x00\x02\x00T"),
+		"extended header": id3Tag2(3, 0x40, "\x00\x00\x00\x06\x00\x00\x00\x00"),
+		"unsynchronized":  id3Tag2(3, 0x80, id3Frame3("TIT2", "\x00T")),
+		"a frame too big": id3Tag2(4, 0, "TIT2\x00\x00\x00\x7f\x00\x00x"),
 	} {
-		assert.Equal(t, c.want, decodeAll(t, c.data), "%s", name)
+		assert.Equal(t, named{unlistable: {"(can't be listed)"}},
+			unlisted([][]byte{tag}, nil), "%s", name)
 	}
 }
 
-func TestDamagedID3v2(t *testing.T) {
-	t.Parallel()
-	title := id3Frame4("TIT2", noFlags, "\x03abc")
-	for name, data := range map[string][]byte{
-		"cut off":      id3Tag2(4, 0, title)[:14],
-		"version":      id3Tag2(5, 0, title),
-		"frame size":   id3Tag2(4, 0, "TIT2\x00\x00\x00\x7f"+noFlags+"x"),
-		"size bytes":   id3Tag2(4, 0, "TIT2\x00\x00\x00\x80"+noFlags+"x"),
-		"frame ID":     id3Tag2(4, 0, title+"tit2\x00\x00\x00\x00\x00\x00"),
-		"padding":      id3Tag2(4, 0, title+"\x00\x00junk"),
-		"short header": id3Tag2(4, 0, title+"TIT2"),
-		"compressed":   id3Tag2(2, 0x40, "xxxx"),
-		"extended":     id3Tag2(3, 0x40, "\x00\x00\x01\x00"),
-	} {
-		_, _, err := parseID3v2(data)
-		assert.Error(t, err, "%s", name)
+// apeTag builds an APE tag with one item, whose footer says what size it has.
+func apeTag(header bool, size int) string {
+	part := func(flags uint32) string {
+		out := []byte("APETAGEX")
+		out = binary.LittleEndian.AppendUint32(out, 2000)
+		out = binary.LittleEndian.AppendUint32(out, uint32(size))
+		out = binary.LittleEndian.AppendUint32(out, 1)
+		out = binary.LittleEndian.AppendUint32(out, flags)
+		return string(append(out, make([]byte, 8)...))
 	}
+	item := "\x00\x00\x00\x00\x00\x00\x00\x00k\x00"
+	if !header {
+		return item + part(0)
+	}
+	return part(1<<31|1<<29) + item + part(1<<31)
 }
 
 func TestAudioLiesBetweenTheTags(t *testing.T) {
 	t.Parallel()
 	audio := "\xff\xfb\x01\x02\x03\x04\x05\x06"
 	id3v2 := string(id3Tag2(4, 0, "\x00\x00\x00\x00\x00"))
-	// A header, an empty item, and a footer.
-	ape := "APETAGEX\xd0\x07\x00\x00\x2a\x00\x00\x00\x01\x00\x00\x00"
-	header := ape + "\x00\x00\x00\xa0\x00\x00\x00\x00\x00\x00\x00\x00"
-	footer := ape + "\x00\x00\x00\x80\x00\x00\x00\x00\x00\x00\x00\x00"
-	items := "\x00\x00\x00\x00\x00\x00\x00\x00k\x00"
-	ape = header + items + footer
+	ape := apeTag(true, 10+32)
 	appended := "ID3\x04\x00\x10\x00\x00\x00\x00" +
 		"3DI\x04\x00\x10\x00\x00\x00\x00"
 	id3v1 := "TAG" + strings.Repeat("\x00", 125)
+	enhanced := "TAG+" + strings.Repeat("\x00", 223)
+	lyrics := "LYRICSBEGINla000013LYRICS200"
 
 	for _, c := range []struct{ before, after string }{
 		{"", ""},
 		{id3v2, ""},
 		{id3v2 + id3v2, id3v1},
 		{id3v2, ape + id3v1},
+		{"", apeTag(false, 10+32)},
+		{"", lyrics + id3v1},
+		{"", enhanced + id3v1},
 		{"", appended},
 		{"", appended + ape},
 	} {
@@ -170,35 +130,17 @@ func TestAudioLiesBetweenTheTags(t *testing.T) {
 		"",
 		id3v2,
 		id3v2[:12],
+		"ID3",
 		"\x00\x00" + audio,
-		audio + footer,
+		audio + ape[len(ape)-32:], // its header is missing
+		// A footer that claims some of the audio, or too little.
+		audio + apeTag(false, 10+32+4),
+		audio + apeTag(false, 8+32),
+		audio + apeTag(true, 1000),
+		audio + "LYRICS200",
 		audio + "3DI\x04\x00\x10\x00\x00\x00\x7f",
 	} {
 		_, err := splitMP3([]byte(bad))
 		assert.Error(t, err, "%q", bad)
-	}
-}
-
-func TestUnclearUnsynchronizationIsRefused(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		body string
-		want string // empty if it is refused
-	}{
-		{"done", "a\xff\x00\x00b\xff\x00\xe0c", "a\xff\x00b\xff\xe0c"},
-		{"done at the end", "a\xff\x00", "a\xff"},
-		{"not done", "a\xff\xe0b\xff\x00c", "a\xff\xe0b\xff\x00c"},
-		{"unclear", "a\xff\x00b", ""},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			frame := id3Frame{id: "APIC", body: []byte(test.body)}
-			err := frame.synchronize(-1)
-			if test.want == "" {
-				assert.Error(t, err)
-				return
-			}
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, string(frame.body))
-		})
 	}
 }

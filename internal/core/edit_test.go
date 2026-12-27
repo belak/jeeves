@@ -48,7 +48,7 @@ func TestReferencesGoBelowTheirTable(t *testing.T) {
 	assert.Equal(t, "[file.\"1-01\"]\n#= title = \"One\"   # from x\n"+
 		"composer = \"X\"\n"+
 		"#=\n[item]   #= the whole item\n#= genre = \"\"   # not set\n"+
-		"#=\n[file.\"1-02\"]   #= Two #\n#= title = \"Two\"   # from x\n", got)
+		"#=\n[file.'1-02']   #= Two #\n#= title = \"Two\"   # from x\n", got)
 }
 
 func TestAUsedTableIsKept(t *testing.T) {
@@ -61,7 +61,7 @@ func TestAUsedTableIsKept(t *testing.T) {
 	got, err := removeReferences([]byte(saved))
 	assert.NoError(t, err)
 	assert.Equal(t, "[item]   # the whole item\ngenre = \"Jazz\"\n\n"+
-		"[file.\"1-02\"]   # Two #\ntitle = \"2\"\n", string(got))
+		"[file.'1-02']   # Two #\ntitle = \"2\"\n", string(got))
 }
 
 func TestRemovingKeepsTheRest(t *testing.T) {

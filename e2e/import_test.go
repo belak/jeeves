@@ -109,10 +109,10 @@ func TestARipBecomesASettledItem(t *testing.T) {
 
 	lock := l.read(target + "/.jeeves/lock.toml")
 	for _, line := range []string{
-		`metadata = "musicbrainz:` + releaseID + `"`,
-		`metadata_id = "rt-2"`,
-		`artist_credit = ["The Band", " feat. ", "Guest"]`,
-		`[file."2-01"]`,
+		`metadata = 'musicbrainz:` + releaseID + `'`,
+		`metadata_id = 'rt-2'`,
+		`artist_credit = ['The Band', ' feat. ', 'Guest']`,
+		`[file.'2-01']`,
 	} {
 		assert.Contains(t, lock, line+"\n")
 	}
@@ -331,7 +331,7 @@ func TestAnMP3IsCopiedAsItIs(t *testing.T) {
 	assertBare(t, l, path+"/01. First.mp3", hash)
 	assert.SliceContains(t,
 		l.taglib("tags", path+"/01. First.mp3"), "TITLE=First")
-	assert.Contains(t, l.read(path+"/.jeeves/lock.toml"), `hash = "`+hash+`"`)
+	assert.Contains(t, l.read(path+"/.jeeves/lock.toml"), `hash = '`+hash+`'`)
 }
 
 func TestKeptTagsBecomeOverrides(t *testing.T) {
@@ -351,13 +351,13 @@ func TestKeptTagsBecomeOverrides(t *testing.T) {
 	l.assertSettled()
 	assert.Equal(t, 0, len(s.requests()))
 
-	assert.Equal(t, "[item]\nalbum = \"Demo\"\nalbumartist = \"Me\"\n"+
-		"genre = \"Noise\"\nartist = \"Me\"\ndisc = 1\n\n"+
-		"[file.\"1-01\"]\ntitle = \"One\"\nnumber = 1\n\n"+
-		"[file.\"1-02\"]\ntitle = \"Two\"\nnumber = 2\n",
+	assert.Equal(t, "[item]\nalbum = 'Demo'\nalbumartist = 'Me'\n"+
+		"genre = 'Noise'\nartist = 'Me'\ndisc = 1\n\n"+
+		"[file.'1-01']\ntitle = 'One'\nnumber = 1\n\n"+
+		"[file.'1-02']\ntitle = 'Two'\nnumber = 2\n",
 		l.read("Me/Demo/.jeeves/overrides.toml"))
 	lock := l.read("Me/Demo/.jeeves/lock.toml")
-	assert.Contains(t, lock, "metadata = \"none\"\n")
+	assert.Contains(t, lock, "metadata = 'none'\n")
 	assert.NotContains(t, lock, "fetched")
 
 	// There is nothing to fetch, and it can be given a release later.
@@ -392,10 +392,10 @@ func TestKeptTagsWithSeveralValues(t *testing.T) {
 		assert.Contains(t, out, shown)
 	}
 	l.assertSettled()
-	assert.Equal(t, "[item]\nalbum = \"Demo\"\nalbumartist = \"Me\"\n"+
-		"albumartist_sort = \"Me, Sorted\"\ngenre = \"Noise\"\n"+
-		"compilation = true\nartist = \"Me\"\ndisc = 1\n\n"+
-		"[file.\"1-03\"]\ntitle = \"One\"\nnumber = 3\n",
+	assert.Equal(t, "[item]\nalbum = 'Demo'\nalbumartist = 'Me'\n"+
+		"albumartist_sort = 'Me, Sorted'\ngenre = 'Noise'\n"+
+		"compilation = true\nartist = 'Me'\ndisc = 1\n\n"+
+		"[file.'1-03']\ntitle = 'One'\nnumber = 3\n",
 		l.read("Me/Demo/.jeeves/overrides.toml"))
 }
 
@@ -406,7 +406,7 @@ func TestThePromptCanKeepTheTags(t *testing.T) {
 		[]tag{{"ALBUM", "Demo"}, {"ALBUMARTIST", "Me"}})
 	out := s.typed(l, "", "TAGS\ny\n", "import", "../rip")
 	assert.Contains(t, l.read("Me/Demo/.jeeves/lock.toml"),
-		"metadata = \"none\"\n", "%s", out)
+		"metadata = 'none'\n", "%s", out)
 	l.assertSettled()
 }
 

@@ -112,7 +112,7 @@ func (r reference) heading() string {
 	if len(r.key) == 1 {
 		return "[" + r.key[0] + "]"
 	}
-	return "[" + r.key[0] + "." + tomlString(r.key[1]) + "]"
+	return "[" + r.key[0] + "." + tomlValue(r.key[1]) + "]"
 }
 
 // annotate adds what every field is to the overrides, which have to be valid.

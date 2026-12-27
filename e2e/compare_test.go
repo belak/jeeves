@@ -269,7 +269,8 @@ func TestUnreadableTagIsAnError(t *testing.T) {
 	assert.Contains(t, l.fails(album), "01. So What.flac: ")
 }
 
-// TagLib leaves out empty comments, which mustn't look like damage.
+// TagLib leaves out empty comments, which mustn't look like damage, and they
+// aren't listed.
 func TestEmptyComments(t *testing.T) {
 	t.Parallel()
 	l := settled(t)
@@ -283,12 +284,10 @@ func TestEmptyComments(t *testing.T) {
 	set("01. So What.flac", "MOOD=", "GENRE=", "TITLE=")
 	set("02. Blue in Green.flac", "MOOD=", "MOOD=y", "COMMENT=")
 	assert.Equal(t, album+`
-  1-01 MOOD:
-    - 
   1-02 MOOD:
     - y
 
-2 changes
+1 change
 
 `, l.ok(album))
 }
@@ -318,7 +317,7 @@ func TestID3v2TagInFrontOfAFlac(t *testing.T) {
 	path := album + "/01. So What.flac"
 	l.write(path, id3v2()+l.read(path))
 	screen := l.ok(album)
-	assert.Contains(t, screen, "  1-01 ID3v2 TITLE:\n    - Other\n")
+	assert.Contains(t, screen, "  1-01 ID3v2 TIT2:\n    - Other\n")
 	assert.Contains(t, screen, "\n1 change\n")
 	assert.NotContains(t, screen, " title:")
 }

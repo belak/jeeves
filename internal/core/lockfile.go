@@ -3,12 +3,10 @@ package core
 import (
 	"bytes"
 	"fmt"
-	"maps"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
-	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // lockFile is an item's lock.toml with every value as written, so that one
@@ -85,86 +83,33 @@ func (l *lockFile) encode(schema *Schema) []byte {
 		}
 		fields(file.table)
 	}
-	return out.bytes()
+	return out.Bytes()
 }
 
-// tomlWriter writes the few kinds of values that Jeeves's own files hold.
-type tomlWriter struct{ buffer bytes.Buffer }
+// tomlWriter writes Jeeves's own files a value at a time, which keeps them in
+// order.
+type tomlWriter struct{ bytes.Buffer }
 
-func (w *tomlWriter) bytes() []byte { return w.buffer.Bytes() }
-
-func (w *tomlWriter) table(names ...string) {
-	quoted := make([]string, len(names))
-	for i, name := range names {
-		quoted[i] = tomlKey(name)
-		// A file's key is always quoted, as DESIGN.md shows them.
-		if i > 0 {
-			quoted[i] = tomlString(name)
-		}
+// table starts a table, such as [file.'1-01'].
+func (w *tomlWriter) table(name string, key ...string) {
+	for _, k := range key {
+		name += "." + tomlValue(k)
 	}
-	fmt.Fprintf(&w.buffer, "\n[%s]\n", strings.Join(quoted, "."))
+	fmt.Fprintf(w, "\n[%s]\n", name)
 }
 
 func (w *tomlWriter) value(key string, value any) {
-	fmt.Fprintf(&w.buffer, "%s = %s\n", tomlKey(key), tomlValue(value))
-}
-
-func tomlKey(key string) string {
-	bare := key != "" && strings.Trim(key, "abcdefghijklmnopqrstuvwxyz"+
-		"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == ""
-	if bare {
-		return key
+	encoder := toml.NewEncoder(w)
+	encoder.SetTablesInline(true)
+	// Only a value of a type that decoding never gives can't be encoded.
+	if err := encoder.Encode(map[string]any{key: value}); err != nil {
+		panic(err)
 	}
-	return tomlString(key)
 }
 
-func tomlString(s string) string {
-	var out strings.Builder
-	out.WriteByte('"')
-	for _, c := range s {
-		switch {
-		case c == '"' || c == '\\':
-			out.WriteRune('\\')
-			out.WriteRune(c)
-		case c == '\n':
-			out.WriteString(`\n`)
-		case c == '\t':
-			out.WriteString(`\t`)
-		case c < ' ' || c == 0x7f:
-			fmt.Fprintf(&out, `\u%04X`, c)
-		default:
-			out.WriteRune(c)
-		}
-	}
-	out.WriteByte('"')
-	return out.String()
-}
-
-// tomlValue writes a value as go-toml decodes it.
+// tomlValue writes a value on one line.
 func tomlValue(value any) string {
-	switch v := value.(type) {
-	case string:
-		return tomlString(v)
-	case int64:
-		return strconv.FormatInt(v, 10)
-	case bool:
-		return strconv.FormatBool(v)
-	case []any:
-		items := make([]string, len(v))
-		for i, item := range v {
-			items[i] = tomlValue(item)
-		}
-		return "[" + strings.Join(items, ", ") + "]"
-	case map[string]any:
-		var pairs []string
-		for _, key := range slices.Sorted(maps.Keys(v)) {
-			pairs = append(pairs, tomlKey(key)+" = "+tomlValue(v[key]))
-		}
-		return "{" + strings.Join(pairs, ", ") + "}"
-	case time.Time:
-		return v.Format(time.RFC3339Nano)
-	case fmt.Stringer: // go-toml's local dates and times
-		return v.String()
-	}
-	panic(fmt.Sprintf("unknown TOML value: %T", value))
+	var out tomlWriter
+	out.value("v", value)
+	return strings.TrimSuffix(strings.TrimPrefix(out.String(), "v = "), "\n")
 }

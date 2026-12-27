@@ -5,13 +5,11 @@ package core
 
 import (
 	"crypto/md5"
+	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 type cache struct {
@@ -19,8 +17,8 @@ type cache struct {
 }
 
 type cacheEntry struct {
-	Stat []int64 `toml:"stat"`
-	Hash string  `toml:"hash"`
+	Stat []int64 `json:"stat"`
+	Hash string  `json:"hash"`
 }
 
 // userCache is in $XDG_CACHE_HOME or ~/.cache.
@@ -73,7 +71,7 @@ func cacheIn(dir string) cache {
 
 // path is the file for an item, by the absolute path of its folder.
 func (c cache) path(item string) string {
-	name := fmt.Sprintf("%x.toml", md5.Sum([]byte(item)))
+	name := fmt.Sprintf("%x.json", md5.Sum([]byte(item)))
 	return filepath.Join(c.dir, "hashes", name)
 }
 
@@ -91,7 +89,7 @@ func (c cache) load(item string) entries {
 		return entries{}
 	}
 	var out entries
-	if toml.Unmarshal(text, &out) != nil || out == nil {
+	if json.Unmarshal(text, &out) != nil || out == nil {
 		return entries{}
 	}
 	return out
@@ -116,15 +114,9 @@ func (c cache) save(item string, files entries) {
 	if c.dir == "" || len(files) == 0 {
 		return
 	}
-	var out tomlWriter
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		out.table(name)
-		var numbers []any
-		for _, n := range files[name].Stat {
-			numbers = append(numbers, n)
-		}
-		out.value("stat", numbers)
-		out.value("hash", files[name].Hash)
+	out, err := json.Marshal(files)
+	if err != nil {
+		return
 	}
 	path := c.path(item)
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
@@ -136,7 +128,7 @@ func (c cache) save(item string, files entries) {
 	}
 	// Gone already after the rename.
 	defer func() { _ = os.Remove(staged.Name()) }()
-	_, err = staged.Write(out.bytes())
+	_, err = staged.Write(out)
 	if staged.Close() == nil && err == nil {
 		_ = os.Rename(staged.Name(), path)
 	}

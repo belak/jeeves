@@ -40,8 +40,9 @@ func frame(id string, version, size int, flags, body string) string {
 	return id + encoded + flags + body
 }
 
-// Unsynchronization is undone only where the bytes can have had it done.
-func TestUnsynchronizedPictures(t *testing.T) {
+// TagLib would change the bytes of a picture in an unsynchronized tag, or in
+// one that says it is and isn't.
+func TestUnsynchronizedPicturesAreRefused(t *testing.T) {
 	t.Parallel()
 	// As a JPEG, with the stuffing and markers that look like it was done.
 	jpeg := "\xff\xd8\xff\xe0 a\xff\x00b\xff\x00\x00c\xff\xd9"
@@ -71,47 +72,9 @@ func TestUnsynchronizedPictures(t *testing.T) {
 	} {
 		l := bonus(t)
 		l.write(bonusPath, tag+l.read(bonusPath))
-		l.fix(".")
-		assert.Equal(t, []string{fmt.Sprintf(
-			"Back Cover, image/jpeg, back, %x", md5.Sum([]byte(jpeg))),
-		}, l.taglib("covers", fixedBonus), "%s", name)
-	}
-
-	// The length says it was done, and the bytes that it wasn't.
-	l := bonus(t)
-	odd := "\xff\xe0\xff\x00x"
-	l.write(bonusPath, rawTag(4, 0, frame("PRIV", 4, len(odd)+4, "\x00\x03",
-		syncsafe(len(odd)-1)+odd))+l.read(bonusPath))
-	assert.Contains(t, l.fails("in"), "unsynchroni")
-}
-
-// A frame that isn't as it should be still has what it holds listed.
-func TestCommentsWithoutTextAreListed(t *testing.T) {
-	t.Parallel()
-	for version, ids := range map[int][2]string{
-		2: {"COM", "ULT"}, 3: {"COMM", "USLT"}, 4: {"COMM", "USLT"},
-	} {
-		tag := id3Tag(version,
-			[2]string{ids[0], "\x00engunended"},
-			[2]string{ids[1], "\x00engdescribed\x00"},
-		)
-		want := []string{
-			"COMM:\n    - unended\n", "USLT:\n    - described\n",
-		}
-		l := bonus(t)
-		l.write(bonusPath, tag+l.read(bonusPath))
-		screen := l.ok("in")
-		for _, line := range want {
-			assert.Contains(t, screen, line, "2.%d", version)
-		}
-		l.fix(".")
-
-		flac := settled(t)
-		flac.write(first, tag+flac.read(first))
-		screen = flac.ok(album)
-		for _, line := range want {
-			assert.Contains(t, screen, "ID3v2 "+line, "2.%d", version)
-		}
+		before := l.read(bonusPath)
+		assert.Contains(t, l.yesFails(), "a picture that can't be kept", "%s", name)
+		assert.Equal(t, before, l.read(bonusPath), "%s", name)
 	}
 }
 
@@ -181,9 +144,6 @@ func TestWhatIsWrongWithAnMP3IsSaid(t *testing.T) {
 		"100 bytes between its tags and the first MPEG frame": func(a string) string {
 			return id3Tag(4) + strings.Repeat("\x00", 100) + a
 		},
-		"frame TIT2: its size is 127, but only 1 bytes are left": func(a string) string {
-			return rawTag(4, 0, "TIT2\x00\x00\x00\x7f\x00\x00x") + a
-		},
 	} {
 		l := bonus(t)
 		l.write(bonusPath, content(l.read(bonusPath)))
@@ -241,16 +201,32 @@ func TestPicturesThatCannotBeKeptAreSaidAtOnce(t *testing.T) {
 	t.Parallel()
 	for name, tag := range map[string]string{
 		"compressed": rawTag(4, 0, frame("APIC", 4, 8, "\x00\x08", "zzzzzzzz")),
-		"GIF":        id3Tag(2, [2]string{"PIC", "\x00GIF\x03\x00gif"}),
 	} {
 		l := bonus(t)
 		l.write(bonusPath, tag+l.read(bonusPath))
 		assert.Contains(t, l.fails("in"), "a picture that can't be kept", "%s", name)
 	}
+
 	l := settled(t)
 	content := l.read(first)
 	l.write(first, content[:42]+"\x06\x00\x00\x02no"+content[42:])
 	assert.Contains(t, l.fails(album), "a picture that can't be kept")
+}
+
+// Text that holds the ID of a picture frame isn't taken for one.
+func TestTextThatLooksLikeAPicture(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"CAPICUA", "EPIC", "EPIC\x00", "APIC"} {
+		l := bonus(t)
+		l.edit("in/.jeeves/lock.toml", `["Miles Davis"]`,
+			`["`+strings.TrimRight(value, "\x00")+`"]`, 1)
+		body := "\x03" + value
+		tag := rawTag(4, 0, frame("TPE1", 4, len(body), "\x00\x00", body)+
+			strings.Repeat("\x00", 16))
+		l.write(bonusPath, tag+l.read(bonusPath))
+		l.ok("in")
+		l.fix(".")
+	}
 }
 
 func TestTwoTagsOfAKind(t *testing.T) {
@@ -261,7 +237,7 @@ func TestTwoTagsOfAKind(t *testing.T) {
 	l := bonus(t)
 	audio := l.read(bonusPath)
 	l.write(bonusPath, audio+id3v1("one")+id3v1("two"))
-	assert.Contains(t, l.ok("in"), "ID3v1 title:\n    - two\n    - one\n")
+	assert.Contains(t, l.ok("in"), "ID3v1 tag:\n    - (data)\n")
 	l.fix(".")
 
 	flac := settled(t)
@@ -271,8 +247,8 @@ func TestTwoTagsOfAKind(t *testing.T) {
 		id3v1("three")+id3v1("four"))
 	screen := flac.ok(album)
 	for _, want := range []string{
-		"ID3v2 TITLE:\n    - one\n    - two\n",
-		"ID3v1 title:\n    - four\n    - three\n",
+		"ID3v2 TIT2:\n    - one\n    - two\n",
+		"ID3v1 tag:\n    - (data)\n",
 	} {
 		assert.Contains(t, screen, want)
 	}
@@ -295,8 +271,8 @@ func TestLyrics3AndEnhancedTagsAreRemoved(t *testing.T) {
 		lyrics3("LYR00002la")+plus+id3v1)
 	screen := l.ok("in")
 	for _, want := range []string{
-		"APE MOOD:\n    - calm\n", "Lyrics3:\n    - (data)\n",
-		"TAG+:\n    - (data)\n",
+		"APE tag:\n    - (data)\n", "Lyrics3 tag:\n    - (data)\n",
+		"TAG+ tag:\n    - (data)\n",
 	} {
 		assert.Contains(t, screen, want)
 	}
@@ -309,7 +285,7 @@ func TestLyrics3AndEnhancedTagsAreRemoved(t *testing.T) {
 	assert.Contains(t, other.fails("in"), "its Lyrics3 tag is damaged")
 }
 
-func TestLanguagesOfSeveralCommentsAreShown(t *testing.T) {
+func TestSeveralCommentsAreShown(t *testing.T) {
 	t.Parallel()
 	tag := id3Tag(4,
 		[2]string{"COMM", "\x03eng\x00hello"},
@@ -321,19 +297,22 @@ func TestLanguagesOfSeveralCommentsAreShown(t *testing.T) {
 	l.write(bonusPath, tag+l.read(bonusPath))
 	screen := l.ok("in")
 	for _, want := range []string{
-		"COMM (deu):\n    - hallo\n", "COMM (eng):\n    - hello\n",
-		"COMM name (fra):\n    - salut\n",
+		"comment:\n    - hello\n    - hallo\n", "COMMENT:NAME:\n    - salut\n",
+		"lyrics:\n    - la\n",
 	} {
 		assert.Contains(t, screen, want)
 	}
-	// One that is the only one needs no language.
-	assert.NotContains(t, screen, "USLT")
-	assert.NotContains(t, screen, "COMMENT:NAME")
 	l.fix(".")
 
 	flac := settled(t)
 	flac.write(first, tag+flac.read(first))
-	assert.Contains(t, flac.ok(album), "ID3v2 COMMENT (deu):\n    - hallo\n")
+	screen = flac.ok(album)
+	for _, want := range []string{
+		"ID3v2 COMM:\n    - hello\n    - hallo\n",
+		"ID3v2 COMM name:\n    - salut\n", "ID3v2 USLT:\n    - la\n",
+	} {
+		assert.Contains(t, screen, want)
+	}
 }
 
 func TestADamagedFlacWithoutAnMD5(t *testing.T) {
@@ -357,8 +336,8 @@ func TestAnID3v23ExtendedHeader(t *testing.T) {
 	extended := "\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00"
 	l.write(bonusPath, rawTag(3, 0x40, extended+
 		frame("TIT2", 3, len(title), "\x00\x00", title))+l.read(bonusPath))
-	// TagLib can't read past one, so the value is listed by its frame.
-	assert.Contains(t, l.ok("in"), "TIT2:\n    - Old\n")
+	// TagLib can't read past one, and its frames aren't listed.
+	assert.Contains(t, l.ok("in"), "other ID3v2 data:\n    - (can't be listed)\n")
 	l.fix(".")
 	assert.Equal(t, bonusTags(), l.taglib("get", fixedBonus))
 }
