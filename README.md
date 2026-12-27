@@ -135,8 +135,8 @@ media. Run them with `just test ./e2e` or `go test -tags testhooks ./e2e`.
 They use local servers for MusicBrainz and the Cover Art Archive.
 
 With `-short`, the recovery tests interrupt a command at a few points instead
-of at every one, and the randomized test runs one seed. Run the full suite
-before committing.
+of at every one, the randomized test runs one seed, and nothing waits for the
+disk to empty its cache. Run the full suite before committing.
 
 ## License
 

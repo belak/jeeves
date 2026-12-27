@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/binary"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
@@ -33,6 +35,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == cliMode {
 		os.Exit(cli.Run(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	flag.Parse()
 	os.Exit(runMain(m))
 }
 
@@ -53,6 +56,15 @@ func runMain(m *testing.M) int {
 		"JEEVES_MUSICBRAINZ_URL", "JEEVES_COVERART_URL",
 	} {
 		if err := os.Setenv(name, dead); err != nil {
+			panic(err)
+		}
+	}
+
+	// Emptying the disk's own cache is most of the time a run takes. A short one
+	// flushes as on a disk that can't, except where a test sets this itself.
+	if testing.Short() {
+		err := os.Setenv("JEEVES_FAIL_AT", fmt.Sprintf("1:%d", syscall.ENOTSUP))
+		if err != nil {
 			panic(err)
 		}
 	}
