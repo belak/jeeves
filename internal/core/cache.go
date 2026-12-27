@@ -1,7 +1,7 @@
 package core
 
-// Remembers the hashes that are slow to calculate. Losing it, or damage to it,
-// only costs time.
+// Remembers hashes and measurements that are slow to calculate. Losing them,
+// or damage to them, only costs time.
 
 import (
 	"crypto/md5"
@@ -114,11 +114,16 @@ func (c cache) save(item string, files entries) {
 	if c.dir == "" || len(files) == 0 {
 		return
 	}
-	out, err := json.Marshal(files)
+	writeCache(c.path(item), files)
+}
+
+// writeCache replaces a file of the cache in one step. Failing to is no reason
+// to stop.
+func writeCache(path string, content any) {
+	out, err := json.Marshal(content)
 	if err != nil {
 		return
 	}
-	path := c.path(item)
 	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}
@@ -131,6 +136,33 @@ func (c cache) save(item string, files entries) {
 	_, err = staged.Write(out)
 	if staged.Close() == nil && err == nil {
 		_ = os.Rename(staged.Name(), path)
+	}
+}
+
+func (c cache) measuredPath(key string) string {
+	return filepath.Join(c.dir, "measured", key+".json")
+}
+
+// loadMeasured returns the cached measurements, which are nil if they can't be
+// read.
+func (c cache) loadMeasured(key string) []Measurement {
+	if c.dir == "" {
+		return nil
+	}
+	text, err := os.ReadFile(c.measuredPath(key))
+	if err != nil {
+		return nil
+	}
+	var out []Measurement
+	if json.Unmarshal(text, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func (c cache) saveMeasured(key string, found []Measurement) {
+	if c.dir != "" {
+		writeCache(c.measuredPath(key), found)
 	}
 }
 

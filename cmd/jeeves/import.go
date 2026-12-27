@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dustin/go-humanize"
+
 	"github.com/belak/jeeves/internal/core"
 )
 
@@ -17,6 +19,7 @@ func (a *app) importItem(o options) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	library.Progress = a.progress.show
 	source, err := library.Source()
 	if err != nil {
 		return false, err
@@ -121,6 +124,7 @@ func (a *app) review(
 	asking := !o.dryRun && !o.yes && a.isTerminal()
 	for {
 		plan, err := draft.Plan()
+		a.progress.clear()
 		var overridable *core.OverridableError
 		switch {
 		case errors.As(err, &overridable) && asking:
@@ -157,11 +161,16 @@ func (a *app) review(
 			return true, nil
 		}
 		item, err := plan.Run()
+		a.progress.clear()
 		if err != nil {
 			return false, a.keepEdits(draft, err)
 		}
 		a.discard()
 		fmt.Fprintf(a.stdout, "imported %s\n", core.Escape(item))
+		if plan.Saved > 0 {
+			fmt.Fprintf(a.stdout, "saved %s\n",
+				humanize.Bytes(uint64(plan.Saved)))
+		}
 		return true, nil
 	}
 }
@@ -267,4 +276,13 @@ func (a *app) show(o options, library *core.Library, plan *core.Import) {
 	}
 	fmt.Fprintln(a.stdout, core.Render(
 		library.Kind.Schema(), plan.Target, plan.Changes, o.all))
+	a.encodes(plan.Converted, "converted to FLAC")
+	a.encodes(plan.Compressed, "recompressed")
+}
+
+// encodes says how many files an import will encode, and how.
+func (a *app) encodes(files int, how string) {
+	if files > 0 {
+		fmt.Fprintf(a.stdout, "%s will be %s\n", core.Count(files, "file"), how)
+	}
 }

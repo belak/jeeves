@@ -21,9 +21,15 @@ var (
 	_ core.Normalizer = Kind{}
 	_ core.Writer     = Kind{}
 	_ core.Source     = Kind{}
+	_ core.Completer  = Kind{}
+	_ core.Converter  = Kind{}
 )
 
-const featuredArtists = "featured_artists"
+const (
+	featuredArtists = "featured_artists"
+	gain            = "gain"
+	trackGain       = "track"
+)
 
 var schema = &core.Schema{
 	Fields: []core.FieldDef{
@@ -67,11 +73,11 @@ var schema = &core.Schema{
 		{Name: "track_peak", Scope: core.ScopeFile, Role: core.RoleMeasured,
 			Detail: true},
 	},
-	// art and gain are accepted, but nothing uses them yet.
+	// art is accepted, but nothing uses it yet.
 	Settings: []core.Setting{
 		{Name: featuredArtists, Choices: []string{"artist", "title", "none"}},
 		{Name: "art", Choices: []string{"album", "track"}},
-		{Name: "gain", Choices: []string{"album", "track"}},
+		{Name: gain, Choices: []string{"album", trackGain}},
 	},
 }
 
@@ -85,10 +91,11 @@ func extension(path string) string {
 	return strings.ToLower(filepath.Ext(path))
 }
 
-// IsMedia says whether a file is a FLAC or MP3, by its name.
+// IsMedia says whether a file is a FLAC or MP3, or a WAV or AIFF that import
+// converts, by its name.
 func (Kind) IsMedia(name string) bool {
 	ext := extension(name)
-	return ext == ".flac" || ext == ".mp3"
+	return ext == ".flac" || ext == ".mp3" || pcmType(name) != ""
 }
 
 // Read reads a file's tags, and the audio MD5 if a FLAC's header has it.
@@ -99,16 +106,23 @@ func (Kind) Read(path string) (core.FileData, error) {
 	case ".mp3":
 		return readMP3(path)
 	}
+	if pcmType(path) != "" {
+		return readPCM(path)
+	}
 	return core.FileData{}, errors.New("not a FLAC or MP3 file")
 }
 
-// Hash returns the MD5 of a FLAC's samples or an MP3's audio frames.
+// Hash returns the MD5 of a FLAC's samples or an MP3's audio frames, and the
+// SHA-256 of all of a WAV or AIFF.
 func (Kind) Hash(path string) (core.ContentHash, error) {
 	switch extension(path) {
 	case ".flac":
 		return hashFLAC(path)
 	case ".mp3":
 		return hashMP3(path)
+	}
+	if pcmType(path) != "" {
+		return hashPCM(path)
 	}
 	return "", errors.New("not a FLAC or MP3 file")
 }

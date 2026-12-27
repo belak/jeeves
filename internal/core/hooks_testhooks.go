@@ -7,16 +7,17 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-var crashes, flushes int
+var crashes, flushes atomic.Int64
 
 // crashPoint kills the process at the nth call, for JEEVES_CRASH_AT=n.
 func crashPoint() {
-	crashes++
-	if os.Getenv("JEEVES_CRASH_AT") == strconv.Itoa(crashes) {
+	n := crashes.Add(1)
+	if os.Getenv("JEEVES_CRASH_AT") == strconv.FormatInt(n, 10) {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		// Not select {}, which Go can report as a deadlock first.
 		for {
@@ -41,11 +42,11 @@ func runPoint(point, path string) {
 
 // failPoint fails from the nth call on, for JEEVES_FAIL_AT=n:errno.
 func failPoint() error {
-	flushes++
+	flushed := flushes.Add(1)
 	at, number, ok := strings.Cut(os.Getenv("JEEVES_FAIL_AT"), ":")
 	n, err := strconv.Atoi(at)
 	code, codeErr := strconv.Atoi(number)
-	if ok && err == nil && codeErr == nil && flushes >= n {
+	if ok && err == nil && codeErr == nil && flushed >= int64(n) {
 		return syscall.Errno(code)
 	}
 	return nil

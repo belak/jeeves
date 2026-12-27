@@ -12,7 +12,10 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -69,6 +72,12 @@ type Import struct {
 	order     []int
 	overrides []byte
 	desired   Item
+	found     []Measurement // of the files, in the order of desired's
+
+	// Converted and Compressed count the files that Run will encode.
+	Converted, Compressed int
+	// Saved is how many bytes smaller Run made those, if at all.
+	Saved int64
 }
 
 // Match drafts the import of an input as an entry of the metadata source.
@@ -192,7 +201,8 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 func (d *Draft) add(file int, key FileKey, id string, fields Fields) {
 	table := tomlFields(fields)
 	// The real name and hash are those of the copy.
-	table["name"] = string(key) + extension(d.input.files[file].Name)
+	_, ext := d.library.conversion(d.input.files[file].Name)
+	table["name"] = string(key) + ext
 	table["hash"] = "none:00"
 	if id != "" {
 		table["metadata_id"] = id
@@ -339,14 +349,26 @@ func (d *Draft) Plan() (*Import, error) {
 			Extra:  d.input.media[file].extra,
 		})
 	}
-	keepMeasured(schema, &current, &desired)
+	var audio, paths []string
+	for _, file := range d.order {
+		media := d.input.media[file]
+		audio = append(audio, sounds(media.hash, media.shape))
+		paths = append(paths, d.input.path(d.input.files[file].Name))
+	}
+	err = l.complete(&desired, d.input.dir, audio, paths,
+		schema.settings(l.normalize, o.normalize))
+	if err != nil {
+		return nil, err
+	}
 
 	var warnings []string
 	for _, name := range d.input.hidden {
 		warnings = append(warnings, "not copied, since it is hidden: "+name)
 	}
 	warnings = append(warnings, d.input.warnings...)
-	return &Import{
+	found, _ := l.recall(audio)
+	out := &Import{
+		found:     found,
 		Target:    desired.Path,
 		Changes:   diff(schema, &current, &desired),
 		Lengths:   d.lengths,
@@ -358,7 +380,17 @@ func (d *Draft) Plan() (*Import, error) {
 		order:     d.order,
 		overrides: d.Overrides,
 		desired:   desired,
-	}, nil
+	}
+	for _, file := range d.order {
+		switch how, _ := l.conversion(d.input.files[file].Name); how {
+		case Converted:
+			out.Converted++
+		case Compressed:
+			out.Compressed++
+		case Kept:
+		}
+	}
+	return out, nil
 }
 
 // checkTarget refuses a folder for a new item that is taken, also by a name
@@ -484,6 +516,34 @@ func clearDead(folder string) error {
 	return nil
 }
 
+// atOnce calls f for each number below n, at most one per CPU at once. After
+// one fails, no more are started. It returns the first error in order.
+func atOnce(n int, f func(int) error) error {
+	errs := make([]error, n)
+	slots := make(chan struct{}, runtime.NumCPU())
+	var failed atomic.Bool
+	var group sync.WaitGroup
+	for i := range n {
+		slots <- struct{}{}
+		if failed.Load() {
+			break
+		}
+		group.Go(func() {
+			defer func() { <-slots }()
+			if errs[i] = f(i); errs[i] != nil {
+				failed.Store(true)
+			}
+		})
+	}
+	group.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Run adds the item to the library, and returns its path. A run that is cut
 // short leaves either all of it or none.
 func (i *Import) Run() (string, error) {
@@ -497,6 +557,7 @@ func (i *Import) Run() (string, error) {
 	moved := false
 	defer func() { l.unstage(staged, moved) }()
 
+	i.Saved = 0
 	hashes, err := i.build(staged)
 	if err != nil {
 		return "", err
@@ -538,61 +599,64 @@ func (h slowHashes) cached(l *Library, item string) entries {
 	return out
 }
 
+func inputDir(item string) string {
+	return filepath.Join(stagingDir(item), "input")
+}
+
+// copied is an input file in the staging folder.
+type copied struct {
+	// path is the copy, which is where the file ends up unless it is encoded.
+	path  string
+	data  FileData
+	stat  fileStat
+	size  int64 // of the input
+	saved int64
+}
+
 // build puts the item together in the staging folder, and checks it.
 func (i *Import) build(staged string) (slowHashes, error) {
 	l := i.library
-	source, err := l.Source()
-	if err != nil {
-		return nil, err
-	}
 	folder := filepath.Join(l.Root, staged)
 	if err := createStaging(folder); err != nil {
 		return nil, err
 	}
+	// The files to encode wait here.
+	if err := os.Mkdir(inputDir(folder), 0o755); err != nil {
+		return nil, invalid(inputDir(folder), err)
+	}
+	copies := make([]copied, len(i.desired.Files))
+	for n := range copies {
+		var err error
+		if copies[n], err = i.copy(folder, n); err != nil {
+			return nil, err
+		}
+	}
+	if err := i.encode(folder, copies); err != nil {
+		return nil, err
+	}
+
 	// Filled in for this run only, so that the plan stays as it was.
 	lock := i.lock
 	lock.files = nil
 	slow := slowHashes{}
-	for n := range i.desired.Files {
-		file := &i.desired.Files[n]
-		input, media := i.input.files[i.order[n]], i.input.media[i.order[n]]
-		from := i.input.path(input.Name)
-		to := filepath.Join(folder, file.Name)
-		if err := copyInput(from, to, media.stat); err != nil {
-			return nil, err
-		}
-		runPoint("copied", to)
-		if _, err := source.Verify(to); err != nil {
-			return nil, invalid(from, err)
-		}
-		// The changes that were approved are from what was read then.
-		data, isSlow, err := readHashed(l.Kind, to)
-		if err != nil {
-			return nil, renamed(err, from)
-		}
-		if !reflect.DeepEqual(data.Fields, input.Fields) ||
-			!reflect.DeepEqual(data.Extra, media.extra) ||
-			data.Hash != media.hash {
-			return nil, &ChangedError{from}
-		}
-		stat, err := statFile(to)
-		if err != nil {
-			return nil, err
-		}
-		found := foundFile{key: file.Key, path: to, stat: stat, hash: data.Hash}
-		if err := l.replace(
-			&i.desired, file, found, stagingDir(folder)); err != nil {
-			return nil, renamed(err, from)
-		}
-		if isSlow {
-			slow[file.Name] = data.Hash
+	var audio []string
+	for n, file := range i.desired.Files {
+		made := copies[n].data
+		audio = append(audio, sounds(made.Hash, made.Shape))
+		if made.HashType == HashSlow {
+			slow[file.Name] = made.Hash
 		}
 		table := map[string]any{}
 		for name, value := range i.lock.files[n].table {
 			table[name] = value
 		}
-		table["name"], table["hash"] = file.Name, string(data.Hash)
+		table["name"], table["hash"] = file.Name, string(made.Hash)
 		lock.files = append(lock.files, lockEntry{file.Key, table})
+		i.Saved += copies[n].saved
+	}
+	// The results have the audio that was measured, under hashes of their own.
+	if len(i.found) > 0 {
+		l.keep(audio, i.found)
 	}
 
 	for _, other := range i.input.others {
@@ -625,6 +689,125 @@ func (i *Import) build(staged string) (slowHashes, error) {
 	}
 	runPoint("staged", folder)
 	return slow, i.checkSettled(staged)
+}
+
+// copy copies one input file into the staging folder, and checks that it is
+// what was read.
+func (i *Import) copy(folder string, n int) (copied, error) {
+	l := i.library
+	source, err := l.Source()
+	if err != nil {
+		return copied{}, err
+	}
+	input, media := i.input.files[i.order[n]], i.input.media[i.order[n]]
+	from := i.input.path(input.Name)
+	out := copied{
+		path: filepath.Join(folder, i.desired.Files[n].Name),
+		size: media.stat.size,
+	}
+	if how, _ := l.conversion(input.Name); how != Kept {
+		// What is encoded waits elsewhere, with its own extension.
+		name := i.desired.Files[n].Name
+		out.path = filepath.Join(inputDir(folder),
+			strings.TrimSuffix(name, extension(name))+extension(input.Name))
+	}
+	if err := copyInput(from, out.path, media.stat); err != nil {
+		return copied{}, err
+	}
+	runPoint("copied", out.path)
+	if _, err := source.Verify(out.path); err != nil {
+		return copied{}, invalid(from, err)
+	}
+	// The changes that were approved are from what was read then.
+	out.data, _, err = readHashed(l.Kind, out.path)
+	if err != nil {
+		return copied{}, renamed(err, from)
+	}
+	if !reflect.DeepEqual(out.data.Fields, input.Fields) ||
+		!reflect.DeepEqual(out.data.Extra, media.extra) ||
+		out.data.Hash != media.hash {
+		return copied{}, &ChangedError{from}
+	}
+	out.stat, err = statFile(out.path)
+	return out, err
+}
+
+// encode writes the tags of the copies, and compresses or converts those that
+// need it, several at once.
+func (i *Import) encode(folder string, copies []copied) error {
+	total := i.Converted + i.Compressed
+	var started atomic.Int64
+	return atOnce(len(copies), func(n int) error {
+		from := i.input.path(i.input.files[i.order[n]].Name)
+		how, _ := i.library.conversion(from)
+		if how != Kept {
+			verb := "compressing"
+			if how == Converted {
+				verb = "converting"
+			}
+			i.library.progress(fmt.Sprintf("%d of %d: %s %s",
+				started.Add(1), total, verb, escape(i.Target)))
+		}
+		return renamed(i.encodeFile(folder, n, how, &copies[n]), from)
+	})
+}
+
+func (i *Import) encodeFile(
+	folder string, n int, how Conversion, c *copied,
+) error {
+	l := i.library
+	file := &i.desired.Files[n]
+	staging := stagingDir(folder)
+	final := filepath.Join(folder, file.Name)
+	found := foundFile{key: file.Key, path: c.path, stat: c.stat,
+		hash: c.data.Hash}
+	if how == Kept {
+		return l.replace(&i.desired, file, found, staging)
+	}
+	converter, ok := l.Kind.(Converter)
+	if !ok {
+		return invalid(c.path, errors.New("this kind can't convert files"))
+	}
+	// Tags are written first, which leaves out what an encoder trips on.
+	if how == Compressed {
+		if err := l.replace(&i.desired, file, found, staging); err != nil {
+			return err
+		}
+	}
+	if err := converter.Convert(c.path, final); err != nil {
+		return invalid(c.path, err)
+	}
+	crashPoint()
+	data, _, err := readHashed(l.Kind, final)
+	if err != nil {
+		return renamed(err, c.path)
+	}
+	stat, err := statFile(final)
+	if err != nil {
+		return err
+	}
+	if how == Converted {
+		found = foundFile{key: file.Key, path: final, stat: stat,
+			hash: data.Hash}
+		if err := l.replace(&i.desired, file, found, staging); err != nil {
+			return renamed(err, c.path)
+		}
+	} else {
+		if data.Hash != c.data.Hash {
+			return invalid(c.path, errors.New("the audio changed"))
+		}
+		if err := flush(final); err != nil {
+			return err
+		}
+	}
+	// Writing the tags again doesn't change the hash.
+	c.data.Hash, c.data.HashType, c.data.Shape = data.Hash, data.HashType,
+		data.Shape
+	if stat, err = statFile(final); err != nil {
+		return err
+	}
+	c.saved = c.size - stat.size
+	return os.Remove(c.path)
 }
 
 // checkSettled makes sure that the staged item is what was approved, and that

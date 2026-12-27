@@ -19,21 +19,26 @@ func (a *app) fix(o options) (bool, error) {
 
 	ok := true
 	var plans []*core.Plan
+	// Renames are finished first, one at a time, since they can move folders.
+	var settled []string
 	for _, item := range items {
 		item, err := a.settle(o, library, item)
-		var plan *core.Plan
-		if err == nil {
-			plan, err = a.plan(library, item)
-		}
 		if err != nil {
 			a.report(err)
 			ok = false
 			continue
 		}
-		if len(plan.Changes) > 0 {
+		settled = append(settled, item)
+	}
+	a.planAll(library, settled, func(plan *core.Plan, err error) {
+		switch {
+		case err != nil:
+			a.report(err)
+			ok = false
+		case len(plan.Changes) > 0:
 			plans = append(plans, plan)
 		}
-	}
+	})
 
 	total := 0
 	for _, plan := range plans {
@@ -60,6 +65,7 @@ func (a *app) fix(o options) (bool, error) {
 	}
 
 	done := a.apply(library, plans)
+	a.progress.clear()
 	fmt.Fprintf(a.stdout, "fixed %s\n", core.Count(done, "item"))
 	return ok && done == len(plans), nil
 }

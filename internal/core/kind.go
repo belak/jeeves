@@ -36,6 +36,41 @@ type Normalizer interface {
 	Derive(Item) Item
 }
 
+// Completer is a kind with fields that are measured from its files' audio.
+type Completer interface {
+	// Measure measures the files of an item together, and returns what it
+	// found of each. That depends on their audio alone, so it is cached.
+	Measure(paths []string) ([]Measurement, error)
+	// Complete sets an item's measured fields from that.
+	Complete(item *Item, found []Measurement, settings Settings)
+}
+
+// Measurement is what measuring found of one file.
+type Measurement map[string]string
+
+// Converter is a kind that makes the input of an import into its archive
+// format.
+type Converter interface {
+	// Conversion says what happens to a file with this name, and the
+	// extension of the result.
+	Conversion(name string) (Conversion, string)
+	// Convert makes the file at from into a new one at to, and checks that it
+	// holds the same audio. It can change from, which is a copy.
+	Convert(from, to string) error
+}
+
+// Conversion is what an import does to a file's content.
+type Conversion int
+
+const (
+	// Kept files are copied, and only their tags are written.
+	Kept Conversion = iota
+	// Compressed files are encoded again, after their tags are written.
+	Compressed
+	// Converted files get another format, and then their tags.
+	Converted
+)
+
 // FileData is one file as read.
 type FileData struct {
 	Fields   Fields
@@ -43,6 +78,9 @@ type FileData struct {
 	HashType HashType
 	Hash     ContentHash   // only set when HashType is HashQuick
 	Length   time.Duration // how long it plays, or 0 if not known
+	// Shape is what decides besides the hash what is measured, such as the
+	// sample rate.
+	Shape string
 }
 
 // HashType says what is known of a file's content hash after reading it.

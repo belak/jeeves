@@ -31,11 +31,20 @@ type inputMedia struct {
 	hash     ContentHash
 	stat     fileStat
 	maybeCut bool
+	shape    string
 }
 
 type inputOther struct {
 	name string // relative to the input, with slashes
 	stat fileStat
+}
+
+// conversion says what an import does to a file, and the extension it gets.
+func (l *Library) conversion(name string) (Conversion, string) {
+	if converter, ok := l.Kind.(Converter); ok {
+		return converter.Conversion(name)
+	}
+	return Kept, extension(name)
 }
 
 // Files are the input's media files.
@@ -238,7 +247,7 @@ func (in *Input) read(kind Kind, source Source, name string) error {
 		InputFile{Name: name, Fields: data.Fields, Length: length})
 	in.media = append(in.media, inputMedia{
 		extra: data.Extra, hash: data.Hash, stat: stat,
-		maybeCut: verified.MaybeCut,
+		maybeCut: verified.MaybeCut, shape: data.Shape,
 	})
 	if verified.Warning != "" {
 		in.warnings = append(in.warnings, name+" "+verified.Warning)

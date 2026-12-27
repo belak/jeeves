@@ -81,6 +81,10 @@ func assertImported(t *testing.T, l library) {
 		"MUSICBRAINZ_RELEASETRACKID=rt-2",
 		"MUSICBRAINZ_TRACKID=rec-2",
 		"ORIGINALDATE=1999",
+		"REPLAYGAIN_ALBUM_GAIN=2.74 dB",
+		"REPLAYGAIN_ALBUM_PEAK=0.302124",
+		"REPLAYGAIN_TRACK_GAIN=2.74 dB",
+		"REPLAYGAIN_TRACK_PEAK=0.302124",
 		"TITLE=Second",
 		"TRACKNUMBER=2",
 		"TRACKTOTAL=2",
@@ -429,10 +433,6 @@ func TestInputThatCannotBeImported(t *testing.T) {
 	}{
 		"other audio": {func(l library) { l.write("../rip/03. x.M4A", "ftyp") },
 			"only FLAC, MP3, WAV, and AIFF can be imported: 03. x.M4A"},
-		"wav": {func(l library) { l.write("../rip/03. x.wav", "RIFF") },
-			"WAV and AIFF can't be imported yet: 03. x.wav"},
-		"aiff": {func(l library) { l.write("../rip/CD1/x.AIF", "FORM") },
-			"WAV and AIFF can't be imported yet: CD1/x.AIF"},
 		"other folder": {func(l library) {
 			l.flac("../rip/Bonus/01. x.flac", 4, nil)
 		}, "disc folders such as CD1: Bonus/01. x.flac"},

@@ -32,6 +32,7 @@ func (a *app) edit(o options) (bool, error) {
 	var plan *core.Plan
 	edited, err := a.editText(edit.Text, func(saved []byte) (err error) {
 		plan, err = edit.Plan(saved)
+		a.progress.clear()
 		return err
 	})
 	if err != nil || !edited {

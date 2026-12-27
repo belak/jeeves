@@ -12,8 +12,10 @@ func (a *app) status(o options) (bool, error) {
 		return false, err
 	}
 	outdated, failed := 0, 0
-	for _, item := range items {
-		plan, err := a.plan(library, item)
+	next := 0
+	a.planAll(library, items, func(plan *core.Plan, err error) {
+		item := items[next]
+		next++
 		switch {
 		case err != nil:
 			a.report(err)
@@ -23,7 +25,7 @@ func (a *app) status(o options) (bool, error) {
 				core.Count(len(plan.Changes), "change"))
 			outdated++
 		}
-	}
+	})
 	summary := core.Count(len(items), "item")
 	if outdated > 0 {
 		summary += fmt.Sprintf(", %d out of date", outdated)

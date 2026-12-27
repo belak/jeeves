@@ -26,13 +26,17 @@ type header struct {
 	md5     [16]byte
 	rate    int    // samples in a second
 	samples uint64 // in each channel, or 0 if not known
+
+	channels, bits int
 }
 
 // keptComments aren't tags, and stay as stored: the channel mask says which
 // speakers are meant, and the others are pictures.
 var keptComments = []string{
-	"WAVEFORMATEXTENSIBLE_CHANNEL_MASK", "METADATA_BLOCK_PICTURE", "COVERART",
+	channelMask, "METADATA_BLOCK_PICTURE", "COVERART",
 }
+
+const channelMask = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"
 
 // readFLAC reads a file's tags through TagLib.
 func readFLAC(path string) (core.FileData, error) {
@@ -44,6 +48,9 @@ func readFLAC(path string) (core.FileData, error) {
 	if err != nil {
 		return core.FileData{}, fmt.Errorf("reading tags: %w", err)
 	}
+	// The same samples sound different when played another way.
+	shape := fmt.Sprintf("%d/%d/%d/%s", head.rate, head.channels, head.bits,
+		strings.Join(tags[channelMask], ","))
 	for _, name := range keptComments {
 		delete(tags, name)
 	}
@@ -61,7 +68,7 @@ func readFLAC(path string) (core.FileData, error) {
 	}
 	extra = append(extra, end.extra()...)
 	data := core.FileData{Fields: fields, Extra: extra,
-		Length: duration(head.samples, head.rate)}
+		Length: duration(head.samples, head.rate), Shape: shape}
 	if head.md5 == [16]byte{} {
 		data.HashType = core.HashSlow
 	} else {
@@ -169,6 +176,8 @@ func readHeader(path string) (header, error) {
 			head.md5 = stream.MD5sum
 			head.rate = int(stream.SampleRate)
 			head.samples = stream.NSamples
+			head.channels = int(stream.NChannels)
+			head.bits = int(stream.BitsPerSample)
 		case meta.TypeVorbisComment:
 			// Only one would be rewritten.
 			if commented {

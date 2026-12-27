@@ -644,8 +644,10 @@ replaces.
 - **Formats:** FLAC, plus MP3 for music only released that way. MP3s are never
   converted. `import` converts WAV and AIFF to FLAC, and refuses other formats.
 - **WAV and AIFF:** `import` gives these to `flac`, which refuses floating-point and
-  compressed audio, and Jeeves refuses a file that is cut. The bit depth stays the
-  same. Tags are read with TagLib. Other chunks are lost, and the review doesn't list
+  compressed audio, surround AIFFs, and surround WAVs that don't say which speakers
+  they are for. Jeeves also refuses a file that is cut, has a wrong size in its header,
+  or has something after the audio. `import` tries `flac` on each one before the review,
+  so that this is known in time. The bit depth stays the same. Tags are read with TagLib. Other chunks are lost, and the review doesn't list
   them. In a library, they are files that Jeeves doesn't manage. *(proposed)*
 - **Compression:** `import` encodes every FLAC again with `flac -8`, and keeps the
   result even if it is larger, so that all files are consistent. There is no option
@@ -654,7 +656,8 @@ replaces.
     audio MD5, format, and length, and pass the same test.
   - A FLAC whose header has no MD5 is decoded and encoded again from the samples,
     which adds one.
-  - `--lax` is set for sample rates outside the FLAC Subset.
+  - `--lax` is always set, for sample rates outside the FLAC Subset. It changes nothing
+    for others.
 - **Metadata:** MusicBrainz, at no more than one request per second, with a
   User-Agent that identifies Jeeves.
 - **Matching:** files map to tracks by the release track ID in their tags, then
@@ -1055,9 +1058,11 @@ Some of these fail quietly, so Jeeves checks for it:
 - `rsgain` leaves out files that it can't read, and still succeeds. Every file needs a
   line in its output. It doesn't notice damage either, so FLACs are checked with
   `flac --test`.
-- `flac` makes a shorter file from a WAV that is cut, with only a warning. It runs
-  with `--warnings-as-errors`.
-- `flac` keeps a missing MD5 missing when it encodes a FLAC again. To hash one, it
+- `flac` makes a shorter file from a WAV that is cut, with only a warning. So any
+  warning is an error, except the one about 24-bit and 32-bit WAVs with an old header,
+  which are fine. It also warns about chunks that it doesn't know, unless it keeps them
+  with `--keep-foreign-metadata`. `metaflac` removes them afterwards.
+- `flac` can't show the MD5 of a FLAC whose header has none. To hash one, it
   is decoded and encoded to a temporary file, since it can't fill in the MD5 of
   what goes to a pipe. The file loses its name before `flac` gets it, so a
   stopped run leaves nothing behind.

@@ -3,6 +3,7 @@ package music
 // Finding albums on MusicBrainz, and checking the files of an input.
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,12 +29,9 @@ const maxCandidates = 9
 // these would be missing from it. W64 is Wave64, which isn't a WAV inside.
 var otherAudio = []string{
 	".aac", ".alac", ".ape", ".caf", ".dff", ".dsf", ".m4a", ".mka", ".mp2",
-	".mpc", ".oga", ".ogg", ".opus", ".shn", ".tak", ".tta", ".w64", ".wma",
-	".wv",
+	".mpc", ".oga", ".ogg", ".opus", ".rf64", ".shn", ".tak", ".tta", ".w64",
+	".wma", ".wv",
 }
-
-// laterAudio is converted on import, which isn't written yet.
-var laterAudio = []string{".wav", ".wave", ".aif", ".aiff", ".aifc"}
 
 // CheckInput refuses audio that would be left out of the album, or that is in
 // a folder which isn't a disc's.
@@ -41,9 +40,6 @@ func (Kind) CheckInput(media, others []string) error {
 		if slices.Contains(otherAudio, extension(name)) {
 			return errors.New(
 				"only FLAC, MP3, WAV, and AIFF can be imported: " + name)
-		}
-		if slices.Contains(laterAudio, extension(name)) {
-			return errors.New("WAV and AIFF can't be imported yet: " + name)
 		}
 	}
 	for _, name := range media {
@@ -63,6 +59,9 @@ func (Kind) Verify(path string) (core.Verified, error) {
 	case ".mp3":
 		return verifyMP3(path)
 	}
+	if pcmType(path) != "" {
+		return verifyPCM(path)
+	}
 	return core.Verified{}, errors.New("not a FLAC or MP3 file")
 }
 
@@ -74,20 +73,21 @@ func verifyFLAC(path string) (core.Verified, error) {
 	if err != nil {
 		return out, err
 	}
-	file, err := os.Open(path)
-	if err != nil {
+	if err := testFLAC(path, head); err != nil {
 		return out, err
 	}
-	defer file.Close()
-	// flac fails on ID3 tags, so it only gets what is between the tags.
-	stream := io.NewSectionReader(file, head.start, head.end-head.start)
-	err = runProgram(stream, nil, "flac", "--test", "--silent", "-")
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.Exited() {
-		return out, fmt.Errorf("the audio is damaged: %w", err)
-	}
-	if err != nil {
-		return out, err
+	// Without an MD5, the test doesn't notice a header with a wrong length,
+	// and encoding the file again would cut what is past it.
+	if head.md5 == [16]byte{} && head.samples > 0 {
+		counted, err := countSamples(path, head)
+		if err != nil {
+			return out, err
+		}
+		if counted != head.samples {
+			return out, fmt.Errorf(
+				"its header says that it has %d samples, but it has %d",
+				head.samples, counted)
+		}
 	}
 	samples := head.samples
 	if samples == 0 {
@@ -100,6 +100,59 @@ func verifyFLAC(path string) (core.Verified, error) {
 	}
 	out.Length = duration(samples, head.rate)
 	return out, nil
+}
+
+// flacStream is what lies between a FLAC's tags, since flac fails on ID3 tags.
+func flacStream(file io.ReaderAt, head header) io.Reader {
+	return io.NewSectionReader(file, head.start, head.end-head.start)
+}
+
+// testFLAC decodes a FLAC, which checks it against its MD5.
+func testFLAC(path string, head header) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	err = runProgram(flacStream(file, head), nil,
+		"flac", "--test", "--silent", "-")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.Exited() {
+		return fmt.Errorf("the audio is damaged: %w", err)
+	}
+	return err
+}
+
+// countSamples adds up the sizes of the frames that flac finds.
+func countSamples(path string, head header) (uint64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	var total uint64
+	err = runProgram(flacStream(file, head), func(analysis io.Reader) error {
+		lines := bufio.NewReader(analysis)
+		for {
+			line, err := lines.ReadString('\n')
+			if strings.HasPrefix(line, "frame=") {
+				_, size, _ := strings.Cut(line, "\tblocksize=")
+				size, _, _ = strings.Cut(size, "\t")
+				n, err := strconv.ParseUint(size, 10, 32)
+				if err != nil {
+					return errors.New("flac printed something unexpected")
+				}
+				total += n
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}, "flac", "--analyze", "--stdout", "--silent", "-")
+	return total, err
 }
 
 // cutTolerance is how much less than it says an MP3 can decode to. The

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,6 +104,18 @@ func bonusTags() []string {
 	}
 }
 
+// measuredBonusTags is what bonusTags become once the audio is measured.
+func measuredBonusTags() []string {
+	tags := bonusTags()
+	at := slices.Index(tags, "TITLE=Bönus")
+	return slices.Insert(tags, at,
+		"REPLAYGAIN_ALBUM_GAIN=3.23 dB",
+		"REPLAYGAIN_ALBUM_PEAK=0.329437",
+		"REPLAYGAIN_TRACK_GAIN=3.23 dB",
+		"REPLAYGAIN_TRACK_PEAK=0.329437",
+	)
+}
+
 // assertBare checks that an MP3 is an ID3v2.4 tag and then these frames, with
 // nothing after them.
 func assertBare(t *testing.T, l library, path, hash string) {
@@ -121,6 +134,7 @@ func TestMP3(t *testing.T) {
 	t.Parallel()
 	l := bonus(t)
 	hash := fmt.Sprintf("mpeg-md5:%x", md5.Sum([]byte(l.read(bonusPath))))
+	// Measuring replaces the values that it has.
 	gains := albumTags("", "")[9:]
 	l.setTags(bonusPath, append(append(albumTags("1/2", "Bonus")[:9], gains...),
 		tag{"MUSICBRAINZ_TRACKID", "old"},
@@ -147,15 +161,7 @@ func TestMP3(t *testing.T) {
 	}
 	l.fix(".")
 
-	var want []string
-	for _, line := range bonusTags() {
-		if line == "TITLE=Bönus" {
-			for _, gain := range gains {
-				want = append(want, gain.name+"="+gain.value)
-			}
-		}
-		want = append(want, line)
-	}
+	want := measuredBonusTags()
 	assert.Equal(t, want, l.taglib("get", fixedBonus))
 	assert.Equal(t, covers, l.taglib("covers", fixedBonus))
 	assertBare(t, l, fixedBonus, hash)
@@ -290,7 +296,7 @@ func TestID3v2Versions(t *testing.T) {
 			}
 			l.fix(".")
 			assertBare(t, l, fixedBonus, hash)
-			assert.Equal(t, bonusTags(), l.taglib("get", fixedBonus))
+			assert.Equal(t, measuredBonusTags(), l.taglib("get", fixedBonus))
 			assert.Equal(t, []string{fmt.Sprintf(
 				"Back Cover, image/jpeg, back, %x", md5.Sum([]byte(picture))),
 			}, l.taglib("covers", fixedBonus))

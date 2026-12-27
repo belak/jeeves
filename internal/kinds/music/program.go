@@ -22,8 +22,12 @@ func runProgram(
 // run is runProgram for a command that needs more set up.
 func run(cmd *exec.Cmd, read func(io.Reader) error) error {
 	name := cmd.Args[0]
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	// A caller that reads stderr itself gives a buffer for it.
+	stderr, ok := cmd.Stderr.(*bytes.Buffer)
+	if !ok {
+		stderr = &bytes.Buffer{}
+		cmd.Stderr = stderr
+	}
 	out, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()

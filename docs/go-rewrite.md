@@ -37,7 +37,7 @@ its code, and tick it here with anything the next session has to know.
   Done when a second `fix` changes nothing, and killing it anywhere loses nothing.
   Tests: `fix`, `status`.
   - Embedded pictures are kept as they are, and not shown, until step 4.
-  - MP3s with anything between the tags and the first frame are refused, as in turnip. 
+  - MP3s with anything between the tags and the first frame are refused, as in turnip.
   - TagLib can't read an ID3v2.3 tag with an extended header, so the lockfile's values are
     written, and the review only says that there was other data.
   - A read-only parent folder leaves an item interrupted until that is solved. Rewritten
@@ -54,9 +54,16 @@ its code, and tick it here with anything the next session has to know.
 - [x] **Cleanup, after step 3.** Kaleb asked for common libraries and programs in place of
   our own code. DESIGN.md lists what is used now, and what it does quietly.
   - Hashing a FLAC without an MD5 needs `/dev/fd`, which was only tried on macOS.
+  - Still to do, after the audio part of step 4: drop `bogem/id3v2` and use only TagLib.
+    Kaleb accepted that frames TagLib's Go wrapper doesn't report, such as `POPM`, `PRIV`,
+    and `GEOB`, are then removed without being shown. Change DESIGN.md in the same commit.
 - [ ] **4. Covers, loudness, conversion.** Done when `.git/jeeves-turnip-compare` shows no
   difference that DESIGN.md doesn't list. Tests: `covers`, `coverart`, `gain`,
   `recompress`, `convert`, `preview`.
+  - Done: loudness, compressing, and converting. A WAV or AIFF with a picture is refused
+    until covers are done.
+  - A FLAC with neither an MD5 nor a length is imported with a warning, since what is
+    missing from it can't be known.
 - [ ] **5. `sync`.** Fill, update, `include` and `exclude`, then from another synced
   library, then devices. Done when a random
   series of changes gives the same library as a new sync. Tests: `sync`, `fill`, `mp3`,
@@ -101,9 +108,7 @@ template, and `strip`, which cuts an MP3 down to its audio before writing tags.
 - gonja's own tree walker stops at `if`, so the check for unknown fields has to walk the
   nodes itself.
 
-Not tried yet: running on Linux, FAT and exFAT, and `flac --warnings-as-errors` on WAVs
-that are fine but have unusual chunks. If that refuses real files, compare the length in
-the header with the result instead.
+Not tried yet: running on Linux, and on FAT and exFAT.
 
 ## Working on it
 

@@ -17,6 +17,7 @@ func (a *app) find(paths []string) (*core.Library, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	library.Progress = a.progress.show
 	found, err := library.Items(paths)
 	if err != nil {
 		return nil, nil, err
@@ -28,16 +29,6 @@ func (a *app) find(paths []string) (*core.Library, []string, error) {
 		a.warn("left out, since its .jeeves folder has no lock.toml", path)
 	}
 	return library, found.Items, nil
-}
-
-// plan works out an item's changes, and warns about what it leaves alone.
-func (a *app) plan(library *core.Library, item string) (*core.Plan, error) {
-	plan, err := library.Plan(item)
-	if err != nil {
-		return nil, err
-	}
-	a.warnUnmanaged(plan)
-	return plan, nil
 }
 
 // warnUnmanaged warns about the media that a plan leaves alone.
@@ -77,6 +68,7 @@ func (a *app) apply(library *core.Library, plans []*core.Plan) int {
 	done := 0
 	for _, plan := range plans {
 		if _, err := library.Apply(plan); err != nil {
+			a.progress.clear()
 			a.report(err)
 			continue
 		}

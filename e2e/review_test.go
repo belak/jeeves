@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -179,7 +180,8 @@ func TestAStaleCacheDoesNotHideOtherAudio(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, out, "content doesn't match the lockfile")
 	assert.NotContains(t, out, "read back")
-	assert.Equal(t, 0, len(snapshot(t, folder)), "the entry is dropped")
+	left := snapshot(t, filepath.Join(folder, "jeeves", "hashes"))
+	assert.Equal(t, 0, len(left), "the entry is dropped")
 }
 
 // Hashes that were calculated are kept, even if another file is wrong.
@@ -339,5 +341,5 @@ func TestAnID3v23ExtendedHeader(t *testing.T) {
 	// TagLib can't read past one, and its frames aren't listed.
 	assert.Contains(t, l.ok("in"), "other ID3v2 data:\n    - (can't be listed)\n")
 	l.fix(".")
-	assert.Equal(t, bonusTags(), l.taglib("get", fixedBonus))
+	assert.Equal(t, measuredBonusTags(), l.taglib("get", fixedBonus))
 }

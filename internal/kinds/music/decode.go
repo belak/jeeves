@@ -30,7 +30,7 @@ func decodeFLAC(path string, head header) (header, error) {
 	}
 
 	// flac fails on ID3 tags, so it only gets what is between them.
-	stream := io.NewSectionReader(file, head.start, head.end-head.start)
+	stream := flacStream(file, head)
 	args := []string{
 		"-0", "--lax", "--silent", "--force", "--output-name=/dev/fd/3",
 	}
@@ -38,12 +38,18 @@ func decodeFLAC(path string, head header) (header, error) {
 	if head.samples == 0 {
 		args = append(args, "--ignore-chunk-sizes")
 	}
+	var encodeErr error
 	err = runProgram(stream, func(wav io.Reader) error {
 		encode := exec.Command("flac", append(args, "-")...)
 		encode.Stdin = wav
 		encode.ExtraFiles = []*os.File{out}
-		return run(encode, nil)
+		encodeErr = run(encode, nil)
+		return encodeErr
 	}, "flac", "--decode", "--stdout", "--silent", "-")
+	var exit *exec.ExitError
+	if encodeErr == nil && errors.As(err, &exit) && exit.Exited() {
+		err = fmt.Errorf("the audio is damaged: %w", err)
+	}
 	if err != nil {
 		return header{}, err
 	}

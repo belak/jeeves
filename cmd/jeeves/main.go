@@ -158,6 +158,7 @@ type app struct {
 	stdout, stderr io.Writer
 	lines          *bufio.Reader // of stdin, once something is asked
 	editor         *editor       // holds text that isn't saved yet
+	progress       *progress
 }
 
 func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
@@ -170,8 +171,10 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %s\n%s", core.Printable(err.Error()), usage)
 		return 2
 	}
-	a := &app{stdin: stdin, stdout: stdout, stderr: stderr}
+	a := &app{stdin: stdin, stdout: stdout, stderr: stderr,
+		progress: newProgress(stderr)}
 	ok, err := a.run(o)
+	a.progress.clear()
 	if err != nil {
 		a.report(err)
 	}

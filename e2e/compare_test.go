@@ -29,7 +29,7 @@ func TestAlbumShowsSharedChangesOnce(t *testing.T) {
 	second[0].value = "Kind Of Blue"
 	second[1].value = "Miles Davis Sextet"
 	second = append(second, tag{"ENCODER", "Some Ripper"})
-	// A measured field that a file lacks is no change yet.
+	// A measured field that a file lacks is added, and only shown with --all.
 	for i, tag := range second {
 		if tag.name == "REPLAYGAIN_TRACK_GAIN" {
 			second = append(second[:i], second[i+1:]...)
@@ -69,7 +69,7 @@ func TestAlbumShowsSharedChangesOnce(t *testing.T) {
     - 3 blue in green.FLAC
     + 02. Blue in Green.flac
 
-9 changes
+10 changes, 1 not shown (use --all)
 
 `
 	assert.Equal(t, want, l.ok("Miles Davis/kob"))

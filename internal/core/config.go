@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -31,6 +32,12 @@ type Library struct {
 	normalize map[string]string
 	names     *names
 	cache     cache
+	// measured keeps what was measured in this run, also without a cache.
+	measured *sync.Map
+
+	// Progress is told about slow work as it starts, if set. It can be called
+	// from several goroutines.
+	Progress func(string)
 }
 
 // Open finds the library holding the folder start, looking upward from it.
@@ -134,6 +141,7 @@ func load(root string, kinds map[string]Kind) (*Library, error) {
 	return &Library{
 		Root: root, Kind: kind, kindName: name, normalize: normalize,
 		names: compiled, cache: userCache(),
+		measured: &sync.Map{},
 	}, nil
 }
 

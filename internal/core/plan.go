@@ -86,6 +86,7 @@ type foundFile struct {
 	slow bool        // whether the hash is worth caching
 	// recalled is set if the hash came from the cache.
 	recalled bool
+	shape    string
 }
 
 func readTexts(folder string) (texts, error) {
@@ -104,7 +105,8 @@ func readTexts(folder string) (texts, error) {
 	return out, nil
 }
 
-// Plan works out the changes to an item. It only writes to the cache.
+// Plan works out the changes to an item. It only writes to the cache. Several
+// items can be planned at once.
 func (l *Library) Plan(item string) (*Plan, error) {
 	g, err := shareItem(filepath.Join(l.Root, item))
 	if err != nil {
@@ -162,7 +164,16 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 	if err := l.checkFree(item, &desired, unmanaged); err != nil {
 		return nil, invalid(item, err)
 	}
-	keepMeasured(schema, &current, &desired)
+	var audio, paths []string
+	for _, file := range files {
+		audio = append(audio, sounds(file.hash, file.shape))
+		paths = append(paths, file.path)
+	}
+	settings := schema.settings(l.normalize, overridden.normalize)
+	err = l.complete(&desired, item, audio, paths, settings)
+	if err != nil {
+		return nil, err
+	}
 
 	plan := &Plan{
 		Item:    item,
@@ -178,21 +189,6 @@ func (l *Library) planWith(item string, after *texts) (*Plan, error) {
 		}
 	}
 	return plan, nil
-}
-
-// keepMeasured takes what the files hold of measured fields as desired, since
-// nothing measures them yet.
-func keepMeasured(schema *Schema, current, desired *Item) {
-	for _, def := range schema.Fields {
-		if def.Role != RoleMeasured {
-			continue
-		}
-		delete(desired.Fields, def.Name)
-		for i := range desired.Files {
-			value := current.Value(&current.Files[i], def.Name)
-			desired.Files[i].Fields[def.Name] = value
-		}
-	}
 }
 
 // read reads the files that the lockfile names, and also returns the names of
@@ -258,8 +254,8 @@ func (l *Library) read(
 				calculated = true
 			}
 		}
-		files = append(files,
-			foundFile{file.Key, paths[i], stat, expected, slow, recalled})
+		files = append(files, foundFile{
+			file.Key, paths[i], stat, expected, slow, recalled, data.Shape})
 		if data.HashType != HashUnstable && data.Hash != expected {
 			return Item{}, nil, nil, &WrongContentError{
 				Path:     filepath.Join(item.Path, file.Name),
