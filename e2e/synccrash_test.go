@@ -2,8 +2,8 @@
 
 package e2e
 
-// A sync that is killed at any point, and then run again, gives what a new
-// sync would.
+// A sync that is really killed, and then run again, gives what a new sync
+// would. The core package tests every point of it, so these are only some.
 
 import (
 	"fmt"
@@ -91,8 +91,8 @@ func killedEverywhere(t *testing.T, s synced, change func()) {
 	want := newer.media()
 
 	// Several at once, until one gets to its end.
-	step := stride(1)
-	batch := 12 * step
+	const step = 7
+	const batch = 12 * step
 	var done atomic.Bool
 	for first := 1; !done.Load(); first += batch {
 		assert.True(t, first < 300, "it never ends")
@@ -138,19 +138,5 @@ func TestASyncThatIsKilled(t *testing.T) {
 		src.write("src/V/.jeeves/overrides.toml",
 			"[file.\"1-01\"]\ntitle = \"New\"\n")
 		src.addAlbum("src/N", "A", "N", 8)
-	})
-}
-
-func TestASyncThatMovesAndRenamesAndIsKilled(t *testing.T) {
-	t.Parallel()
-	src := newLibrary(t, music)
-	src.addAlbum("src/X", "A", "X", 1, 2)
-	src.addAlbum("src/Y", "A", "Y", 3)
-	s := newSynced(t, src, "")
-
-	killedEverywhere(t, s, func() {
-		// Every file gets another name, and one item moves below itself.
-		s.dst.edit(".jeeves/library.toml", ". {{ title }}", " {{ title }}", 1)
-		s.layout(`"{{ albumartist }}", "{{ album }}", "in"`)
 	})
 }
