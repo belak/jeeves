@@ -21,11 +21,12 @@ The end-to-end test executable now links the CLI entry point and runs it in subp
 | Codec and metadata round-trips | Music package with real media and independent read-back |
 | Signals, terminal behavior, cross-process locks, and interrupted writes | Real subprocesses and on-disk state |
 
-The end-to-end tests generally check user-visible outcomes. Some use a subprocess for behavior that can be asserted closer to the implementation. The CLI usage matrix and the full audio-format matrix are candidates. The sync decision table is already a good small contract test. A test that requires two internal tag tables to share an ordering also couples their representations. Compare membership if field coverage is the intended assertion.
+The end-to-end tests generally check user-visible outcomes. The full audio-format matrix runs in the music package and the template errors in the core package, with a few representative cases left end to end. The sync decision table is already a good small contract test.
 
 ## Other iteration improvements
 
 - The lock-timeout test exercises the real filesystem lock with an immediate deadline. The usage matrix now runs in the CLI package, with a smaller test for executable exit codes.
-- Consider `testing.Short()` for exhaustive recovery and randomized sweeps while keeping representative failures in routine coverage. Keep the complete sweeps available through the standard full run.
-- Build pristine media fixtures once for repeated recovery cases and copy them for individual attempts. The sync crash tests already use this approach. An experiment replacing a fixture-only `metaflac` invocation with a hash of the exact input samples took one focused run from 5.14 seconds to 4.83 seconds.
+- `just test -short ./...` takes about 23 seconds, against 69 seconds for the full suite. Recovery sweeps interrupt a command at every seventh point, and the randomized test runs one seed. Two checks that a sweep hits a narrow window are looser or skipped.
+- On macOS, most of the wait is for the disk to empty its own cache at each flush. Short runs use the plain `fsync` fallback through the existing failure hook. The full suite keeps the complete flush. Raising `-parallel` made no clear difference.
+- Generated media is encoded once per run. Recovery sweeps whose setup runs Jeeves or other programs copy one pristine library for each attempt.
 - Keep in-process tests that change the working directory, environment, or kind registry serial. Additional parallelism is most useful for independent cases with isolated state.
