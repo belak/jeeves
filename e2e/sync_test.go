@@ -284,7 +284,7 @@ func TestBooksCantBeSynced(t *testing.T) {
 
 func TestSyncReencodesWhenSampleRateChanges(t *testing.T) {
 	t.Parallel()
-	long := cd.with(func(s *sound) { s.seconds = 1.5 })
+	long := cd.With(func(s *sound) { s.Seconds = 1.5 })
 	src := untagged(t, []string{"0.flac"}, []sound{long})
 	src.fix(".")
 	entries, err := os.ReadDir(src.path("A/Name"))
@@ -306,7 +306,7 @@ func TestSyncReencodesWhenSampleRateChanges(t *testing.T) {
 	device.sync()
 	assert.Equal(t, 1, device.encoded())
 
-	src.raw(name, long.data(0), 32_000)
+	src.raw(name, long.Data(0), 32_000)
 	assert.Equal(t, before, src.hash(name))
 	out := s.sync()
 	assert.Equal(t, 1, s.encoded(), "%s", out)

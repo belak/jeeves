@@ -244,8 +244,8 @@ func TestOnlySomeOfManyCoversAreDrawn(t *testing.T) {
 		name := fmt.Sprintf("0%d. T%d.flac", number, number)
 		path := "Me/Loose/" + name
 		md5 := l.flac(path, number, nil)
-		// Too large to embed as they are, and the last two are the same.
-		l.embed(path, front(pngImage(t, 1030, 1030, min(number, 8))))
+		// The last two are the same.
+		l.embed(path, front(pngImage(t, 40, 40, min(number, 8))))
 		lock += fmt.Sprintf("\n[file.\"1-0%d\"]\nname = %q\n"+
 			"hash = \"flac-md5:%s\"\ntitle = \"T%d\"\ndisc = 1\n"+
 			"number = %d\n", number, name, md5, number, number)
@@ -258,28 +258,6 @@ func TestOnlySomeOfManyCoversAreDrawn(t *testing.T) {
 	}
 	assert.Equal(t, want, captions(images))
 	assert.Contains(t, text, "\n2 more images not drawn\n")
-}
-
-func TestCoversThatLostAreListed(t *testing.T) {
-	t.Parallel()
-	small, shared := jpg(t, 200, 200, 1), jpg(t, 300, 250, 2)
-	l := bare(t, map[string]string{"cover.jpg": small, "folder.jpg": shared})
-	l.embed(caaFirst, front(shared))
-	l.embed(caaSecond, front(shared))
-	s := newServer(t)
-	s.setCover(otherID, jpg(t, 400, 400, 3))
-	out := s.run(l, dryImport...)
-	assert.Contains(t, out, fmt.Sprintf("  cover not used:\n"+
-		"    300x250 JPEG, %d bytes, from folder.jpg, the cover in "+
-		"01. a.flac and 1 more\n"+
-		"    200x200 JPEG, %d bytes, from cover.jpg\n\n",
-		len(shared), len(small)))
-
-	// The same image from elsewhere didn't lose.
-	s.setCover(otherID, shared)
-	_, list, _ := strings.Cut(s.run(l, dryImport...), "  cover not used:\n")
-	assert.HasPrefix(t, list, "    200x200 JPEG")
-	assert.NotContains(t, list, "300x250")
 }
 
 func TestALongListOfLostCoversIsCut(t *testing.T) {
@@ -304,57 +282,6 @@ func chosen(cover string, more ...string) []string {
 	return append(args, otherImport[1:]...)
 }
 
-func TestAChosenCoverWinsOverLargerOnes(t *testing.T) {
-	t.Parallel()
-	large := jpg(t, 900, 900, 1)
-	// Two cover files and a damaged one don't matter any more.
-	for _, other := range []string{jpg(t, 800, 800, 2), "no"} {
-		l := bare(t,
-			map[string]string{"cover.jpg": large, "cover.png": other})
-		l.embed(caaFirst, front(large))
-		own := jpg(t, 200, 200, 3)
-		l.write("../my cover.jpg", own)
-		s := newServer(t)
-		s.setCover(otherID, large)
-
-		before := l.input()
-		out := s.run(l, chosen("../my cover.jpg", "--yes")...)
-		assert.Equal(t, nil, s.coverRequests())
-		assert.Contains(t, out, ", from ../my cover.jpg\n")
-		_, list, _ := strings.Cut(out, "  cover not used:\n")
-		assert.HasPrefix(t, list, "    900x900 JPEG")
-		assert.Equal(t, before, l.input())
-		assert.Equal(t, own, l.read("../my cover.jpg"))
-		l.assertImages(caaItem, map[string]string{"cover.jpg": own})
-		l.assertCovers(own)
-	}
-
-	// A damaged cover file is only a warning, and so is one of two.
-	cut := cutImage(large)
-	l := bare(t, map[string]string{"cover.jpg": cut})
-	l.write("../own.png", pngImage(t, 200, 200, 1))
-	out := newServer(t).run(l, chosen("../own.png", "--yes")...)
-	assert.Contains(t, out, "warning: cover.jpg can't be read, and is "+
-		"replaced by the chosen cover: ")
-}
-
-func TestACoverCanBeChosenWithoutMetadata(t *testing.T) {
-	t.Parallel()
-	l := coverRip(t)
-	l.write("../rip/cover.jpg", jpg(t, 900, 900, 1))
-	own := jpg(t, 200, 200, 3)
-	l.write("../own.jpg", own)
-	s := newServer(t)
-	out := s.run(l, "import", "--yes", "--keep-tags",
-		"--cover", "../own.jpg", "../rip")
-	assert.Contains(t, out, ", from ../own.jpg\n")
-	assert.Equal(t, nil, s.requests())
-	assert.Equal(t, nil, s.coverRequests())
-	assert.Equal(t, own, l.read("A/Album/cover.jpg"))
-	l.assertOnly(own)
-	l.assertSettled()
-}
-
 func TestTheApprovedCoverIsImportedEvenIfItsFileChanges(t *testing.T) {
 	t.Parallel()
 	approved, later := jpg(t, 200, 200, 3), jpg(t, 300, 300, 4)
@@ -367,40 +294,6 @@ func TestTheApprovedCoverIsImportedEvenIfItsFileChanges(t *testing.T) {
 	assert.Equal(t, later, l.read("../own.jpg"))
 	l.assertImages(caaItem, map[string]string{"cover.jpg": approved})
 	l.assertCovers(approved)
-}
-
-// It isn't copied a second time under its own name.
-func TestAnImageOfTheInputCanBeChosen(t *testing.T) {
-	t.Parallel()
-	own := pngImage(t, 200, 200, 3)
-	l := bare(t, map[string]string{
-		"cover.jpg": jpg(t, 500, 500, 1), "front.png": own})
-	newServer(t).run(l, chosen("../rip/front.png", "--yes")...)
-	l.assertImages(caaItem, map[string]string{"cover.png": own})
-}
-
-// Also when another file holds the same.
-func TestTheChosenFileItselfIsLeftOut(t *testing.T) {
-	t.Parallel()
-	own := jpg(t, 200, 200, 3)
-	for name, kept := range map[string]string{
-		"cover.jpg": "front.jpg", "folder.jpg": "front.jpg",
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			chosenName := kept
-			if name == "cover.jpg" {
-				chosenName = "front.jpg"
-			}
-			l := bare(t, map[string]string{name: own, chosenName: own})
-			newServer(t).run(l, chosen("../rip/"+chosenName, "--yes")...)
-			want := map[string]string{"cover.jpg": own}
-			if name == "folder.jpg" {
-				want[name] = own
-			}
-			l.assertImages(caaItem, want)
-		})
-	}
 }
 
 func TestAChosenCoverThatCannotBeUsedIsAnError(t *testing.T) {

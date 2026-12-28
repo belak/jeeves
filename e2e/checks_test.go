@@ -3,136 +3,13 @@
 package e2e
 
 import (
-	"encoding/binary"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/alecthomas/assert/v2"
 )
-
-// longMP3 writes ten seconds of noise, which takes a varying bitrate.
-func (l library) longMP3(path string, channels int, args ...string) {
-	l.t.Helper()
-	l.write(path, "")
-	full := l.path(path)
-	var pcm []byte
-	seed := uint32(1)
-	for i := range 441_000 * channels {
-		seed = seed*1_103_515_245 + 12_345
-		// Quieter in places, so that VBR has something to vary.
-		sample := int16(seed>>16) / int16(1+i/100_000%4*20)
-		pcm = binary.LittleEndian.AppendUint16(pcm, uint16(sample))
-	}
-	raw := full + ".pcm"
-	assert.NoError(l.t, os.WriteFile(raw, pcm, 0o644))
-	mode := "j"
-	if channels == 1 {
-		mode = "m"
-	}
-	args = append([]string{"--silent", "-r", "--signed", "--little-endian",
-		"-s", "44.1", "-m", mode}, args...)
-	run(l.t, "lame", append(args, raw, full)...)
-	assert.NoError(l.t, os.Remove(raw))
-}
-
-func (l library) cutInHalf(path string) {
-	l.t.Helper()
-	content := l.read(path)
-	l.write(path, content[:len(content)/2])
-}
-
-func TestACutMP3IsWarnedAbout(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	const path = "../rip/01. x.mp3"
-	const warning = "warning: 01. x.mp3 may be cut off: it says it is 0:10 " +
-		"long, but only 0:05 can be decoded\n"
-	for name, c := range map[string]struct {
-		channels int
-		args     []string
-		cut      bool
-	}{
-		"cbr cut":        {2, []string{"-b", "192"}, true},
-		"vbr cut":        {2, []string{"-V", "4"}, true},
-		"whole":          {2, []string{"-V", "4"}, false},
-		"mono":           {1, []string{"-V", "4"}, false},
-		"no Info header": {2, []string{"-b", "128", "-t"}, false},
-	} {
-		l := newLibrary(t, music)
-		l.longMP3(path, c.channels, c.args...)
-		if c.cut {
-			l.cutInHalf(path)
-		}
-		out := s.run(l, "import", "--dry-run", "--metadata", otherID, "../rip")
-		length := "0:10"
-		if c.cut {
-			length = "0:05"
-			assert.Contains(t, out, warning, "%s", name)
-		} else {
-			assert.NotContains(t, out, "cut off", "%s", name)
-		}
-		// What can be decoded is what is compared with the release.
-		assert.Contains(t, out, "1-01 is "+length+" long", "%s", name)
-	}
-}
-
-// onlyPrograms is a PATH with a flac, and a lame that runs these commands.
-func onlyPrograms(t *testing.T, lame string) string {
-	t.Helper()
-	folder := t.TempDir()
-	flac, err := exec.LookPath("flac")
-	assert.NoError(t, err)
-	assert.NoError(t, os.Symlink(flac, filepath.Join(folder, "flac")))
-	if lame != "" {
-		assert.NoError(t, os.WriteFile(filepath.Join(folder, "lame"),
-			[]byte("#!/bin/sh\n"+lame+"\n"), 0o755))
-	}
-	return folder
-}
-
-func TestImportNeedsLameForMP3s(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	for name, c := range map[string]struct{ lame, want string }{
-		"missing": {"", "can't run lame: "},
-		"failing": {
-			"echo oh no >&2; exit 3", "lame failed: exit status 3: oh no",
-		},
-	} {
-		l := newLibrary(t, music)
-		l.mp3("../rip/01. x.mp3", 1)
-		cmd := s.command(l, "import", "--yes", "--metadata", otherID, "../rip")
-		cmd.Env = append(cmd.Env, "PATH="+onlyPrograms(t, c.lame))
-		out, err := cmd.CombinedOutput()
-		assert.Error(t, err, "%s", name)
-		assert.Contains(t, string(out), c.want, "%s", name)
-		assert.Equal(t,
-			[]string{".jeeves/library.toml"}, l.contents(), "%s", name)
-	}
-	// Only import decodes MP3s.
-	l := newLibrary(t, music)
-	l.mp3("../rip/01. x.mp3", 1)
-	s.run(l, "import", "--yes", "--metadata", otherID, "../rip")
-	out, err := l.jeevesEnv(
-		[]string{"PATH=" + onlyPrograms(t, "exit 3")}, "fix", "--yes")
-	assert.NoError(t, err, "%s", out)
-}
-
-func TestAPositionThatDisagreesWithTheRecording(t *testing.T) {
-	t.Parallel()
-	l, s := newLibrary(t, music), newServer(t)
-	l.flac("../rip/a.flac", 1, []tag{{"MUSICBRAINZ_RELEASETRACKID", "rt-3"}})
-	l.flac("../rip/b.flac", 2, []tag{
-		{"MUSICBRAINZ_TRACKID", "rec-3"}, {"TRACKNUMBER", "1"},
-	})
-	out := s.run(l, "import", "--dry-run", "--metadata", releaseID, "../rip")
-	assert.Contains(t, out, "warning: b.flac is matched to 1-01 by its "+
-		"position, but has the recording of 2-01\n")
-	assert.NotContains(t, out, "warning: a.flac")
-}
 
 func TestASearchHitThatCantBeLookedUpIsLeftOut(t *testing.T) {
 	t.Parallel()

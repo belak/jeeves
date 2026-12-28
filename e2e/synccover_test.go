@@ -118,8 +118,8 @@ func TestAMissingEncoderIsOneError(t *testing.T) {
 func TestWhatAnMP3CannotHold(t *testing.T) {
 	t.Parallel()
 	for name, s := range map[string]sound{
-		"surround": cd.with(func(s *sound) { s.channels = 6 }),
-		"too fast": cd.with(func(s *sound) { s.rate = 384_000; s.seconds = 0.1 }),
+		"surround": cd.With(func(s *sound) { s.Channels = 6 }),
+		"too fast": cd.With(func(s *sound) { s.Rate = 384_000; s.Seconds = 0.1 }),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -129,7 +129,7 @@ func TestWhatAnMP3CannotHold(t *testing.T) {
 			before, rest, _ := strings.Cut(lock, "hash = \"")
 			_, after, _ := strings.Cut(rest, "\"")
 			src.write("A/X/.jeeves/lock.toml", before+"hash = \"flac-md5:"+
-				s.md5(1)+"\""+after)
+				s.MD5(1)+"\""+after)
 			synced := newSynced(t, src, "convert = \"mp3-v9\"")
 			out := synced.jeeves("sync", "--yes")
 			assert.Equal(t, 1, out.code)
