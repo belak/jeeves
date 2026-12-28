@@ -161,6 +161,10 @@ func TestTheGuard(t *testing.T) {
 		assert.Contains(t, err.Error(), "another run of jeeves is working on it")
 	}
 	assert.True(t, time.Since(start) < time.Second)
+	// A program that is just being started has a copy of the open folder.
+	inherited, err := unix.Dup(int(alone.folder.Fd()))
+	assert.NoError(t, err)
+	defer func() { _ = unix.Close(inherited) }()
 	alone.Close()
 
 	// One that reads it is waited for.

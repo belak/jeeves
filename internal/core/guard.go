@@ -18,7 +18,12 @@ const patience = 5 * time.Second
 // behind.
 type guard struct{ folder *os.File }
 
-func (g guard) Close() { _ = g.folder.Close() }
+// Close also unlocks, since a program that is just being started has a copy of
+// the open folder, which would hold the lock for a moment longer.
+func (g guard) Close() {
+	_ = unix.Flock(int(g.folder.Fd()), unix.LOCK_UN)
+	_ = g.folder.Close()
+}
 
 func openGuard(item string) (guard, error) {
 	path := filepath.Join(item, dir)
