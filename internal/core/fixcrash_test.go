@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -37,9 +38,13 @@ func (s *shelf) at(t *testing.T, root string) *shelf {
 // run could be killed.
 func (s *shelf) killedEverywhere(run func()) []string {
 	s.t.Helper()
+	// Files can be made at the same time.
+	var one sync.Mutex
 	var left []string
 	folder := s.t.TempDir()
 	core.AtEveryCrashPoint(func() {
+		one.Lock()
+		defer one.Unlock()
 		to := filepath.Join(folder, fmt.Sprint(len(left)+1))
 		clone(s.t, s.root, to)
 		left = append(left, to)
