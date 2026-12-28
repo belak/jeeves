@@ -154,12 +154,6 @@ func (s *server) set(id, body string) {
 	s.releases[id] = body
 }
 
-func (s *server) delete(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.releases, id)
-}
-
 // requests returns what was asked for since the last time.
 func (s *server) requests() []string {
 	s.mu.Lock()

@@ -47,6 +47,9 @@ func (l library) assertHolds(path string, s sound, seed int) {
 
 // The conversion itself is tested with every depth and number of channels.
 func TestEveryKindOfFileIsImported(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the format matrix")
+	}
 	t.Parallel()
 	deep := sound{Rate: 96_000, Bits: 24, Channels: 2, Seconds: 0.45, Level: 0.5}
 	wide := sound{Rate: 96_000, Bits: 32, Channels: 6, Seconds: 0.45, Level: 0.5}
@@ -160,9 +163,13 @@ func TestFLACsWithoutAllThatTheirHeaderHas(t *testing.T) {
 		program(t, "metaflac", append(args, l.path("../rip/1.flac"))...)
 		return l
 	}
-	for _, args := range [][]string{
-		{noMD5}, {"--set-total-samples=0"}, {noMD5, "--set-total-samples=0"},
-	} {
+	missing := [][]string{
+		{noMD5, "--set-total-samples=0"}, {noMD5}, {"--set-total-samples=0"},
+	}
+	if testing.Short() {
+		missing = missing[:1]
+	}
+	for _, args := range missing {
 		l := patched(args...)
 		l.imports(choice{})
 		l.assertHolds(imported(1), cd, 1)

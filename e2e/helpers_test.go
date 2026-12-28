@@ -125,17 +125,6 @@ func newLibrary(t *testing.T, config string) library {
 	return l
 }
 
-// copy is the same library, with its times and the files next to it, in a folder
-// of its own.
-func (l library) copy(t *testing.T) library {
-	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	assert.NoError(t, err)
-	base = filepath.Join(base, "copy")
-	run(t, "cp", "-Rp", filepath.Dir(l.root), base)
-	return library{t: t, root: filepath.Join(base, filepath.Base(l.root))}
-}
-
 func (l library) path(path string) string {
 	return filepath.Join(l.root, path)
 }
@@ -152,15 +141,6 @@ func (l library) read(path string) string {
 	content, err := os.ReadFile(l.path(path))
 	assert.NoError(l.t, err)
 	return string(content)
-}
-
-// stride is how far apart the points of a recovery sweep are. A short run tries
-// a few, spread over the whole command, and still ends with one that finishes.
-func stride(full int) int {
-	if testing.Short() {
-		return max(full, 7)
-	}
-	return full
 }
 
 type output struct {
@@ -198,14 +178,6 @@ func (l library) ok(item string) string {
 	out := l.dryRun(item)
 	assert.Equal(l.t, 0, out.code, "%s", out.stderr)
 	return out.stdout
-}
-
-// fails returns the errors of a dry run that failed.
-func (l library) fails(item string) string {
-	l.t.Helper()
-	out := l.dryRun(item)
-	assert.Equal(l.t, 1, out.code, "%s%s", out.stdout, out.stderr)
-	return out.stderr
 }
 
 // snapshot is every file below a folder, with its content or link target.

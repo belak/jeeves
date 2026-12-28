@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,6 +138,8 @@ func TestProgramsThatDoNotWork(t *testing.T) {
 				`1.flac\t-1\t1\t0.5\nAlbum\t-1\t1\t0.5\n'`, unexpected},
 	} {
 		t.Run(name, func(t *testing.T) {
+			shortOnly(t, name, "metaflac failing", "metaflac damaging the audio",
+				"flac printing nonsense", "rsgain nonsense")
 			l := c.prepare(t)
 			// The cover check of a settled item needs none of them.
 			replace(t, c.program, c.commands)
@@ -161,6 +164,14 @@ func TestProgramsThatDoNotWork(t *testing.T) {
 	l.fix()
 	t.Setenv("PATH", t.TempDir())
 	l.assertSettled()
+}
+
+// shortOnly skips a case in short runs, unless it is one that shows a rule.
+func shortOnly(t *testing.T, name string, kept ...string) {
+	t.Helper()
+	if testing.Short() && !slices.Contains(kept, name) {
+		t.Skip("one case for each rule")
+	}
 }
 
 func TestImportingWithoutWorkingPrograms(t *testing.T) {
@@ -227,6 +238,8 @@ whole() { ` + real + ` "$@" || exit 1; }
 			"flac changed"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			shortOnly(t, name, "lame missing", "flac killed",
+				"flac with other audio")
 			l := c.prepare(t)
 			replace(t, c.program, c.commands)
 			l.refusesImport(choice{}, c.want)

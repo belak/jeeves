@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -125,14 +124,6 @@ func (s synced) sync(args ...string) string {
 	return out.stdout
 }
 
-// fails runs sync --yes, which has to fail, and returns its errors.
-func (s synced) fails(args ...string) string {
-	s.t.Helper()
-	out := s.jeeves(append([]string{"sync", "--yes"}, args...)...)
-	assert.Equal(s.t, 1, out.code, "%s%s", out.stdout, out.stderr)
-	return out.stderr
-}
-
 // encoded is how often lame encoded since the last call.
 func (s synced) encoded() int {
 	s.t.Helper()
@@ -236,43 +227,4 @@ func (l library) encodeDistinct(path string, tone int) string {
 		"--sample-rate=44100", "-o", full, full+".pcm")
 	assert.NoError(l.t, os.Remove(full+".pcm"))
 	return strings.TrimSpace(run(l.t, "metaflac", "--show-md5sum", full))
-}
-
-// sameAsNew checks that the library is what a new one with its settings would
-// be, apart from the times in the manifests.
-func (s synced) sameAsNew() {
-	s.t.Helper()
-	name := filepath.Base(s.dst.root) + "-new"
-	other := s.at(s.t, filepath.Join(filepath.Dir(s.dst.root), name))
-	assert.NoError(s.t, os.RemoveAll(other.dst.root))
-	other.dst.write(".jeeves/library.toml", s.dst.read(".jeeves/library.toml"))
-	other.sync()
-	got, want := s.media(), other.media()
-	for name := range got {
-		if strings.HasSuffix(name, ".txt") {
-			delete(got, name)
-		}
-	}
-	assert.Equal(s.t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(got)))
-	for name, content := range want {
-		assert.True(s.t, got[name] == content, "%s differs from a new sync", name)
-	}
-	assert.Equal(s.t, other.records(), s.records())
-}
-
-// records are the manifests without what differs between two copies.
-func (s synced) records() []string {
-	s.t.Helper()
-	found, err := filepath.Glob(s.dst.path(".jeeves/manifest/*.toml"))
-	assert.NoError(s.t, err)
-	var out []string
-	for _, path := range found {
-		content, err := os.ReadFile(path)
-		assert.NoError(s.t, err)
-		lines := slices.DeleteFunc(strings.Split(string(content), "\n"),
-			func(line string) bool { return strings.HasPrefix(line, "modified = ") })
-		out = append(out, strings.Join(lines, "\n"))
-	}
-	slices.Sort(out)
-	return out
 }

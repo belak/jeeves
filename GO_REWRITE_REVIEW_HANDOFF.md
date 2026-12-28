@@ -59,7 +59,7 @@ Expose a completion hook that can use a cache. Let music own ReplayGain measurem
 
 Acceptance: a test kind can complete fields or choose a sidecar without a measurement method. The existing gain tests still pass, including cache reuse and the sample-rate case. Music import, fix, and sync continue to use the intended gain values.
 
-Code references: [Completer](internal/core/kind.go#L44), [measurement cache](internal/core/measure.go), [import cache transfer](internal/core/import.go#L711), [music measurement and completion](internal/kinds/music/measure.go), [gain tests](e2e/gain_test.go).
+Code references: [Completer](internal/core/kind.go#L44), [measurement cache](internal/core/measure.go), [import cache transfer](internal/core/import.go#L711), [music measurement and completion](internal/kinds/music/measure.go), [gain tests](internal/kinds/music/gain_test.go).
 
 ## Final verification
 

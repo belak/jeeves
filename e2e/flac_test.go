@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
@@ -21,11 +20,6 @@ func (l library) withoutMD5(path string) {
 	// STREAMINFO's MD5 follows the marker, the block header, and 18 bytes.
 	copy(flac[4+4+18:], make([]byte, 16))
 	l.write(path, string(flac))
-}
-
-func (l library) md5(path string) string {
-	l.t.Helper()
-	return strings.TrimSpace(run(l.t, "metaflac", "--show-md5sum", l.path(path)))
 }
 
 // script makes a folder with a flac that runs these shell commands.
@@ -53,7 +47,7 @@ func TestASignalWhileHashingLeavesNoTemporaryFile(t *testing.T) {
 	for signal := range signals {
 		// The second flac stops jeeves, which started it.
 		path := script(t, fmt.Sprintf(`case "$*" in *--decode*) exec %s "$@";; `+
-			`esac; kill -%d "$PPID"; exec %s 1`, real, int(signal), sleep))
+			`esac; kill -%d "$PPID"; exec %s 1 >/dev/null 2>&1`, real, int(signal), sleep))
 		l := settled(t)
 		l.withoutMD5(first)
 		folder := t.TempDir()

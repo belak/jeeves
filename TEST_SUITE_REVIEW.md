@@ -21,18 +21,16 @@ The end-to-end test executable now links the CLI entry point and runs it in subp
 | Codec and metadata round-trips | Music package with real media and independent read-back |
 | Signals, terminal behavior, cross-process locks, and interrupted writes | Real subprocesses and on-disk state |
 
-The end-to-end tests generally check user-visible outcomes. The full audio-format matrix runs in the music package and the template errors in the core package, with a few representative cases left end to end. The sync decision table is already a good small contract test.
+The `e2e` package has a normal run of each command, and what needs a real process: a few kills and signals, locks between processes, and terminal prompts. It doesn't repeat rules or edge cases that a package test can check. The full audio-format matrix runs in the music package and the template errors in the core package.
 
-Sync is tested through the exported API of the core package, with a small text kind in `notes_test.go`. After any change, a synced library has to hold what a new sync would give and what the user put there, and a second sync has to find nothing to do. Recovery tests copy the library at every crash point of one run and sync each copy again. The end-to-end sync tests keep real audio and pictures, processes that are really killed, locks between processes, and the command line.
+Sync, fixing, importing, editing, removing files, and finding items are tested through the exported API of the core package, with a small text kind in `notes_test.go`. After any change, a synced library has to hold what a new sync would give and what the user put there, and a second sync has to find nothing to do. Recovery tests copy the library at every crash point of one run and finish each copy. The randomized test in `random_test.go` makes changes along a chain of synced libraries, and stands in for a kill by putting back the copy from a random crash point. `JEEVES_SEED` runs one seed again, and `JEEVES_RANDOM=10m` runs new seeds for that long.
 
-Fixing, removing files, and finding items are tested the same way. A fixed library has to hold an exact set of files, a second fix has to find nothing to do, and a fix that is refused has to leave every file as it was. The end-to-end tests of these keep real audio, prompts in a terminal, two runs at once, a few real kills, and what the commands print.
-
-Tags, covers, ReplayGain, and importing audio are tested in the music package, on real files and with the real programs, but without starting Jeeves. TagLib, `metaflac`, and `rsgain` check the results. The end-to-end tests of these keep real kills and signals, prompts and drawing in a terminal, and files that change during a run. `internal/audiotest` generates the audio for both.
+Tags, covers, ReplayGain, syncing to MP3, switching releases, and importing audio are tested in the music package, on real files and with the real programs, but without starting Jeeves. TagLib, `metaflac`, and `rsgain` check the results. `internal/audiotest` generates the audio for both.
 
 ## Other iteration improvements
 
 - The lock-timeout test exercises the real filesystem lock with an immediate deadline. The usage matrix now runs in the CLI package, with a smaller test for executable exit codes.
-- `just test -short ./...` takes about 17 seconds, against 43 seconds for the full suite. `just test ./internal/...` takes about 10 seconds. Recovery sweeps interrupt a command at every seventh point, and the randomized test runs one seed. Two checks that a sweep hits a narrow window are looser or skipped.
+- `just test -short ./...` takes about 10 seconds, against 13 for the full suite. Short runs try fewer random seeds, one case for each rule about failing programs, and skip the music format matrix and the 16 MB pictures.
 - On macOS, most of the wait is for the disk to empty its own cache at each flush. Short runs use the plain `fsync` fallback through the existing failure hook. The full suite keeps the complete flush. Raising `-parallel` made no clear difference.
 - The music tests run real programs, since mocks would hide changes in what those accept and print. Most runs take about 5 ms. Starting one makes every page of the test process slow to write to again, so the package keeps its heap small.
 - Generated media is encoded once per run. Recovery sweeps whose setup runs Jeeves or other programs copy one pristine library for each attempt.

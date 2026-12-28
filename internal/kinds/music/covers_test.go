@@ -159,6 +159,11 @@ func TestTheCoverOfAnAlbum(t *testing.T) {
 			files: files{"cover.jpg": small}, cover: small},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// The limits on a picture's bytes take 16 MB ones.
+			if testing.Short() && (name == "too many bytes" ||
+				name == "as many bytes as fit") {
+				t.Skip("large pictures")
+			}
 			t.Parallel()
 			l := duo(t)
 			l.embed(oneFLAC, c.flac...)
@@ -609,6 +614,10 @@ func TestUpdatingGetsAMissingCover(t *testing.T) {
 		{jpg(500, 500, 2), "embedded"}, {jpg(900, 300, 2), "offered"},
 		{"", "offered"},
 	} {
+		// One case shows the rule.
+		if testing.Short() && c.wins != "embedded" {
+			continue
+		}
 		l := rip(t)
 		asked := 0
 		l.kind = source{asked: &asked}

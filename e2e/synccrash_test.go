@@ -3,14 +3,13 @@
 package e2e
 
 // A sync that is really killed, and then run again, gives what a new sync
-// would. The core package tests every point of it, so these are only some.
+// would.
 
 import (
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -74,69 +73,32 @@ func (s synced) assertNew(want map[string]string) {
 	assert.Equal(s.t, len(want), len(got), "%v", s.files())
 }
 
-// killedEverywhere changes a synced library's two ends, and then checks that a
-// sync killed at each point, and run again, gives what a new sync would.
-func killedEverywhere(t *testing.T, s synced, change func()) {
-	t.Helper()
-	s.sync()
-	s.dst.write("A/X/notes.txt", "mine")
-	change()
-
-	newer := s.at(t, filepath.Join(filepath.Dir(s.src.root), "new"))
-	assert.NoError(t, os.MkdirAll(filepath.Join(newer.dst.root, ".jeeves"), 0o755))
-	newer.dst.write(".jeeves/library.toml",
-		s.dst.read(".jeeves/library.toml"))
-	newer.dst.write("A/X/notes.txt", "mine")
-	newer.sync()
-	want := newer.media()
-
-	// Several at once, until one gets to its end.
-	const step = 7
-	const batch = 12 * step
-	var done atomic.Bool
-	for first := 1; !done.Load(); first += batch {
-		assert.True(t, first < 300, "it never ends")
-		t.Run(fmt.Sprint(first), func(t *testing.T) {
-			for n := first; n < first+batch; n += step {
-				t.Run(fmt.Sprint(n), func(t *testing.T) {
-					t.Parallel()
-					one := s.copyTo(t, filepath.Join(t.TempDir(), "ipod"))
-					if !one.killedAt(n) {
-						done.Store(true)
-						assert.True(t, n > 10, "%d crash points", n)
-					} else {
-						one.sync()
-					}
-					one.assertNew(want)
-					assert.Equal(t, "no changes\n", one.sync())
-				})
-			}
-		})
-	}
-}
-
+// The core tests try every point. This kills a real process early and late.
 func TestASyncThatIsKilled(t *testing.T) {
 	t.Parallel()
 	src := newLibrary(t, music)
-	for i, album := range []string{"X", "Y", "W", "Z", "R"} {
+	for i, album := range []string{"X", "Y", "Z"} {
 		src.addAlbum("src/"+album, "A", album, i+1)
 	}
-	src.addAlbum("src/V", "A", "V", 6, 7)
-	src.write("src/V/cover.jpg", jpg(t, 50, 50, 1))
 	sameTitle(src, "X", "Y")
-	s := newSynced(t, src, "convert = \"mp3-v9\"\n[sync]\ncover_file = true")
+	s := newSynced(t, src, "convert = \"mp3-v9\"")
+	s.sync()
+	// A swap of the same file names, a move, and a new item.
+	s.swap("X", "Y")
+	s.rename("Z", "Z", "Q")
+	src.addAlbum("src/N", "A", "N", 8)
 
-	killedEverywhere(t, s, func() {
-		// A swap of the same file names, a move, a removal, new tags
-		// alone, a new cover, a title, and a new item.
-		s.swap("X", "Y")
-		s.rename("Z", "Z", "Q")
-		s.remove("src/W")
-		src.write("src/R/.jeeves/overrides.toml",
-			"[item]\ngenre = \"Jazz\"\n")
-		src.write("src/V/cover.jpg", jpg(t, 60, 60, 2))
-		src.write("src/V/.jeeves/overrides.toml",
-			"[file.\"1-01\"]\ntitle = \"New\"\n")
-		src.addAlbum("src/N", "A", "N", 8)
-	})
+	newer := s.at(t, filepath.Join(filepath.Dir(src.root), "new"))
+	newer.dst.write(".jeeves/library.toml",
+		s.dst.read(".jeeves/library.toml"))
+	newer.sync()
+	want := newer.media()
+
+	for _, at := range []int{4, 12} {
+		one := s.copyTo(t, filepath.Join(t.TempDir(), "ipod"))
+		assert.True(t, one.killedAt(at), "%d", at)
+		one.sync()
+		one.assertNew(want)
+		assert.Equal(t, "no changes\n", one.sync())
+	}
 }

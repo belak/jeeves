@@ -174,13 +174,13 @@ func TestTheGuard(t *testing.T) {
 	assert.NoError(t, err)
 	also.Close()
 	go func() {
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
 		reading.Close()
 	}()
 	start = time.Now()
 	alone, err = takeItem(item)
 	assert.NoError(t, err)
-	assert.True(t, time.Since(start) >= 200*time.Millisecond)
+	assert.True(t, time.Since(start) >= 60*time.Millisecond)
 	alone.Close()
 	assert.True(t, unsupported(unix.ENOTSUP))
 }
