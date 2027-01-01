@@ -8,13 +8,16 @@ package music_test
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
+	"go.senan.xyz/taglib"
 
 	"github.com/belak/jeeves/internal/audiotest"
 )
@@ -436,6 +439,44 @@ func TestPicturesThatAFLACCannotHold(t *testing.T) {
 		rip(t, "album", backCover, large).refusesImport(choice{},
 			"1.wav: its back cover takes")
 	})
+}
+
+// Singles that aren't on any album have no numbers.
+func TestTracksWithoutANumber(t *testing.T) {
+	t.Parallel()
+	l := newLibrary(t)
+	untitled := map[string][]string{"ALBUM": {"Album"}, "ALBUMARTIST": {"A"}}
+	for name, content := range map[string]string{
+		"Stars.flac": flac(t, 1), "Matter.flac": flac(t, 2), "Mix.mp3": mp3(t, 3),
+	} {
+		l.write("../rip/"+name, content)
+		tags := maps.Clone(untitled)
+		tags["TITLE"] = []string{strings.TrimSuffix(name, filepath.Ext(name))}
+		assert.NoError(t, taglib.WriteTags(
+			l.path("../rip/"+name), tags, taglib.Clear))
+	}
+	// One that has a number keeps it.
+	l.write("../rip/one.flac", tagged(t, 1))
+	l.imports(choice{})
+	for _, name := range []string{"Stars.flac", "Matter.flac", "Mix.mp3"} {
+		tags := l.tags(item + "/" + name)
+		for _, tag := range []string{"TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER"} {
+			assert.Zero(t, tags[tag], "%s: %s", name, tag)
+		}
+	}
+	assert.Equal(t, []string{"1"}, l.tags(oneFLAC)["DISCNUMBER"])
+	lock := l.read(item + "/.jeeves/lock.toml")
+	for _, key := range []string{"1-01", "x-01", "x-02", "x-03"} {
+		assert.Contains(t, lock, "[file.'"+key+"']")
+	}
+
+	dst := l.converting("")
+	_, err := dst.sync(l)
+	assert.NoError(t, err)
+	dst.read(item + "/Stars.mp3")
+	review, err := dst.sync(l)
+	assert.NoError(t, err)
+	assert.Equal(t, "", review)
 }
 
 // An MP3 can be cut without any sign but its Info header.

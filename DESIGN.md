@@ -182,7 +182,8 @@ MusicBrainz release track. `update` finds each file's new values with it.
 Each file has a **key**, such as `1-03` (disc 1, track 3) or `s01e03` (season 1,
 episode 3). Jeeves picks it at import from the file's position, and it never
 changes afterwards, even if the file is renumbered. It is only a label that
-overrides use to refer to the file.
+overrides use to refer to the file. Files that `import --keep-tags` finds no track
+number for, such as singles that aren't on an album, get `x-01`, `x-02`, and so on.
 
 **Finding files.** There is one rule: a file is found by the `name` in the
 lockfile. Jeeves never guesses.
@@ -832,7 +833,8 @@ changes. After that it stays settled.
 - Covers that have to be converted or made smaller are embedded again, since
   another encoder gives other bytes.
 - Files imported with `--keep-tags` get disc 1 of 1 if nothing says which disc they
-  are, like those of a release with one disc. Turnip leaves the disc out.
+  are, like those of a release with one disc. Turnip leaves the disc out. So does
+  Jeeves for a file without a track number.
 - An MP3 of a hidden track 0 gets track number 0, which turnip can't write.
 - MusicBrainz dates with unknown parts keep the known start: `1988-??-02` becomes
   `1988`, and `????-03-05` is left out. Turnip writes them as they are.

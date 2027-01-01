@@ -349,21 +349,29 @@ func (Kind) Assign(
 func (Kind) Describe(files []core.InputFile) ([]core.Described, error) {
 	seen := map[core.FileKey]bool{}
 	var out []core.Described
+	unnumbered := 0
 	for _, file := range firstValues(files) {
 		at := position(file)
-		if !at.numbered {
-			return nil, errors.New(
-				"no track number in the tags or name: " + file.Name)
-		}
 		key := core.FileKey(fmt.Sprintf("%d-%02d", at.disc, at.number))
+		if !at.numbered {
+			unnumbered++
+			key = core.FileKey(fmt.Sprintf("x-%02d", unnumbered))
+		}
 		if seen[key] {
 			return nil, fmt.Errorf("another file is disc %d, track %d too: %s",
 				at.disc, at.number, file.Name)
 		}
 		seen[key] = true
 		fields := file.Fields
-		fields["disc"] = core.Int(at.disc)
-		fields["number"] = core.Int(at.number)
+		if at.numbered {
+			fields["number"] = core.Int(at.number)
+		}
+		// Without a number, disc 1 would only be a guess.
+		_, tagged := fields["disc"]
+		_, sorted := folderDisc(file.Name)
+		if at.numbered || tagged || sorted {
+			fields["disc"] = core.Int(at.disc)
+		}
 		if at.title != "" {
 			fields["title"] = core.Text(at.title)
 		}
