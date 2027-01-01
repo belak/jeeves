@@ -305,29 +305,27 @@ func readOverrides(
 	if err != nil {
 		return out, err
 	}
-	if err := top.only("item", "file", "normalize", "names"); err != nil {
+	if err := top.only("item", "file", "normalize"); err != nil {
 		return out, err
 	}
 	if out.normalize, err = normalizeSettings(top, schema); err != nil {
 		return out, err
 	}
-	// itemTable reads a table of fields that are for the whole item.
-	itemTable := func(name string, roles []Role) (Fields, error) {
-		table, ok, err := top.sub(name)
-		if err != nil || !ok {
-			return nil, err
-		}
-		fields, err := table.fields(schema, roles)
+	item, ok, err := top.sub("item")
+	if err != nil {
+		return out, err
+	}
+	if ok {
+		out.item, out.names.item, err = item.overrides(schema)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
-		return fields, table.noFileFields(schema, fields)
-	}
-	if out.item, err = itemTable("item", []Role{RoleStored}); err != nil {
-		return out, err
-	}
-	if out.names.item, err = itemTable("names", nameRoles); err != nil {
-		return out, err
+		if err := item.noFileFields(schema, out.item); err != nil {
+			return out, err
+		}
+		if err := item.noFileFields(schema, out.names.item); err != nil {
+			return out, err
+		}
 	}
 
 	files, err := top.files()
@@ -338,21 +336,30 @@ func readOverrides(
 		if _, ok := l.hashes[file.key]; !ok {
 			return out, file.error("no such file in the lockfile")
 		}
-		names, ok, err := file.sub("names")
+		fields, names, err := file.overrides(schema)
 		if err != nil {
 			return out, err
 		}
-		if ok {
-			out.names.files[file.key], err = names.fields(schema, nameRoles)
-			if err != nil {
-				return out, err
-			}
-		}
-		out.files[file.key], err = file.fields(
-			schema, []Role{RoleStored}, "names")
-		if err != nil {
-			return out, err
+		out.files[file.key] = fields
+		if names != nil {
+			out.names.files[file.key] = names
 		}
 	}
 	return out, nil
+}
+
+// overrides reads the table of an item or a file, and the path table in it,
+// whose values only the name templates see.
+func (s section) overrides(schema *Schema) (fields, names Fields, err error) {
+	path, ok, err := s.sub("path")
+	if err != nil {
+		return nil, nil, err
+	}
+	if ok {
+		if names, err = path.fields(schema, nameRoles); err != nil {
+			return nil, nil, err
+		}
+	}
+	fields, err = s.fields(schema, []Role{RoleStored}, "path")
+	return fields, names, err
 }

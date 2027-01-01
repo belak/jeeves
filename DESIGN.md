@@ -266,10 +266,10 @@ Three more tables cover cases turnip needed:
 [normalize]             # replaces the library's setting for this item
 featured_artists = "none"
 
-[names]                 # what templates see; tags keep the real value
+[item.path]             # what the name templates see; tags keep the real value
 album = "Cross"
 
-[file."1-03".names]     # the same for one file, such as an overlong title
+[file."1-03".path]      # the same for one file, such as an overlong title
 title = "Blue"
 ```
 
@@ -633,7 +633,7 @@ path = "Miles Davis/Kind of Blue (1959)"     # its folder here
 album = "Kind of Blue"
 year = 1959
 
-[names]   # from the overrides, for this library's templates
+[names]   # [item.path] of the overrides, for this library's templates
 album = "KoB"
 
 [file."1-03"]
@@ -668,7 +668,7 @@ sync rebuilds copies whose source has additional properties and records the
 fingerprints for future runs.
 
 When the source is itself a synced library, its manifests say what its items are, where
-an archive has lockfiles and overrides. Values and `[names]` come from there. Nothing
+an archive has lockfiles and overrides. Values, and those for paths, come from there. Nothing
 else is different: `source` is the audio of the file in that library, wherever that one
 got it from. A file there that isn't as its manifest says is an error, which `sync` in that
 library solves. It is locked while another one syncs from it, also during the review, so

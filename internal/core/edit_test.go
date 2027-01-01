@@ -23,7 +23,8 @@ func TestSavingWithoutChangesGivesTheSameText(t *testing.T) {
 		"# mine\n[item]   # album\ngenre = \"Jazz\"\n\n# why\n" +
 			"[file.\"1-02\"]\ntitle = \"2\"\n",
 		"item.genre = \"Jazz\"\nfile.\"1-01\".title = \"1\"\n",
-		"[file.\"1-01\".names]\ntitle = \"1\"\n",
+		"[file.\"1-01\".path]\ntitle = \"1\"\n",
+		"[item.path]\ngenre = \"J\"\n",
 		"[file]\n\"1-01\" = { title = \"1\" }\n",
 		"[file.\"1-01\"]\r\nlyrics = \"\"\"\r\n[item]\r\n#= not ours\r\n" +
 			"[a]   #= b\r\n\"\"\"\r\n",
@@ -54,6 +55,25 @@ func TestReferencesGoBelowTheirTable(t *testing.T) {
 		"\n[file.'1-02']   #= Two #\n#= title = \"Two\"   # from x\n", got)
 }
 
+// Its [item] is added like any other, and both can be used.
+func TestATableBesideItsPathTable(t *testing.T) {
+	text := "[item.path]\ngenre = \"J\"\n"
+	shown, err := addReferences([]byte(text), testReferences)
+	assert.NoError(t, err)
+	assert.Contains(t, string(shown), "\n[item]   #= the whole item\n")
+	saved := strings.Replace(string(shown),
+		`#= genre = ""   # not set`, `genre = "Jazz"`, 1)
+	got, err := removeReferences([]byte(saved))
+	assert.NoError(t, err)
+	assert.Equal(t, text+"\n[item]   # the whole item\ngenre = \"Jazz\"\n",
+		string(got))
+	parsed, err := readOverrides("", got, lock{}, &Schema{Fields: []FieldDef{
+		{Name: "genre", Scope: ScopeItem}}})
+	assert.NoError(t, err)
+	assert.Equal(t, Fields{"genre": Text("Jazz")}, parsed.item)
+	assert.Equal(t, Fields{"genre": Text("J")}, parsed.names.item)
+}
+
 func TestAUsedTableIsKept(t *testing.T) {
 	shown, err := addReferences(nil, testReferences)
 	assert.NoError(t, err)
@@ -69,7 +89,7 @@ func TestAUsedTableIsKept(t *testing.T) {
 
 func TestRemovingKeepsTheRest(t *testing.T) {
 	text := []byte("# mine\n[file.\"1-01\"]\ntitle = \"1\"\n\n# loose\n\n" +
-		"[file.\"1-01\".names]\ntitle = \"x\"\n\n" +
+		"[file.\"1-01\".path]\ntitle = \"x\"\n\n" +
 		"# two\n[file.\"1-02\"]   # Two\n# why\ntitle = \"2\"\n" +
 		"composer = \"C\"  # sure\n")
 	got, err := removeKeys(text, "file", "1-01")

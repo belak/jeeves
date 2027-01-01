@@ -195,8 +195,8 @@ var fixes = []struct {
 	}},
 	{"another letter case, and names that swap", func(s *shelf) {
 		assert.NoError(s.t, s.fix())
-		s.override("[names]\nshelf = \"a\"\nbook = \"x\"\n" +
-			"[file.1.names]\ntitle = \"t2\"\n[file.2.names]\ntitle = \"t1\"\n")
+		s.override("[item.path]\nshelf = \"a\"\nbook = \"x\"\n" +
+			"[file.1.path]\ntitle = \"t2\"\n[file.2.path]\ntitle = \"t1\"\n")
 	}, map[string]string{
 		"a/x/t1.note": note("T2", "two"), "a/x/t2.note": note("T1", "one"),
 		"a/x/log.txt": "mine",
@@ -212,8 +212,8 @@ var fixes = []struct {
 		"A/X/log.txt": "mine",
 	}},
 	{"names for templates", func(s *shelf) {
-		s.override("[names]\nbook = \"Short\"\n" +
-			"[file.1.names]\ntitle = \"First\"\n")
+		s.override("[item.path]\nbook = \"Short\"\n" +
+			"[file.1.path]\ntitle = \"First\"\n")
 	}, map[string]string{
 		"A/Short/First.note": note("T1", "one"),
 		"A/Short/T2.note":    note("T2", "two"),
@@ -315,7 +315,7 @@ func TestBooksThatShareAFolderSettle(t *testing.T) {
 	other := *s
 	other.book = "in/y"
 	writeBook(t, s.root, other.book, "Y", "three")
-	other.override("[names]\nshelf = \"a\"\n")
+	other.override("[item.path]\nshelf = \"a\"\n")
 	assert.NoError(t, other.fix())
 	want := tree(t, s.root)
 	assert.Equal(t, 4, len(want))
@@ -363,7 +363,7 @@ func TestTheLockfileKeepsItsValues(t *testing.T) {
 	files["1"].(map[string]any)["name"] = "Other.note"
 	files["2"].(map[string]any)["name"] = "T2.note"
 	// The kind can't store a line break, so the file gets another value.
-	s.override("[file.1]\nauthor = \"\"\n[file.1.names]\ntitle = \"Other\"\n")
+	s.override("[file.1]\nauthor = \"\"\n[file.1.path]\ntitle = \"Other\"\n")
 	assert.NoError(t, s.fix())
 	assert.Equal(t, want, decode())
 }
@@ -553,13 +553,15 @@ func TestBadOverridesAreErrors(t *testing.T) {
 		{"[item]\ngenre = [\"a\"]", "genre must be a string"},
 		{"[item]\ntopics = \"a\"", "topics must be a list of strings"},
 		{"[item]\nbook = \"\"", "1: book is missing"},
-		{"[names]\ntitle = \"X\"", "title must be set for each file"},
-		{"[names]\nshelf = \"\"", "name is empty"},
-		{"[file.1.names]\ntitel = \"X\"", "names] unknown field: titel"},
+		{"[item.path]\ntitle = \"X\"", "title must be set for each file"},
+		{"[item.path]\nshelf = \"\"", "name is empty"},
+		{"[file.1.path]\ntitel = \"X\"", "path] unknown field: titel"},
 		{"[normalize]\ntitles = \"x\"", "must be one of: kept, upper"},
 		{"[normalize]\nfoo = \"x\"", "unknown setting: foo"},
 		{"[file.2]\ntitle = \"t1\"", "1 and 2"},
 		{"[itme]\n", "unknown key: itme"},
+		{"[names]\nbook = \"x\"", "unknown key: names"},
+		{"[item]\npath = 1", "path must be a table"},
 		{"file = 1", "file must be a table"},
 		{"[file]\n1 = 1", "1 must be a table"},
 		{"[item]\ngenre = \"a\"\ngenre = \"b\"", "overrides.toml: "},

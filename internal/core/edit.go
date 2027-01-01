@@ -298,6 +298,7 @@ type heading struct {
 
 type definedKey struct {
 	key    []string // with the table's
+	table  int      // how much of it is the table's
 	inline bool     // whether its value is an inline table
 }
 
@@ -308,7 +309,9 @@ func (l layout) definedByKeys(table []string) bool {
 		return len(key) >= len(prefix) && slices.Equal(key[:len(prefix)], prefix)
 	}
 	return slices.ContainsFunc(l.keys, func(k definedKey) bool {
-		return begins(k.key, table) || k.inline && begins(table, k.key)
+		// Not for [item.path], which can have an [item] beside it.
+		return begins(k.key, table) && k.table < len(table) ||
+			k.inline && begins(table, k.key)
 	})
 }
 
@@ -354,7 +357,8 @@ func readLayout(text []byte) (layout, error) {
 		}
 		value := node.Value()
 		out.keys = append(out.keys, definedKey{
-			slices.Concat(table, key), value.Kind == unstable.InlineTable,
+			slices.Concat(table, key), len(table),
+			value.Kind == unstable.InlineTable,
 		})
 		quote(value)
 	}

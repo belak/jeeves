@@ -78,7 +78,7 @@ func (w *world) put(b *randomBook) {
 	write(w.t, filepath.Join(w.source(b.folder), lockName), lock)
 	if b.short != "" {
 		write(w.t, filepath.Join(w.source(b.folder), overridesName),
-			"[names]\nbook = \""+b.short+"\"\n")
+			"[item.path]\nbook = \""+b.short+"\"\n")
 	}
 }
 

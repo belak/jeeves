@@ -74,8 +74,8 @@ func TestADeviceGetsWhatADirectSyncWould(t *testing.T) {
 		{"convert = 'memo'\n[sync]\nindex = true", "convert = 'memo'"},
 	} {
 		s := newShelves(t, c[0])
-		s.override("X", "[item]\ngenre = \"Jazz\"\n[names]\nbook = \"Short\"\n"+
-			"[file.2.names]\ntitle = \"Two\"\n")
+		s.override("X", "[item]\ngenre = \"Jazz\"\n[item.path]\nbook = \"Short\"\n"+
+			"[file.2.path]\ntitle = \"Two\"\n")
 		s.sync()
 		device := s.device("device", c[1])
 		direct := s.at(t, filepath.Join(filepath.Dir(s.dst), "direct"))
