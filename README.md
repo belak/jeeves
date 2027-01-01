@@ -74,8 +74,11 @@ gets these tags from the next `fix`, and its synced libraries from the `sync` af
 Neither encodes any audio again.
 
 Libraries of books are newer, and can do less. `jeeves init books` makes one, and
-`jeeves import --keep-tags FOLDER` adds the EPUBs and KEPUBs in a folder, as one book or as books of
-one series. There is no metadata source for them yet. Books are kept as plain EPUB 3, so KEPUBs and
+`jeeves import FOLDER` adds the EPUBs and KEPUBs in a folder, as one book or as books of one series.
+It finds them on [Hardcover](https://hardcover.app), which needs a token of your own in
+`HARDCOVER_TOKEN`. [Make one](https://hardcover.app/account/api) with only the scope `read:catalog`.
+The ISBN, publisher, language, and translator stay as they are in the file. For a book that Hardcover
+doesn't have, use `--keep-tags`, which needs no token. Books are kept as plain EPUB 3, so KEPUBs and
 EPUB 2 are converted, which needs [calibre](https://calibre-ebook.com) on `PATH`. Books with DRM
 are refused.
 
@@ -156,7 +159,7 @@ just check   # formatting, lint, and tests
 
 The tests in `e2e` launch the Go test executable in CLI mode on generated
 media. Run them with `just test ./e2e` or `go test -tags testhooks ./e2e`.
-They use local servers for MusicBrainz and the Cover Art Archive.
+They use local servers for MusicBrainz, the Cover Art Archive, and Hardcover.
 
 With `-short`, the randomized test runs fewer seeds, the music tests skip
 some cases, and the tests in `e2e` don't wait for the disk to empty its cache.

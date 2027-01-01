@@ -732,7 +732,7 @@ a `sync` there has to wait.
 
 MusicBrainz and Hardcover both limit how much they can be asked, so what they say is
 cached, and requests go through one shared client. It is in `internal/fetch/`, which any kind
-can use. Hardcover isn't there yet.
+can use.
 
 | Source | Limit |
 |---|---|
@@ -979,9 +979,9 @@ Terry Pratchett/
 The cost is that what works on items works on whole series: `include` and `exclude` of
 `sync` can't pick single books, and a damaged book stops `fix` for its series.
 
-**What works today.** `import --keep-tags` adds books as new items, and `status`, `fix`, and `edit`
-work for them. There is no metadata source yet, and books can't be added to a series that is
-already in the library.
+**What works today.** `import` adds books as new items, from Hardcover or with `--keep-tags`, and
+`status`, `fix`, `edit`, and `update` work for them. Books can't be added to a series that is already
+in the library yet.
 `sync` makes plain copies, since core needs nothing more for that, but hasn't been tested much
 for books.
 
@@ -1145,11 +1145,25 @@ lack. Kobo's store files don't name a series. Hardcover has the series that a bo
 in, positions that can be fractions, and the roles of contributors. Open Library has series
 too, and needs no account, so it could be added for books that Hardcover doesn't have.
 
-- It needs the user's own token, from `HARDCOVER_TOKEN`. The token is never in
-  `library.toml`, the cache, or an error.
-- A book is looked up by its ISBN, and otherwise searched for by title and author. Kobo
-  often gives the ISBN of the printed book, so a match says which book it is, but not which
-  edition.
+- It needs the user's own token, from `HARDCOVER_TOKEN`, with the scope `read:catalog`. The token is
+  never in `library.toml`, the cache, or an error.
+- A book is looked up by its ISBN, and otherwise searched for by title and author. What is found is
+  always offered as a choice, even if it is only one. Hardcover's page for a book in a series means
+  that series, so its URL gives the series.
+- **Editions are never matched, or asked about.** Kobo often gives the ISBN of the printed book, so a
+  match says which book it is, but not which edition. What depends on the edition is the ISBN,
+  publisher, language, and translator. Hardcover isn't asked for those, and `import` keeps the file's
+  own values as overrides. They are always under the file, so they don't apply to books that are
+  added later. Everything else is the book's, so a translation is offered the title that Hardcover
+  has, which the review shows and an override can change.
+- Each file is found in the series by its ISBN, then by its title, and then by its place in the
+  series, with a warning. A file whose ISBN is known to be another book is never matched by its place.
+- A series lists duplicates, omnibuses, and parts of books too. A file can be one of those, but they
+  don't count in `3 of 41 books`. Of several books in one place, the one that most people have counts.
+- Entries that were merged into others are followed.
+- Hardcover has no sort names, so files get no `author_sort` without an override.
+- Each question has one field at the top, since Hardcover counts those and not requests. It plans to
+  limit how deep questions can go, so they are no deeper than the examples in its documentation.
 - An entry is a series, `hardcover:series/ID`, whose parts are its books. For a book without
   one it is the book, `hardcover:book/ID`. A file's `metadata_id` is the book's ID in both
   cases, so books are still found when a series is renumbered, or when `update --metadata`
@@ -1172,6 +1186,9 @@ need the same.
 - **Order:** the item's guard is held. New books are finished and checked in the item's
   staging folder, then moved to their names, which never replaces a file. Then the lockfile
   is saved, then the overrides.
+- **A book that Hardcover doesn't have** is added with `--keep-tags`, as an album without a release
+  is, but only that file goes without an entry. It gets no `metadata_id`, and its values are
+  overrides, while the series keeps its entry. `update` leaves such a file alone.
 - **After a crash** before the lockfile is saved, the new books are unmanaged files beside the
   old lockfile, and the item is still valid. Running the same `import` again takes a file at
   the right name if it has the right hash and metadata.
@@ -1187,14 +1204,11 @@ has to move that folder too, or say so in the review.
 
 ### Still to decide
 
-- **No entry at Hardcover:** how is such a book added to a series that has one? Every file has
-  to match a part of the entry so far.
 - **Joining items:** a book that was alone can get a sequel, which is then imported as a series
   of its own. How do the two become one item?
 - **Overrides for the whole item:** `import --keep-tags` of one book saves its author, publisher,
   and language under `[item]`, where they would also apply to books that are added later.
 - **Highlights:** do Kobo's highlights and reading positions survive a KEPUB that was made again?
-- **Editions:** which edition do the publisher and language come from, if the ISBN is of another?
 
 ## Code
 
@@ -1277,6 +1291,7 @@ type Kind interface {
 | `Completer` | what depends on the files themselves, such as covers and loudness | nothing, if missing |
 | `Importer` | checks input files and describes their local metadata | `import` |
 | `Source` | finding, fetching, and matching external metadata | metadata lookup during `import` and `update` |
+| `Collector` | for a `Source` whose entries grow, such as series: keys for files, and that having only some parts is normal | nothing, if missing |
 | `ArchiveConverter` | plans and makes archive-format copies, by what an input file holds | nothing, if missing |
 | `Syncer` | converting, and adapting items to `[sync]` settings | `convert`, `[sync]` |
 
@@ -1477,8 +1492,8 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   nothing. Restoring the name or running `jeeves rm` fixes it.
 - **Offline:** the subprocess tests are built with the `testhooks` tag. Go links
   the CLI into the test executable, and each child runs its command entry point.
-  The tag directs MusicBrainz and Cover Art Archive requests to test servers. In any test,
-  connecting to another machine is an error, also after a redirect.
+  The tag directs requests to MusicBrainz, the Cover Art Archive, and Hardcover to test servers. In
+  any test, connecting to another machine is an error, also after a redirect.
 - **Crashes:** killing Jeeves mid-write never damages a file, and the next `fix` or
   `sync` finishes the job.
 - **Sync:** a library that was updated is the same as a new one, also from another synced
@@ -1518,7 +1533,7 @@ The first six are done.
    3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
       fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre. *(done)*
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
-      to them. *(client and cache done)*
+      to them. *(done)*
    5. Adding books to a series.
    6. `sync`, with plain copies and then KEPUBs.
 

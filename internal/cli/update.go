@@ -19,7 +19,7 @@ func (a *app) updateCommand(parent *ff.FlagSet) *ff.Command {
 		Usage:     "jeeves update [FLAGS] [PATH...]",
 		ShortHelp: "fetch metadata again, and make files match it",
 		LongHelp: "Covers the items in each PATH, or in the current folder. Overrides are kept.\n" +
-			"--metadata switches one item to another release.",
+			"--metadata switches one item to another entry.",
 	}, o.orHere, a.update)
 }
 

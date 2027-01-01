@@ -20,7 +20,7 @@ func (a *app) importCommand(parent *ff.FlagSet) *ff.Command {
 	flags, o := newFlags("import", parent), &options{}
 	flags.metadata(o)
 	flags.BoolVar(&o.keepTags, 0, "keep-tags",
-		"use no release, and keep the files' tags as overrides")
+		"use no metadata source, and keep the files' tags as overrides")
 	flags.BoolVar(&o.refresh, 0, "refresh",
 		"ask for metadata again, instead of using what was fetched in the last day")
 	flags.text(&o.cover, "cover", "FILE",
@@ -330,6 +330,9 @@ func (a *app) show(o options, library *core.Library, plan *core.Import) {
 			keys[i] = string(key)
 		}
 		warn("no file for " + strings.Join(keys, ", "))
+	}
+	if plan.Having != "" {
+		fmt.Fprintf(a.stdout, "%s\n\n", plan.Having)
 	}
 	fmt.Fprintln(a.stdout, core.Render(
 		library.Kind.Schema(), plan.Target, plan.Changes, plan.Unused, o.all))

@@ -53,6 +53,7 @@ type Draft struct {
 	asked    *asked
 	lengths  []LengthGap
 	absent   []FileKey
+	having   string
 	warnings []string
 }
 
@@ -67,9 +68,12 @@ type Import struct {
 	// Target is where the item goes, relative to the library.
 	Target string
 	// Changes lead from what the input holds to what the item will.
-	Changes  []Change
-	Lengths  []LengthGap
-	Absent   []FileKey // parts of the entry that no file is
+	Changes []Change
+	Lengths []LengthGap
+	Absent  []FileKey // parts of the entry that no file is
+	// Having is such as "3 of 41 books", for an entry that is normal to have
+	// only a part of.
+	Having   string
 	Warnings []string
 	// Unused is what lost to a file that is added.
 	Unused []Unused
@@ -102,7 +106,11 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 	if err != nil {
 		return nil, err
 	}
-	assigned, doubts := source.Assign(input.files, entry.Parts)
+	assigned, doubts, err := source.Assign(
+		input.files, entry.Parts, l.Responses(false))
+	if err != nil {
+		return nil, err
+	}
 	fileOf := map[int]int{}
 	var unmatched []string
 	for file, part := range assigned {
@@ -127,11 +135,23 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 		fetched:  toml.LocalDate{Year: year, Month: int(month), Day: day},
 		item:     tomlFields(entry.Fields),
 	}}
+	collector, collects := source.(Collector)
+	var keys []FileKey
+	absent := 0
 	for p, part := range entry.Parts {
 		file, ok := fileOf[p]
 		if !ok {
-			draft.absent = append(draft.absent, part.Key)
+			if !part.Uncounted {
+				absent++
+			}
+			if !collects {
+				draft.absent = append(draft.absent, part.Key)
+			}
 			continue
+		}
+		if collects {
+			part.Key = collector.NextKey(keys)
+			keys = append(keys, part.Key)
 		}
 		if err := draft.add(file, part.Key, part.ID, part.Fields); err != nil {
 			return nil, err
@@ -146,7 +166,85 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 				LengthGap{part.Key, length, part.Length})
 		}
 	}
-	return draft, nil
+	if collects && absent > 0 {
+		draft.having = fmt.Sprintf("%d of %d %s",
+			len(keys), len(keys)+absent, collector.PartsName())
+	}
+	return draft, draft.keepLocal()
+}
+
+// keepLocal makes overrides of the values that only the files know.
+func (d *Draft) keepLocal() error {
+	schema := d.library.Kind.Schema()
+	local := slices.DeleteFunc(slices.Clone(schema.Fields),
+		func(def FieldDef) bool { return !def.Local })
+	if len(local) == 0 {
+		return nil
+	}
+	var text tomlWriter
+	for i, n := range d.order {
+		fields, err := d.describe(n)
+		if err != nil {
+			return err
+		}
+		kept := Fields{}
+		for _, def := range local {
+			if value := fields[def.Name]; schema.keeps(def, value) {
+				kept[def.Name] = value
+			}
+		}
+		text.fields(schema, kept, "file", string(d.lock.files[i].key))
+	}
+	d.Overrides = text.overrides()
+	return nil
+}
+
+// describe returns what one file of the input says about itself.
+func (d *Draft) describe(file int) (Fields, error) {
+	importer, err := d.library.importer()
+	if err != nil {
+		return nil, err
+	}
+	described, err := importer.Describe(d.input.files[file : file+1])
+	if err == nil && len(described) != 1 {
+		err = errors.New("the kind didn't describe it")
+	}
+	if err != nil {
+		return nil, invalid(d.input.path(d.input.files[file].Name), err)
+	}
+	return described[0].Fields, nil
+}
+
+// keeps says whether a file's value can become an override.
+func (s *Schema) keeps(def FieldDef, value Value) bool {
+	if !def.overridable() || isEmpty(value) {
+		return false
+	}
+	_, err := def.parse(tomlAny(value))
+	return err == nil
+}
+
+// fields writes a table of overrides, if there are any.
+func (w *tomlWriter) fields(
+	schema *Schema, fields Fields, table string, key ...string,
+) {
+	if len(fields) == 0 {
+		return
+	}
+	w.table(table, key...)
+	for _, def := range schema.Fields {
+		if value, ok := fields[def.Name]; ok {
+			w.value(def.Name, tomlAny(value))
+		}
+	}
+}
+
+// overrides is the text for a new item, or nil if it has none.
+func (w *tomlWriter) overrides() []byte {
+	if w.Len() == 0 {
+		return nil
+	}
+	return []byte(strings.TrimPrefix(w.String(), "\n"))
 }
 
 // Unmatched drafts the import of an input without an entry. The values of its
@@ -171,13 +269,7 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 	for _, def := range schema.Fields {
 		// A value of the wrong type can't be kept, which the review shows.
 		for _, file := range described {
-			value := file.Fields[def.Name]
-			ok := def.overridable() && !isEmpty(value)
-			if ok {
-				_, err := def.parse(tomlAny(value))
-				ok = err == nil
-			}
-			if !ok {
+			if !schema.keeps(def, file.Fields[def.Name]) {
 				delete(file.Fields, def.Name)
 			}
 		}
@@ -200,26 +292,15 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 		library: l, input: input, lock: lockFile{metadata: noMetadata},
 	}
 	var text tomlWriter
-	write := func(fields Fields, table string, key ...string) {
-		if len(fields) == 0 {
-			return
-		}
-		text.table(table, key...)
-		for _, def := range schema.Fields {
-			if value, ok := fields[def.Name]; ok {
-				text.value(def.Name, tomlAny(value))
-			}
-		}
-	}
-	write(item, "item")
+	text.fields(schema, item, "item")
 	for i, file := range described {
 		if err := draft.add(i, file.Key, "", nil); err != nil {
 			return nil, err
 		}
 		draft.checkCut(i)
-		write(file.Fields, "file", string(file.Key))
+		text.fields(schema, file.Fields, "file", string(file.Key))
 	}
-	draft.Overrides = []byte(strings.TrimPrefix(text.String(), "\n"))
+	draft.Overrides = text.overrides()
 	return draft, nil
 }
 
@@ -472,6 +553,7 @@ func (d *Draft) Plan() (*Import, error) {
 		added:     added,
 		Lengths:   d.lengths,
 		Absent:    d.absent,
+		Having:    d.having,
 		Warnings:  append(warnings, d.warnings...),
 		Unused:    added.Unused,
 		library:   l,

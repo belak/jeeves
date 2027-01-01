@@ -23,6 +23,9 @@ var (
 	_ core.Importer   = Kind{}
 
 	_ core.ArchiveConverter = Kind{}
+
+	_ core.Source    = Kind{}
+	_ core.Collector = Kind{}
 )
 
 var schema = &core.Schema{
@@ -37,16 +40,17 @@ var schema = &core.Schema{
 		// In the order of author, and as long.
 		{Name: "author_sort", Type: core.TypeList, Scope: core.ScopeShared,
 			Detail: true},
-		{Name: "translator", Type: core.TypeList, Scope: core.ScopeShared},
+		{Name: "translator", Type: core.TypeList, Scope: core.ScopeShared,
+			Local: true},
 		{Name: "series_index", Scope: core.ScopeFile},
 		// The series index so that names sort by it, such as 02.5.
 		{Name: "position", Scope: core.ScopeFile, Role: core.RoleNameOnly},
-		{Name: "isbn", Scope: core.ScopeFile},
+		{Name: "isbn", Scope: core.ScopeFile, Local: true},
 		{Name: "date", Type: core.TypeDate, Scope: core.ScopeFile},
 		{Name: "year", Type: core.TypeInt, Scope: core.ScopeFile,
 			Role: core.RoleNameOnly},
-		{Name: "publisher", Scope: core.ScopeShared},
-		{Name: "language", Scope: core.ScopeShared},
+		{Name: "publisher", Scope: core.ScopeShared, Local: true},
+		{Name: "language", Scope: core.ScopeShared, Local: true},
 		{Name: "description", Scope: core.ScopeFile},
 		{Name: "id", Scope: core.ScopeFile, Role: core.RoleID},
 	},

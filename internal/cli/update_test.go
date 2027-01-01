@@ -47,9 +47,9 @@ func (l limitedMedia) Fetch(id string, _ fetch.Cache) (core.Entry, error) {
 }
 
 func (limitedMedia) Assign(
-	files []core.InputFile, _ []core.Part,
-) ([]int, []string) {
-	return make([]int, len(files)), nil
+	files []core.InputFile, _ []core.Part, _ fetch.Cache,
+) ([]int, []string, error) {
+	return make([]int, len(files)), nil, nil
 }
 
 // What was fetched before the limit is still applied, and nothing more is asked.

@@ -54,6 +54,7 @@ func runMain(m *testing.M) int {
 	dead := "http://127.0.0.1:1"
 	for _, name := range []string{
 		"JEEVES_MUSICBRAINZ_URL", "JEEVES_COVERART_URL",
+		"JEEVES_HARDCOVER_URL",
 	} {
 		if err := os.Setenv(name, dead); err != nil {
 			panic(err)

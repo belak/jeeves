@@ -351,9 +351,10 @@ func (Kind) Fetch(id string, cache fetch.Cache) (core.Entry, error) {
 
 // Assign finds each file's track, or -1.
 func (Kind) Assign(
-	files []core.InputFile, parts []core.Part,
-) ([]int, []string) {
-	return assign(firstValues(files), parts)
+	files []core.InputFile, parts []core.Part, _ fetch.Cache,
+) ([]int, []string, error) {
+	out, doubts := assign(firstValues(files), parts)
+	return out, doubts, nil
 }
 
 // Describe gives each file a key and its values, from its tags or else its

@@ -280,7 +280,13 @@ func (l *Library) matchParts(
 			index = append(index, i)
 		}
 	}
-	assigned, warnings := source.Assign(files, free)
+	if len(files) == 0 {
+		return out, nil, nil
+	}
+	assigned, warnings, err := source.Assign(files, free, l.Responses(true))
+	if err != nil {
+		return nil, nil, err
+	}
 	var unmatched []string
 	for n, i := range left {
 		part := assigned[n]

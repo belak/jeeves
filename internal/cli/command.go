@@ -200,5 +200,5 @@ func (f flagSet) showAll(o *options) {
 
 func (f flagSet) metadata(o *options) {
 	f.text(&o.metadata, "metadata", "ID",
-		"the release to use, as an ID or URL", errors.New("empty ID"))
+		"the release, book, or series to use, as an ID or URL", errors.New("empty ID"))
 }

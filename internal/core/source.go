@@ -33,7 +33,18 @@ type Source interface {
 	Fetch(id string, cache fetch.Cache) (Entry, error)
 	// Assign returns the part that each file is, or -1, and warnings about
 	// matches that are in doubt.
-	Assign(files []InputFile, parts []Part) ([]int, []string)
+	Assign(
+		files []InputFile, parts []Part, cache fetch.Cache,
+	) ([]int, []string, error)
+}
+
+// Collector is a Source with entries that grow, such as series, so that having
+// only some parts is normal. Its parts have no keys.
+type Collector interface {
+	// NextKey returns the key for a new file beside those with the keys taken.
+	NextKey(taken []FileKey) FileKey
+	// PartsName is what parts are called, such as "books".
+	PartsName() string
 }
 
 // Verified is what checking a file found.
@@ -63,10 +74,12 @@ type Entry struct {
 
 // Part is one part of an entry, such as a track, which a file can be.
 type Part struct {
-	Key    FileKey
-	ID     string // its own ID in the metadata source
+	Key    FileKey // empty if the Source is a Collector
+	ID     string  // its own ID in the metadata source
 	Fields Fields
 	Length time.Duration // 0 if not known
+	// Uncounted is a part that nobody misses, such as an omnibus in a series.
+	Uncounted bool
 }
 
 // Candidate is an entry that a search found.

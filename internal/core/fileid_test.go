@@ -314,12 +314,14 @@ func (s sourced) Fetch(id string, _ fetch.Cache) (core.Entry, error) {
 	}, Parts: []core.Part{part("1"), part("2")}}, nil
 }
 
-func (sourced) Assign(files []core.InputFile, _ []core.Part) ([]int, []string) {
+func (sourced) Assign(
+	files []core.InputFile, _ []core.Part, _ fetch.Cache,
+) ([]int, []string, error) {
 	out := make([]int, len(files))
 	for i := range files {
 		out[i] = i
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 func TestUpdateKeepsIDs(t *testing.T) {

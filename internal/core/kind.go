@@ -206,6 +206,9 @@ type FieldDef struct {
 	Required bool
 	// Detail marks bookkeeping, such as IDs, that the review only counts.
 	Detail bool
+	// Local marks what the metadata source can't know about a file, such as
+	// which edition it is. An import keeps the file's own value, as an override.
+	Local bool
 }
 
 // Type is what a field holds.
