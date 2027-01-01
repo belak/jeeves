@@ -71,6 +71,9 @@ func (l *Library) readItem(item string) (texts, error) {
 
 func checkInterrupted(folder, item string) error {
 	interrupted, err := exists(pendingPath(folder))
+	if err == nil && !interrupted {
+		interrupted, err = exists(nextPath(folder))
+	}
 	if err != nil {
 		return invalid(folder, errors.Unwrap(err))
 	}

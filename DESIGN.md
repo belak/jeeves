@@ -474,13 +474,16 @@ discs, is shown as calculated.
   - With `--yes` or `--dry-run`, or without a terminal, the editor never opens.
 - `--refresh` asks the metadata source again, instead of using what it said
   [in the last day](#metadata-sources). It can't be used with `--keep-tags`.
+- `--to ITEM` [adds the files](#adding-books) to that item, and matches them to its entry. With
+  `--keep-tags`, it is how to add a book that the metadata source doesn't have. It can't be used with
+  `--metadata`, and only works for kinds whose items grow, such as books.
 - `--yes` never picks a match. Without an ID, it stops with an error.
 - Every file has to match a part of the entry. Parts without a file are a
   warning.
 - Other files in the input, such as logs and cue sheets, are copied too, except
   hidden ones such as `.DS_Store`.
 - An item's folder that already exists is an error, which an override can solve as
-  described above. [Adding books](#adding-books) to a series is an exception *(later)*.
+  described above. [Adding books](#adding-books) to a series is an exception.
   Input that has a `.jeeves` folder is always refused, since copying it by hand keeps its
   overrides.
 - Input that is in a synced library, or that holds one, is refused, so that a
@@ -980,8 +983,7 @@ The cost is that what works on items works on whole series: `include` and `exclu
 `sync` can't pick single books, and a damaged book stops `fix` for its series.
 
 **What works today.** `import` adds books as new items, from Hardcover or with `--keep-tags`, and
-`status`, `fix`, `edit`, and `update` work for them. Books can't be added to a series that is already
-in the library yet.
+to a series that is already in the library. `status`, `fix`, `edit`, and `update` work for them.
 `sync` makes plain copies, since core needs nothing more for that, but hasn't been tested much
 for books.
 
@@ -1096,7 +1098,8 @@ Several books can be imported at once if they are all of one series.
 
 With `--keep-tags`, the values in the files go through the tidy-up rules before they become
 overrides, since those don't apply to overrides. `series_author` is the first author of the first
-book.
+book. Only `series` and `series_author` are overrides for the whole item. The others are always under
+their file, even if all files agree, so that they don't apply to books that are added later.
 
 **Protected books.** Jeeves doesn't remove DRM, and says plainly that a book has it. These
 are signs of it:
@@ -1160,7 +1163,10 @@ too, and needs no account, so it could be added for books that Hardcover doesn't
   series, with a warning. A file whose ISBN is known to be another book is never matched by its place.
 - A series lists duplicates, omnibuses, and parts of books too. A file can be one of those, but they
   don't count in `3 of 41 books`. Of several books in one place, the one that most people have counts.
-- Entries that were merged into others are followed.
+- Entries that were merged into others are followed, and so are the books of a series.
+- A book that left its series at Hardcover stays as it is in `update`, with a warning, so that it
+  doesn't stop the others. It isn't taken for the book that now has its place. `update --metadata`
+  matches such files again.
 - Hardcover has no sort names, so files get no `author_sort` without an override.
 - Each question has one field at the top, since Hardcover counts those and not requests. It plans to
   limit how deep questions can go, so they are no deeper than the examples in its documentation.
@@ -1172,22 +1178,29 @@ too, and needs no account, so it could be added for books that Hardcover doesn't
 ### Adding books
 
 `import` adds to an item that exists if its `metadata` is the entry that the new books
-belong to. Otherwise a folder that exists is an error, as before. Comics and seasons will
-need the same.
+belong to, or if `--to` names it. Otherwise a folder that exists is an error, as before. Comics and
+seasons will need the same.
 
 - **Keys:** `b01`, `b02`, and so on, in the order that books are added. A new book gets the
   one after the highest. They don't come from the series index, which can be corrected,
   missing, or the same for two books.
 - **The rest of the item stays as it is.** The item has to be up to date first, and otherwise
   the error says to run `fix`. Only entries for the new books are added to the lockfile. If
-  the series itself has changed at the metadata source, the review mentions `update`.
+  the series itself has changed at the metadata source, the review mentions `update`. Answering `e`
+  opens the overrides of the whole item, but an edit that changes more than the new books is refused.
+- **Other files of the input aren't copied**, and the review says so. calibre puts a `cover.jpg` and
+  `metadata.opf` beside every book, which would clash.
+- **A book of the series that is an item of its own** is mentioned in the review, if the series has no
+  item yet. `update --metadata` makes it the series' item, and then the others can be added to it.
 - **A book that is already there is an error**, by its [ID](#file-ids), `metadata_id`, or content
   hash.
 - **Order:** the item's guard is held. New books are finished and checked in the item's
   staging folder, then moved to their names, which never replaces a file. Then the lockfile
-  is saved, then the overrides.
-- **A book that Hardcover doesn't have** is added with `--keep-tags`, as an album without a release
-  is, but only that file goes without an entry. It gets no `metadata_id`, and its values are
+  is saved, then the overrides. The new overrides wait in `.jeeves/overrides.next.toml` meanwhile,
+  since the old lockfile doesn't have the files that they are for. After a crash, `fix` puts them in
+  place if the lockfile was saved, and removes them if not.
+- **A book that Hardcover doesn't have** is added with `--keep-tags --to ITEM`, as an album
+  without a release is, but only that file goes without an entry. It gets no `metadata_id`, and its values are
   overrides, while the series keeps its entry. `update` leaves such a file alone.
 - **After a crash** before the lockfile is saved, the new books are unmanaged files beside the
   old lockfile, and the item is still valid. Running the same `import` again takes a file at
@@ -1204,10 +1217,8 @@ has to move that folder too, or say so in the review.
 
 ### Still to decide
 
-- **Joining items:** a book that was alone can get a sequel, which is then imported as a series
-  of its own. How do the two become one item?
-- **Overrides for the whole item:** `import --keep-tags` of one book saves its author, publisher,
-  and language under `[item]`, where they would also apply to books that are added later.
+- **Joining items:** how do two items become one, if a book and its sequel were both imported before
+  the first was made the series' item?
 - **Highlights:** do Kobo's highlights and reading positions survive a KEPUB that was made again?
 
 ## Code
@@ -1534,7 +1545,7 @@ The first six are done.
       fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre. *(done)*
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
       to them. *(done)*
-   5. Adding books to a series.
+   5. Adding books to a series. *(done)*
    6. `sync`, with plain copies and then KEPUBs.
 
    Done when a book can go from a download to a settled item, and on to a device.

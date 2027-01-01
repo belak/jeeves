@@ -82,6 +82,8 @@ type hcBook struct {
 	Contributions []hcContribution `json:"contributions"`
 	// Featured is the series that the book is mainly in.
 	Featured *hcPlace `json:"featured_book_series"`
+	// former are the IDs of books that were merged into it.
+	former []string
 }
 
 type hcSeries struct {
@@ -251,6 +253,7 @@ func (c hcClient) series(
 func (c hcClient) book(
 	condition where, name string, cache fetch.Cache,
 ) (hcBook, error) {
+	var former []string
 	for range maxMoves {
 		found, err := ask[hcBook](c, cache, findBooks, "books",
 			where{"where": condition}, anything)
@@ -261,8 +264,10 @@ func (c hcClient) book(
 			return hcBook{}, &core.NoEntryError{ID: name}
 		}
 		if found[0].CanonicalID == 0 {
+			found[0].former = former
 			return found[0], nil
 		}
+		former = append(former, strconv.Itoa(found[0].ID))
 		condition = where{"id": is(found[0].CanonicalID)}
 	}
 	return hcBook{}, hcError(errors.New(name + " was merged too often"))
@@ -390,7 +395,7 @@ func (b hcBook) part() core.Part {
 	if authors := b.authors(); len(authors) > 0 {
 		fields["author"] = core.List(authors)
 	}
-	return core.Part{ID: strconv.Itoa(b.ID), Fields: fields,
+	return core.Part{ID: strconv.Itoa(b.ID), Fields: fields, Former: b.former,
 		Uncounted: b.Compilation || b.Partial}
 }
 
@@ -404,6 +409,13 @@ func seriesEntry(places []hcPlace) core.Entry {
 	if series.Author != nil {
 		author = series.Author.Name
 	}
+	former := map[int][]string{}
+	for _, place := range places {
+		if book := place.Book; book != nil && book.CanonicalID != 0 {
+			former[book.CanonicalID] = append(
+				former[book.CanonicalID], strconv.Itoa(book.ID))
+		}
+	}
 	seen, taken := map[int]bool{}, map[float64]bool{}
 	count := 0
 	for _, place := range places {
@@ -413,6 +425,7 @@ func seriesEntry(places []hcPlace) core.Entry {
 		}
 		seen[book.ID] = true
 		part := book.part()
+		part.Former = former[book.ID]
 		part.Uncounted = part.Uncounted || place.Compilation
 		if place.Position != nil {
 			part.Fields["series_index"] = core.Text(

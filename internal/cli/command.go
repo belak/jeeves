@@ -30,6 +30,7 @@ type options struct {
 	refresh     bool
 	metadata    string
 	cover       string
+	to          string
 	from        string
 	// args is the kind for init, the input for import, the files for rm, and
 	// otherwise the paths to look in.

@@ -27,6 +27,8 @@ type Input struct {
 	warnings []string
 	// chosen is what the user chose for the new item, if anything.
 	chosen *Offer
+	// into is the item that the files are added to, if it isn't a new one.
+	into *existing
 }
 
 // Choose makes what ReadChoice returned part of the input.

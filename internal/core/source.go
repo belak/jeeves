@@ -78,6 +78,8 @@ type Part struct {
 	ID     string  // its own ID in the metadata source
 	Fields Fields
 	Length time.Duration // 0 if not known
+	// Former are the IDs of parts that were merged into this one.
+	Former []string
 	// Uncounted is a part that nobody misses, such as an omnibus in a series.
 	Uncounted bool
 }

@@ -25,13 +25,16 @@ func (a *app) importCommand(parent *ff.FlagSet) *ff.Command {
 		"ask for metadata again, instead of using what was fetched in the last day")
 	flags.text(&o.cover, "cover", "FILE",
 		"the JPEG or PNG to use as the cover", errors.New("empty file name"))
+	flags.text(&o.to, "to", "ITEM",
+		"the item to add the files to, such as a series", errNoFolder)
 	flags.review(o)
 	flags.showAll(o)
 	return a.command(flags, o, &ff.Command{
 		Usage:     "jeeves import [FLAGS] INPUT",
 		ShortHelp: "add a folder of files to the library",
 		LongHelp: "Copies the folder INPUT into the library that the current folder is in. INPUT\n" +
-			"itself is never changed.",
+			"itself is never changed. New books of a series that is in the library are added\n" +
+			"to it. Use --to for those that no metadata source has.",
 	}, func() error {
 		switch {
 		case len(o.args) != 1:
@@ -40,6 +43,8 @@ func (a *app) importCommand(parent *ff.FlagSet) *ff.Command {
 			return errors.New("--keep-tags and --metadata can't be used together")
 		case o.keepTags && o.refresh:
 			return errors.New("--keep-tags and --refresh can't be used together")
+		case o.to != "" && o.metadata != "":
+			return errors.New("--to and --metadata can't be used together")
 		}
 		return nil
 	}, a.importItem)
@@ -81,13 +86,25 @@ func (a *app) importItem(o options) (bool, error) {
 		return false, err
 	}
 	input.Choose(cover)
+	if o.to != "" {
+		if err := a.addTo(o, library, input); err != nil {
+			return false, err
+		}
+		id = input.EntryID()
+		if id == "" && !o.keepTags {
+			return false, fmt.Errorf("%s has no entry, so use --keep-tags too",
+				core.Escape(o.to))
+		}
+	}
 
 	keep := o.keepTags
-	if !keep && id == "" {
+	if !keep && source == nil {
 		source, err = library.Source()
 		if err != nil {
 			return false, err
 		}
+	}
+	if !keep && id == "" {
 		var found bool
 		if id, found = source.Identify(input.Files()); !found {
 			if id, keep, err = a.choose(o, library, source, input); err != nil {
@@ -115,6 +132,24 @@ func (a *app) importItem(o options) (bool, error) {
 		return false, err
 	}
 	return a.review(o, library, draft)
+}
+
+// addTo finds the item that the user named, and makes the import add to it.
+func (a *app) addTo(
+	o options, library *core.Library, input *core.Input,
+) error {
+	found, err := library.Items([]string{o.to})
+	if err != nil {
+		return err
+	}
+	item, err := only(o.to, found.Items)
+	if err != nil {
+		return err
+	}
+	if item, err = a.settle(o, library, item); err != nil {
+		return err
+	}
+	return library.AddTo(input, item)
 }
 
 // choose asks which entry the input is. It returns no ID if the user wants to
@@ -219,7 +254,12 @@ func (a *app) review(
 			return false, a.keepEdits(draft, err)
 		}
 		a.discard()
-		fmt.Fprintf(a.stdout, "imported %s\n", core.Escape(item))
+		if plan.Adds {
+			fmt.Fprintf(a.stdout, "added %s to %s\n",
+				core.Count(plan.Files(), "file"), core.Escape(item))
+		} else {
+			fmt.Fprintf(a.stdout, "imported %s\n", core.Escape(item))
+		}
 		if plan.Saved > 0 {
 			fmt.Fprintf(a.stdout, "saved %s\n",
 				humanize.Bytes(uint64(plan.Saved)))
@@ -330,6 +370,9 @@ func (a *app) show(o options, library *core.Library, plan *core.Import) {
 			keys[i] = string(key)
 		}
 		warn("no file for " + strings.Join(keys, ", "))
+	}
+	if plan.Adds {
+		fmt.Fprintln(a.stdout, "adding to an item that exists")
 	}
 	if plan.Having != "" {
 		fmt.Fprintf(a.stdout, "%s\n\n", plan.Having)

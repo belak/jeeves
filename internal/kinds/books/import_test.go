@@ -153,15 +153,16 @@ func TestImportingASeries(t *testing.T) {
 	assert.Equal(t, `[item]
 series = 'Discworld'
 series_author = 'Tee Pee'
-author = ['Tee Pee']
 
 [file.'b01']
 title = 'Sourcery'
+author = ['Tee Pee']
 series_index = '5'
 isbn = '9780393339819'
 
 [file.'b02']
 title = 'Mort'
+author = ['Tee Pee']
 series_index = '4'
 `, string(text))
 }

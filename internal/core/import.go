@@ -55,6 +55,10 @@ type Draft struct {
 	absent   []FileKey
 	having   string
 	warnings []string
+
+	// into is the item that the files are added to, whose files come first in
+	// lock. order and formats are only about the new ones.
+	into *existing
 }
 
 // LengthGap is a file whose length differs from its part's.
@@ -67,6 +71,8 @@ type LengthGap struct {
 type Import struct {
 	// Target is where the item goes, relative to the library.
 	Target string
+	// Adds says that the item exists, and gets more files.
+	Adds bool
 	// Changes lead from what the input holds to what the item will.
 	Changes []Change
 	Lengths []LengthGap
@@ -88,6 +94,13 @@ type Import struct {
 	// added is what the import makes besides the input's files.
 	added Completion
 
+	// into is set if the item exists. lock then starts with the files that it
+	// has, existed of them, and the rest here is only about the new ones.
+	into    *existing
+	existed int
+	// adopted are new files that an import that was cut short put in place.
+	adopted map[int]string
+
 	// Transforms describes the transformations shown in the review.
 	Transforms []ArchiveReview
 	// Saved is how many bytes smaller Run made those, if at all.
@@ -105,6 +118,23 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 	source, err := l.Source()
 	if err != nil {
 		return nil, err
+	}
+	collector, collects := source.(Collector)
+	apart := ""
+	if collects && input.into == nil {
+		item := ""
+		if item, apart, err = l.itemOf(entry); err != nil {
+			return nil, err
+		}
+		if item != "" {
+			if err := l.AddTo(input, item); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if into := input.into; into != nil && into.raw.metadata != entry.ID {
+		return nil, invalid(into.path, errors.New("is "+into.raw.metadata+
+			", and not "+entry.ID+", so run `jeeves update` on it first"))
 	}
 	assigned, doubts, err := source.Assign(
 		input.files, entry.Parts, l.Responses(false))
@@ -135,13 +165,33 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 		fetched:  toml.LocalDate{Year: year, Month: int(month), Day: day},
 		item:     tomlFields(entry.Fields),
 	}}
-	collector, collects := source.(Collector)
 	var keys []FileKey
+	if input.into != nil {
+		draft.join(input.into)
+		keys = input.into.keys()
+		if fresh, err := l.changedEntry(input.into, entry); err != nil {
+			return nil, err
+		} else if fresh {
+			draft.warnings = append(draft.warnings, "the metadata of "+
+				input.into.path+" itself has changed, which `jeeves update` gets")
+		}
+	}
+	if apart != "" {
+		draft.warnings = append(draft.warnings, apart)
+	}
 	absent := 0
 	for p, part := range entry.Parts {
 		file, ok := fileOf[p]
+		there := false
+		if input.into != nil {
+			var name string
+			if name, there = input.into.has(part); ok && there {
+				return nil, input.managed(
+					file, filepath.Join(input.into.path, name))
+			}
+		}
 		if !ok {
-			if !part.Uncounted {
+			if !part.Uncounted && !there {
 				absent++
 			}
 			if !collects {
@@ -173,6 +223,19 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 	return draft, draft.keepLocal()
 }
 
+// changedEntry says whether the metadata source has new values for the item
+// itself.
+func (l *Library) changedEntry(into *existing, entry Entry) (bool, error) {
+	new := into.raw
+	new.item = tomlFields(entry.Fields)
+	// Compared as they read back.
+	read, _, err := l.parseLock(into.path, new.encode(l.Kind.Schema()))
+	if err != nil {
+		return false, err
+	}
+	return !reflect.DeepEqual(read.item.Fields, into.locked.item.Fields), nil
+}
+
 // keepLocal makes overrides of the values that only the files know.
 func (d *Draft) keepLocal() error {
 	schema := d.library.Kind.Schema()
@@ -181,7 +244,7 @@ func (d *Draft) keepLocal() error {
 	if len(local) == 0 {
 		return nil
 	}
-	var text tomlWriter
+	text := continueTOML(d.Overrides)
 	for i, n := range d.order {
 		fields, err := d.describe(n)
 		if err != nil {
@@ -193,7 +256,8 @@ func (d *Draft) keepLocal() error {
 				kept[def.Name] = value
 			}
 		}
-		text.fields(schema, kept, "file", string(d.lock.files[i].key))
+		text.fields(schema, kept, "file",
+			string(d.lock.files[d.existed()+i].key))
 	}
 	d.Overrides = text.overrides()
 	return nil
@@ -239,7 +303,17 @@ func (w *tomlWriter) fields(
 	}
 }
 
-// overrides is the text for a new item, or nil if it has none.
+// continueTOML writes more tables after a text, which can be nil.
+func continueTOML(text []byte) *tomlWriter {
+	var out tomlWriter
+	out.Write(text)
+	if len(text) > 0 && !bytes.HasSuffix(text, []byte("\n")) {
+		out.WriteString("\n")
+	}
+	return &out
+}
+
+// overrides is the text for an item, or nil if it has none.
 func (w *tomlWriter) overrides() []byte {
 	if w.Len() == 0 {
 		return nil
@@ -265,6 +339,8 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 		described[i].Fields = maps.Clone(described[i].Fields)
 	}
 	schema := l.Kind.Schema()
+	// The values of an item that can get more files aren't those of all files.
+	collector, collects := l.Kind.(Collector)
 	item := Fields{}
 	for _, def := range schema.Fields {
 		// A value of the wrong type can't be kept, which the review shows.
@@ -273,7 +349,13 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 				delete(file.Fields, def.Name)
 			}
 		}
-		if def.Scope == ScopeFile || len(described) == 0 {
+		if input.into != nil && def.Scope == ScopeItem {
+			for _, file := range described {
+				delete(file.Fields, def.Name)
+			}
+		}
+		if def.Scope == ScopeFile || collects && def.Scope != ScopeItem ||
+			len(described) == 0 {
 			continue
 		}
 		first, shared := described[0].Fields[def.Name]
@@ -291,7 +373,15 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 	draft := &Draft{
 		library: l, input: input, lock: lockFile{metadata: noMetadata},
 	}
-	var text tomlWriter
+	if input.into != nil {
+		draft.join(input.into)
+		keys := input.into.keys()
+		for i := range described {
+			described[i].Key = collector.NextKey(keys)
+			keys = append(keys, described[i].Key)
+		}
+	}
+	text := continueTOML(draft.Overrides)
 	text.fields(schema, item, "item")
 	for i, file := range described {
 		if err := draft.add(i, file.Key, "", nil); err != nil {
@@ -402,7 +492,10 @@ func (d *Draft) EditorText() ([]byte, error) {
 	// Files are labelled with their new names, if they can be named yet.
 	names := map[FileKey]string{}
 	for i, file := range locked.item.Files {
-		names[file.Key] = d.input.files[d.order[i]].Name
+		names[file.Key] = file.Name
+		if n := i - d.existed(); n >= 0 {
+			names[file.Key] = d.input.files[d.order[n]].Name
+		}
 	}
 	if _, now, _, err := d.library.resolve(clone(locked.item), o); err == nil &&
 		d.library.names.apply(&now, o.names) == nil {
@@ -469,21 +562,47 @@ func (d *Draft) Plan() (*Import, error) {
 	if err != nil {
 		return nil, &OverridableError{invalid(d.input.dir, err)}
 	}
-	desired.Path, err = settle(l.Root, importDir, desired.Path)
+	from := importDir
+	if d.into != nil {
+		from = d.into.path
+	}
+	desired.Path, err = settle(l.Root, from, desired.Path)
 	if err != nil {
 		return nil, err
 	}
-	// Names that the other files of the input take.
+	// Names that the other files of the input take, or those of the item.
 	var beside []string
-	for _, other := range d.input.others {
-		name, _, _ := strings.Cut(other.name, "/")
-		beside = append(beside, name)
+	var adopted map[int]string
+	if d.into != nil {
+		if err := d.onlyNew(&desired); err != nil {
+			return nil, err
+		}
+		tidied = slices.DeleteFunc(tidied, func(warning string) bool {
+			return slices.Contains(d.into.warnings, warning)
+		})
+		if adopted, err = d.adopt(&desired); err != nil {
+			return nil, err
+		}
+		free := slices.Collect(maps.Values(adopted))
+		for name, path := range d.into.others {
+			if !slices.Contains(free, path) {
+				beside = append(beside, name)
+			}
+		}
+		slices.Sort(beside)
+	} else {
+		for _, other := range d.input.others {
+			name, _, _ := strings.Cut(other.name, "/")
+			beside = append(beside, name)
+		}
 	}
-	if err := l.checkFree(importDir, &desired, beside); err != nil {
+	if err := l.checkFree(from, &desired, beside); err != nil {
 		return nil, &OverridableError{invalid(d.input.dir, err)}
 	}
-	if err := l.checkTarget(desired.Path); err != nil {
-		return nil, err
+	if d.into == nil {
+		if err := l.checkTarget(desired.Path); err != nil {
+			return nil, err
+		}
 	}
 
 	current := Item{Path: desired.Path, Fields: Fields{}}
@@ -512,13 +631,17 @@ func (d *Draft) Plan() (*Import, error) {
 		Others: others, Importing: true,
 		Chosen: d.input.chosen,
 	}
-	got, err := d.ask(&folder, settings)
-	if err != nil {
-		return nil, err
-	}
-	added, err := l.complete(&desired, d.input.dir, folder, settings)
-	if err != nil {
-		return nil, err
+	var got asked
+	var added Completion
+	// What an item has besides its files stays as it is too.
+	if d.into == nil {
+		if got, err = d.ask(&folder, settings); err != nil {
+			return nil, err
+		}
+		added, err = l.complete(&desired, d.input.dir, folder, settings)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := d.checkWritable(&desired); err != nil {
 		return nil, err
@@ -541,6 +664,12 @@ func (d *Draft) Plan() (*Import, error) {
 	for _, name := range d.input.hidden {
 		warnings = append(warnings, "not copied, since it is hidden: "+name)
 	}
+	if d.into != nil {
+		for _, other := range d.input.others {
+			warnings = append(warnings,
+				"not copied, since the item exists: "+other.name)
+		}
+	}
 	warnings = append(warnings, d.input.warnings...)
 	if got.err != nil {
 		warnings = append(warnings, got.err.Error())
@@ -549,6 +678,10 @@ func (d *Draft) Plan() (*Import, error) {
 	warnings = append(warnings, added.Warnings...)
 	out := &Import{
 		Target:    desired.Path,
+		Adds:      d.into != nil,
+		into:      d.into,
+		existed:   d.existed(),
+		adopted:   adopted,
 		Changes:   changes,
 		added:     added,
 		Lengths:   d.lengths,
@@ -760,13 +893,16 @@ func atOnce(n int, f func(int) error) error {
 	return nil
 }
 
-// Files is how many media files the item gets.
+// Files is how many media files are imported.
 func (i *Import) Files() int { return len(i.desired.Files) }
 
 // Run adds the item to the library, and returns its path. A run that is cut
 // short leaves either all of it or none.
 func (i *Import) Run() (string, error) {
 	l := i.library
+	if i.into != nil {
+		return i.Target, i.insert()
+	}
 	staged, g, err := l.stage()
 	if err != nil {
 		return "", err
@@ -836,45 +972,9 @@ type copied struct {
 func (i *Import) build(staged string) (slowHashes, error) {
 	l := i.library
 	folder := filepath.Join(l.Root, staged)
-	if err := createStaging(folder); err != nil {
+	lock, slow, err := i.make(folder)
+	if err != nil {
 		return nil, err
-	}
-	// The files to encode wait here.
-	if err := os.Mkdir(inputDir(folder), 0o755); err != nil {
-		return nil, invalid(inputDir(folder), err)
-	}
-	copies := make([]copied, len(i.desired.Files))
-	for n := range copies {
-		var err error
-		if copies[n], err = i.copy(folder, n); err != nil {
-			return nil, err
-		}
-	}
-	if err := i.encode(folder, copies); err != nil {
-		return nil, err
-	}
-
-	// Filled in for this run only, so that the plan stays as it was.
-	lock := i.lock
-	lock.files = nil
-	slow := slowHashes{}
-	identities := make([]FileIdentity, len(copies))
-	for n, file := range i.desired.Files {
-		made := copies[n].data
-		identities[n] = made.identity()
-		if made.HashType == HashSlow {
-			slow[file.Name] = made.Hash
-		}
-		table := map[string]any{}
-		for name, value := range i.lock.files[n].table {
-			table[name] = value
-		}
-		table["name"], table["hash"] = file.Name, string(made.Hash)
-		lock.files = append(lock.files, lockEntry{file.Key, table})
-		i.Saved += copies[n].saved
-	}
-	if remember := i.added.RememberCopies; remember != nil {
-		remember(identities)
 	}
 
 	for _, other := range i.input.others {
@@ -921,6 +1021,54 @@ func (i *Import) build(staged string) (slowHashes, error) {
 	}
 	runPoint("staged", folder)
 	return slow, i.checkSettled(staged)
+}
+
+// make puts the media files in folder, and returns the item's lockfile.
+func (i *Import) make(folder string) (lockFile, slowHashes, error) {
+	fail := func(err error) (lockFile, slowHashes, error) {
+		return lockFile{}, nil, err
+	}
+	if err := createStaging(folder); err != nil {
+		return fail(err)
+	}
+	// The files to encode wait here.
+	if err := os.Mkdir(inputDir(folder), 0o755); err != nil {
+		return fail(invalid(inputDir(folder), err))
+	}
+	copies := make([]copied, len(i.desired.Files))
+	for n := range copies {
+		var err error
+		if copies[n], err = i.copy(folder, n); err != nil {
+			return fail(err)
+		}
+	}
+	if err := i.encode(folder, copies); err != nil {
+		return fail(err)
+	}
+
+	// Filled in for this run only, so that the plan stays as it was.
+	lock := i.lock
+	lock.files = slices.Clone(i.lock.files[:i.existed])
+	slow := slowHashes{}
+	identities := make([]FileIdentity, len(copies))
+	for n, file := range i.desired.Files {
+		made := copies[n].data
+		identities[n] = made.identity()
+		if made.HashType == HashSlow {
+			slow[file.Name] = made.Hash
+		}
+		table := map[string]any{}
+		for name, value := range i.lock.files[i.existed+n].table {
+			table[name] = value
+		}
+		table["name"], table["hash"] = file.Name, string(made.Hash)
+		lock.files = append(lock.files, lockEntry{file.Key, table})
+		i.Saved += copies[n].saved
+	}
+	if remember := i.added.RememberCopies; remember != nil {
+		remember(identities)
+	}
+	return lock, slow, nil
 }
 
 // copy copies one input file into the staging folder, and checks that it is

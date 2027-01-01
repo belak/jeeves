@@ -55,7 +55,7 @@ func (e *WrongContentError) Error() string {
 		escape(string(e.Expected)), escape(string(e.Found)))
 }
 
-// InterruptedError means that renames were cut short.
+// InterruptedError means that renames, or adding files, were cut short.
 type InterruptedError struct{ Item string }
 
 func (e *InterruptedError) Error() string {
@@ -148,11 +148,14 @@ func Describe(err error) (message, help string) {
 	case *WrongContentError:
 		help = "check whether two files were swapped"
 	case *InterruptedError:
-		help = "run `jeeves fix` to finish renaming its files"
+		help = "run `jeeves fix` to finish it"
 	case *ChangedError:
 		help = "run it again to see what is needed now"
 	case *UnmatchedError:
 		help = "choose another entry with --metadata"
+		if e.Item == "" {
+			help += ", or use none with --keep-tags"
+		}
 	case *InvalidError:
 	default:
 		return escape(err.Error()), ""

@@ -6,18 +6,21 @@ import "path/filepath"
 // the item's path afterwards, and whether there were renames to finish.
 func (l *Library) Recover(item string) (string, bool, error) {
 	folder := filepath.Join(l.Root, item)
-	left := func() (renaming, staged bool, err error) {
+	left := func() (renaming, adding, staged bool, err error) {
 		renaming, err = exists(pendingPath(folder))
+		if err == nil {
+			adding, err = exists(nextPath(folder))
+		}
 		if err == nil {
 			staged, err = exists(stagingDir(folder))
 		}
 		if err != nil {
 			err = invalid(folder, err)
 		}
-		return renaming, staged, err
+		return renaming, adding, staged, err
 	}
-	renaming, staged, err := left()
-	if err != nil || !renaming && !staged {
+	renaming, adding, staged, err := left()
+	if err != nil || !renaming && !adding && !staged {
 		return item, false, err
 	}
 	g, err := takeItem(folder)
@@ -26,8 +29,13 @@ func (l *Library) Recover(item string) (string, bool, error) {
 	}
 	defer g.Close()
 	// Another run may have finished before letting go of the item.
-	if renaming, _, err = left(); err != nil {
+	if renaming, adding, _, err = left(); err != nil {
 		return item, false, err
+	}
+	if adding {
+		if err := l.finishAdding(item); err != nil {
+			return item, false, err
+		}
 	}
 	if renaming {
 		renames, err := readPending(l.Root, item, l.Kind.Schema())

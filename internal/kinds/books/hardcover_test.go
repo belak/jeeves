@@ -25,7 +25,8 @@ type hardcover struct {
 	books    []fakeBook
 	merged   map[int]int // series into others
 	editions map[string]int
-	hits     []int // what every search finds
+	hits     []int  // what every search finds
+	renamed  string // the name of every series, if set
 	// asked are the names of the questions.
 	asked []string
 	// instead answers everything, if set.
@@ -68,7 +69,11 @@ func newHardcover(t *testing.T) *hardcover {
 func (h *hardcover) restart() { h.client = newHCClient(h.url, "secret", 0) }
 
 func (h *hardcover) seriesJSON(id int) map[string]any {
-	return map[string]any{"id": id, "name": seriesNames[id],
+	name := seriesNames[id]
+	if h.renamed != "" {
+		name = h.renamed
+	}
+	return map[string]any{"id": id, "name": name,
 		"canonical_id": orNull(h.merged[id]),
 		"author":       map[string]any{"name": "Terry Pratchett"}}
 }

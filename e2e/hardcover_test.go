@@ -160,3 +160,42 @@ func TestABookFromHardcover(t *testing.T) {
 		assert.Contains(t, got, "can't read from Hardcover: "+want)
 	}
 }
+
+func TestAddingBooksToASeries(t *testing.T) {
+	t.Parallel()
+	l := library{t: t, root: t.TempDir()}
+	assert.Equal(t, 0, l.jeeves("init", "books").code)
+	l.epub("../first/x.epub", "Sourcery", "978-0-393-33981-9")
+	l.epub("../second/x.epub", "Mort", "")
+	l.epub("../third/x.epub", "Fan Fiction", "")
+	env, asked, _ := hardcover(t)
+	const item = "Terry Pratchett/Discworld"
+	_, err := l.jeevesEnv(env, "import", "--yes",
+		"--metadata", "hardcover:series/1", "../first")
+	assert.NoError(t, err)
+
+	// The item says which series it is, so nobody has to.
+	got, err := l.jeevesEnv(env, "import", "--yes", "--to", item, "../second")
+	assert.NoError(t, err, "%s", got)
+	assert.Contains(t, got, "adding to an item that exists\n")
+	assert.Contains(t, got, "added 1 file to "+item+"\n")
+	l.read(item + "/04 - Mort.epub")
+
+	// The fake server has no such book.
+	got, err = l.jeevesEnv(env, "import", "--yes", "--to", item, "../third")
+	assert.Error(t, err)
+	assert.Contains(t, got, "files don't match hardcover:series/1")
+	assert.Contains(t, got, "or use none with --keep-tags")
+	before := asked.Load()
+	got, err = l.jeevesEnv(nil,
+		"import", "--yes", "--keep-tags", "--to", item, "../third")
+	assert.NoError(t, err, "%s", got)
+	l.read(item + "/Fan Fiction.epub")
+	assert.Equal(t, before, asked.Load())
+	assert.Equal(t, "1 item\n", l.jeeves("status").stdout)
+
+	got, err = l.jeevesEnv(env, "import", "--to", item, "--metadata",
+		"series/1", "../third")
+	assert.Error(t, err)
+	assert.Contains(t, got, "--to and --metadata can't be used together")
+}

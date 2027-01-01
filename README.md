@@ -78,7 +78,11 @@ Libraries of books are newer, and can do less. `jeeves init books` makes one, an
 It finds them on [Hardcover](https://hardcover.app), which needs a token of your own in
 `HARDCOVER_TOKEN`. [Make one](https://hardcover.app/account/api) with only the scope `read:catalog`.
 The ISBN, publisher, language, and translator stay as they are in the file. For a book that Hardcover
-doesn't have, use `--keep-tags`, which needs no token. Books are kept as plain EPUB 3, so KEPUBs and
+doesn't have, use `--keep-tags`, which needs no token.
+
+Importing more books of a series that is in the library adds them to it. `--to ITEM` names the series
+yourself, which a book that Hardcover doesn't have needs:
+`jeeves import --keep-tags --to "Terry Pratchett/Discworld" FOLDER`. Books are kept as plain EPUB 3, so KEPUBs and
 EPUB 2 are converted, which needs [calibre](https://calibre-ebook.com) on `PATH`. Books with DRM
 are refused.
 

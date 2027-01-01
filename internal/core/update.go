@@ -3,6 +3,7 @@ package core
 // Refreshing an item's lockfile from its metadata source.
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -53,7 +54,8 @@ func (l *Library) Update(item, id string) (*Update, error) {
 	if err != nil {
 		return nil, err
 	}
-	if id == "" {
+	chosen := id != ""
+	if !chosen {
 		id = raw.metadata
 	}
 	out := &Update{}
@@ -69,7 +71,8 @@ func (l *Library) Update(item, id string) (*Update, error) {
 		return nil, err
 	}
 
-	parts, warnings, err := l.matchParts(source, locked.item, raw, o, entry)
+	parts, warnings, err := l.matchParts(
+		source, locked.item, raw, o, entry, chosen)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +82,10 @@ func (l *Library) Update(item, id string) (*Update, error) {
 		item: tomlFields(entry.Fields),
 	}
 	for i, file := range raw.files {
+		if parts[i] < 0 {
+			new.files = append(new.files, file)
+			continue
+		}
 		part := entry.Parts[parts[i]]
 		table := tomlFields(part.Fields)
 		table["name"], table["hash"] = file.table["name"], file.table["hash"]
@@ -147,10 +154,10 @@ func (l *Library) Update(item, id string) (*Update, error) {
 	}
 	importer, canVerify := l.Kind.(Importer)
 	for i, found := range out.Plan.files {
-		want := entry.Parts[parts[i]].Length
-		if want == 0 {
+		if parts[i] < 0 || entry.Parts[parts[i]].Length == 0 {
 			continue
 		}
+		want := entry.Parts[parts[i]].Length
 		data, err := l.Kind.Read(found.path)
 		if err != nil {
 			return nil, invalid(found.path, err)
@@ -236,9 +243,12 @@ func (l *Library) planRead(
 }
 
 // matchParts finds the part that each file is: the one it was before, or else
-// whichever the kind says.
+// whichever the kind says. It is -1 for a file of a Collector's entry that
+// isn't one of its parts. Unless the user chose the entry, a file that the
+// entry no longer has isn't taken for another part.
 func (l *Library) matchParts(
 	source Source, item Item, raw lockFile, o overrides, entry Entry,
+	chosen bool,
 ) ([]int, []string, error) {
 	out := make([]int, len(item.Files))
 	taken := map[int]bool{}
@@ -246,13 +256,28 @@ func (l *Library) matchParts(
 	for i := range item.Files {
 		id, _ := raw.files[i].table["metadata_id"].(string)
 		out[i] = slices.IndexFunc(entry.Parts,
-			func(p Part) bool { return id != "" && p.ID == id })
+			func(p Part) bool { return p.is(id) })
 		if out[i] < 0 || taken[out[i]] {
 			out[i] = -1
 			left = append(left, i)
 			continue
 		}
 		taken[out[i]] = true
+	}
+	_, collects := source.(Collector)
+	// An item without an entry has files that were never matched.
+	collects = collects && raw.metadata != noMetadata
+	known := func(i int) bool { return raw.files[i].table["metadata_id"] != nil }
+	if collects && !chosen {
+		var warnings []string
+		for _, i := range left {
+			if known(i) {
+				warnings = append(warnings, fmt.Sprintf(
+					"%s no longer has %s, so that stays as it is",
+					entry.ID, item.Files[i].Name))
+			}
+		}
+		return out, warnings, nil
 	}
 
 	// What the metadata source said comes first, since an override can
@@ -290,6 +315,9 @@ func (l *Library) matchParts(
 	var unmatched []string
 	for n, i := range left {
 		part := assigned[n]
+		if part < 0 && collects && !known(i) {
+			continue
+		}
 		if part < 0 || taken[index[part]] {
 			unmatched = append(unmatched, item.Files[i].Name)
 			continue

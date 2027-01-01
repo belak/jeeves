@@ -242,12 +242,7 @@ func (l *Library) replace(
 	}
 	crashPoint()
 
-	fields := Fields{}
-	for _, def := range l.Kind.Schema().Fields {
-		if value := item.Value(file, def.Name); def.InFiles() && value != nil {
-			fields[def.Name] = value
-		}
-	}
+	fields := l.Kind.Schema().inFiles(item, file)
 	if err := writer.Write(staged, fields, file.Extra, content); err != nil {
 		// What a picture is made from can be another file, which it names.
 		var changed *ChangedError
@@ -314,23 +309,50 @@ func (l *Library) verify(
 	if err != nil {
 		return FileData{}, err
 	}
+	if what := l.differs(data, hash, fields, extra); what != "" {
+		return FileData{}, unwritten(what)
+	}
+	if fingerprint != "" &&
+		data.identity().syncFingerprint() != fingerprint {
+		return FileData{}, unwritten(mediaContent)
+	}
+	return data, nil
+}
+
+// inFiles are the values that a file of the item should hold.
+func (s *Schema) inFiles(item *Item, file *File) Fields {
+	out := Fields{}
+	for _, def := range s.Fields {
+		if value := item.Value(file, def.Name); def.InFiles() && value != nil {
+			out[def.Name] = value
+		}
+	}
+	return out
+}
+
+const mediaContent = "the media content"
+
+// differs names something about a file that isn't as it should be, or returns
+// "".
+func (l *Library) differs(
+	data FileData, hash ContentHash, fields Fields, extra []Extra,
+) string {
 	for _, def := range l.Kind.Schema().Fields {
 		got := data.Fields[def.Name]
 		if isEmpty(got) {
 			got = nil
 		}
 		if def.InFiles() && !valuesEqual(got, fields[def.Name]) {
-			return FileData{}, unwritten(def.Name)
+			return def.Name
 		}
 	}
 	if name, ok := differs(data.Extra, extra); ok {
-		return FileData{}, unwritten(name)
+		return name
 	}
-	if data.HashType != HashUnstable && data.Hash != hash ||
-		fingerprint != "" && data.identity().syncFingerprint() != fingerprint {
-		return FileData{}, unwritten("the media content")
+	if data.HashType != HashUnstable && data.Hash != hash {
+		return mediaContent
 	}
-	return data, nil
+	return ""
 }
 
 // differs names one that only one of the two has, or has more often.
