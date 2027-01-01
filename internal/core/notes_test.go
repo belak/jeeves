@@ -23,6 +23,7 @@ type notes struct {
 	conversions atomic.Int64
 	broken      bool   // whether converting fails
 	midway      func() // runs while a conversion is half done
+	reading     func() // runs before a note is read
 }
 
 var (
@@ -105,7 +106,10 @@ func (*notes) IsMedia(name string) bool {
 	return filepath.Ext(name) == ".note" || filepath.Ext(name) == ".memo"
 }
 
-func (*notes) Read(path string) (core.FileData, error) {
+func (n *notes) Read(path string) (core.FileData, error) {
+	if n.reading != nil {
+		n.reading()
+	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return core.FileData{}, err
@@ -214,11 +218,11 @@ func (m memo) Convert(from, to string) error {
 	if err := os.WriteFile(to, half, 0o644); err != nil {
 		return err
 	}
-	if m.kind.broken {
-		return errors.New("the converter is broken")
-	}
 	if m.kind.midway != nil {
 		m.kind.midway()
+	}
+	if m.kind.broken {
+		return errors.New("the converter is broken")
 	}
 	m.kind.conversions.Add(1)
 	_, body, _ := bytes.Cut(content, []byte("\n\n"))

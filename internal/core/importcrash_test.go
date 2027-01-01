@@ -51,23 +51,37 @@ func newInput(t *testing.T) (s *shelf, input string) {
 
 func (s *shelf) add(input string) error {
 	s.t.Helper()
-	library, err := core.Open(s.root,
-		map[string]core.Kind{"notes": importing{&notes{}}})
-	assert.NoError(s.t, err)
-	read, err := library.ReadInput(input)
-	if err != nil {
-		return err
-	}
-	draft, err := library.Unmatched(read)
-	if err != nil {
-		return err
-	}
-	plan, err := draft.Plan()
+	plan, err := s.review(input, importing{&notes{}})
 	if err != nil {
 		return err
 	}
 	_, err = plan.Run()
 	return err
+}
+
+// review plans an import.
+func (s *shelf) review(input string, kind core.Kind) (*core.Import, error) {
+	s.t.Helper()
+	library, err := core.Open(s.root, map[string]core.Kind{"notes": kind})
+	assert.NoError(s.t, err)
+	read, err := library.ReadInput(input)
+	if err != nil {
+		return nil, err
+	}
+	draft, err := library.Unmatched(read)
+	if err != nil {
+		return nil, err
+	}
+	return draft.Plan()
+}
+
+// named gives the input what it lacks, which is the shelf and book.
+func (s *shelf) named(input string) {
+	s.t.Helper()
+	for _, title := range []string{"T1", "T2"} {
+		write(s.t, filepath.Join(input, title+".note"),
+			"shelf: A\nbook: X\n"+note(title, "body of "+title))
+	}
 }
 
 // assertImported checks that the book is there in full, or else that importing
@@ -88,11 +102,7 @@ func (s *shelf) assertImported(input string, before map[string]string) {
 
 func TestAnImportThatIsKilledLeavesAllOrNothing(t *testing.T) {
 	s, input := newInput(t)
-	// The shelf and book are what the input lacks.
-	for _, title := range []string{"T1", "T2"} {
-		write(t, filepath.Join(input, title+".note"),
-			"shelf: A\nbook: X\n"+note(title, "body of "+title))
-	}
+	s.named(input)
 	before := everything(t, input)
 	left := s.killedEverywhere(func() { assert.NoError(t, s.add(input)) })
 	assert.NotZero(t, left)
@@ -105,15 +115,16 @@ func TestAnImportThatIsKilledLeavesAllOrNothing(t *testing.T) {
 func TestAnImportWithAFlushThatFailsLeavesAllOrNothing(t *testing.T) {
 	for n := int64(1); ; n++ {
 		s, input := newInput(t)
-		for _, title := range []string{"T1", "T2"} {
-			write(t, filepath.Join(input, title+".note"),
-				"shelf: A\nbook: X\n"+note(title, "body of "+title))
-		}
+		s.named(input)
 		before := everything(t, input)
 		var err error
 		core.WithFlush(failingAt(n), func() { err = s.add(input) })
 		if err != nil {
 			assert.IsError(t, err, syscall.ENOSPC)
+			if _, err := os.Stat(s.path("")); err != nil {
+				_, err = os.Stat(filepath.Join(s.root, "A"))
+				assert.IsError(t, err, os.ErrNotExist, "an empty folder stayed")
+			}
 		}
 		s.assertImported(input, before)
 		if err == nil {

@@ -14,10 +14,12 @@ import (
 
 var crashes, flushes atomic.Int64
 
-// atCrashPoint is what a test in this process does at each crash point, and
-// atFlush what it makes of each flush.
+// atCrashPoint is what a test in this process does at each crash point,
+// atRunPoint what it does when a run gets to a named point, and atFlush what it
+// makes of each flush.
 var (
 	atCrashPoint = func() {}
+	atRunPoint   = func(point, path string) {}
 	atFlush      = func() error { return nil }
 )
 
@@ -37,6 +39,7 @@ func crashPoint() {
 // runPoint runs a shell command on path when the run gets to a point, for
 // JEEVES_RUN_AT=point:command.
 func runPoint(point, path string) {
+	atRunPoint(point, path)
 	at, command, _ := strings.Cut(os.Getenv("JEEVES_RUN_AT"), ":")
 	if at != point {
 		return

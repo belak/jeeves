@@ -23,7 +23,7 @@ import (
 // converting makes a synced library beside l, which converts to MP3.
 func (l library) converting(settings string) library {
 	l.t.Helper()
-	dst := library{l.t, filepath.Join(filepath.Dir(l.root), "synced"), l.kind}
+	dst := library{l.t, l.root + "-synced", l.kind}
 	assert.NoError(l.t, os.Mkdir(dst.root, 0o755))
 	_, _, err := core.InitFrom(dst.root, l.root,
 		map[string]core.Kind{"music": l.kind})
@@ -130,6 +130,60 @@ func TestSyncingWhatCannotBeConverted(t *testing.T) {
 			assert.NoError(t, os.RemoveAll(dst.root))
 		})
 	}
+}
+
+// The same samples at another rate have the same hash, but sound different.
+func TestAnotherSampleRateIsConvertedAgain(t *testing.T) {
+	t.Parallel()
+	l := newLibrary(t)
+	l.album(flac(t, 1))
+	l.fix()
+	dst := l.converting("")
+	_, err := dst.sync(l)
+	assert.NoError(t, err)
+	length := func() time.Duration {
+		properties, err := taglib.ReadProperties(dst.path(item + "/01. T1.mp3"))
+		assert.NoError(t, err)
+		return properties.Length
+	}
+	before := length()
+
+	pcm := l.path("../samples")
+	assert.NoError(t, os.WriteFile(pcm, samples(1), 0o600))
+	program(t, "flac", "--silent", "--force", "--force-raw-format",
+		"--sign=signed", "--endian=little", "--channels=1", "--bps=16",
+		"--sample-rate=32000", "-o", l.path(oneFLAC), pcm)
+	assert.Equal(t, hash(t, flac(t, 1)), hash(t, l.read(oneFLAC)))
+	l.fix()
+	_, err = dst.sync(l)
+	assert.NoError(t, err)
+	assert.True(t, length() > before*5/4, "%s, and %s before", length(), before)
+	review, err := dst.sync(l)
+	assert.NoError(t, err)
+	assert.Equal(t, "", review)
+}
+
+// A picture that was changed by hand in a synced library doesn't get to one
+// that is synced from it.
+func TestAPictureChangedByHandIsNotPassedOn(t *testing.T) {
+	t.Parallel()
+	l := duo(t)
+	l.write(item+"/cover.jpg", jpg(80, 60, 1))
+	l.fix()
+	middle := l.converting("")
+	_, err := middle.sync(l)
+	assert.NoError(t, err)
+	device := middle.converting("cover_size = 21")
+	middle.embed(twoMP3, front(jpg(33, 33, 9)))
+	_, err = device.sync(middle)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "changed: 02. T2.mp3")
+	assert.Contains(t, err.Error(), "run `jeeves sync` there first")
+
+	_, err = middle.sync(l)
+	assert.NoError(t, err)
+	_, err = device.sync(middle)
+	assert.NoError(t, err)
 }
 
 // reissue is a source that also has a second release, with another title for

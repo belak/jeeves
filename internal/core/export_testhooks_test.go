@@ -10,6 +10,18 @@ func AtEveryCrashPoint(do, run func()) {
 	run()
 }
 
+// AtRunPoint calls do with the path whenever run gets to this point. Tests that
+// use it can't be parallel.
+func AtRunPoint(point string, do func(path string), run func()) {
+	atRunPoint = func(at, path string) {
+		if at == point {
+			do(path)
+		}
+	}
+	defer func() { atRunPoint = func(string, string) {} }()
+	run()
+}
+
 // WithFlush makes flushes fail with what flush returns while run runs. Tests
 // that use it can't be parallel.
 func WithFlush(flush func() error, run func()) {
