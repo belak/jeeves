@@ -996,8 +996,8 @@ is removed, such as an illustrator, what EPUB 3 says about it goes too, and isn'
 `series_author` has a role of its own in core: it is in the lockfile, and can be
 overridden and used in templates, but files don't hold it.
 
-The [ID](#file-ids) of a book is another `dc:identifier`: `jeeves:ID`, or just the ID with the
-scheme `JEEVES` in EPUB 2. Whether calibre keeps it has to be tested.
+The [ID](#file-ids) of a book is another `dc:identifier`, `jeeves:ID`. calibre keeps it when it
+edits a book. In EPUB 2 it writes just the ID, with the scheme `JEEVES`, so that is read too.
 
 What EPUB requires stays, such as the modified date and a language. So does what changes
 how a book is shown: which image is the cover, and the `rendition` properties of books
@@ -1035,15 +1035,23 @@ name are an error, as for any item.
 
 ### Importing books
 
-The archive format is plain EPUB, and there is one copy of each book. KEPUBs are made from
+The archive format is plain EPUB 3, and there is one copy of each book. KEPUBs are made from
 it by `sync`, as MP3s are from FLACs, so there is never a question of which file is the
 original. `import` accepts `.epub`, `.kepub`, and `.kepub.epub`, and does this to each book:
 
 1. Refuse it if it is protected or a preview.
 2. Restore obfuscated fonts, while the book's identifiers are still as they were.
 3. Undo Kobo's markup, if it is a KEPUB.
-4. Write the metadata.
-5. Check the result.
+4. Make it an EPUB 3, if it is an EPUB 2.
+5. Write the metadata.
+6. Check the result.
+
+Steps 3 and 4 are left to [calibre](https://calibre-ebook.com), as encoding is to `flac`. It is
+only needed for books that take one of them, and the error says so if it is missing. Each run
+gets a configuration folder of its own, so that the user's settings don't matter.
+
+`ebook-convert` is never used. It rebuilds the whole book, with other styles and files, and in a
+test it changed the text of one book in four.
 
 Like other format conversion, this never happens in `fix`. It runs in staging, and the
 input is left alone. If any step fails, nothing is imported.
@@ -1062,7 +1070,9 @@ A book with `kobo-locked.html` is a preview from Kobo's store, and is refused to
 
 **Obfuscated fonts.** Some publishers scramble the start of embedded fonts with one of two
 standard methods, IDPF's or Adobe's. This isn't DRM, but the key comes from the book's
-identifiers, so changing those breaks the fonts for good.
+identifiers, so changing those breaks the fonts for good. Jeeves restores them itself, since
+calibre only tries the key that the standard names, doesn't check what comes out, and scrambles
+the fonts again when it saves.
 
 - For IDPF's method, it is the identifier marked as unique, without white space. For
   Adobe's, it is the UUID, which may be a different identifier: one with the scheme
@@ -1076,14 +1086,12 @@ identifiers, so changing those breaks the fonts for good.
 
 **KEPUB.** Kobo's version of EPUB adds markup for its own reader. It is detected by the
 book's contents, not the file name. Core chooses conversions by name so far, which has to
-change. Only this is undone:
+change. `calibre-debug --un-kepubify` removes Kobo's spans, its two `div` elements around each
+chapter, its styles, and `kobo.js`. If any of them are left, the import fails.
 
-- `<span class="koboSpan" id="kobo.N.N">` is unwrapped. If the span has other classes or
-  attributes, it stays and only Kobo's are removed.
-- `div#book-columns` and `div#book-inner` are unwrapped.
-- `<style>` elements with the ID or class `kobostylehacks` or `koboSpanStyle` are removed.
-- `kobo.js` and `kobo.css` are removed, with the elements that load them and their entries
-  in the package document.
+**EPUB 2.** `ebook-polish --upgrade-book` makes a navigation document, and updates the package
+document and chapters. It also removes `toc.ncx`, the table of contents that older e-readers use,
+so Jeeves puts that back.
 
 **Checks.** The text of every chapter must be the same before and after, and every link
 must still have its target.
@@ -1324,6 +1332,7 @@ one function, so it can be replaced.
 | Telling whether there is a terminal | `golang.org/x/term` |
 | HTTP, JSON, EPUB | the standard library |
 | EPUB to KEPUB *(later)* *(proposed)* | `kepubify` |
+| KEPUB to EPUB, and EPUB 2 to 3 *(later)* | calibre |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
 
 Some of these fail quietly, so Jeeves checks for it:
@@ -1435,8 +1444,9 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   as an album.
 - **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is
   either a bug or a deliberate choice.
-- **KEPUB** *(later)*: importing a KEPUB made from a known EPUB gives back the same
-  text and links. Generate the books.
+- **KEPUB and EPUB 2** *(later)*: importing either, made from a known EPUB, gives back the same
+  text and links. Generate the books. Tests that need calibre are skipped without it, and the
+  others use a program that stands in for it.
 - **Obfuscated fonts** *(later)*: a book that had them keeps working fonts after
   its metadata changes. Generate the books.
 
@@ -1455,9 +1465,9 @@ The first six are done.
 6. **File IDs**, as described under [File IDs](#file-ids), in core and for music.
 7. **Books**, as described under [Books](#books):
    1. Read and hash: a series as the item, the new fields, and the tidy-up rules. *(done)*
-   2. Write: `fix` and `edit`, for EPUB 2 and 3.
+   2. Write: `fix` and `edit`, for EPUB 3 only. An EPUB 2 is an error that says to import it.
    3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
-      fonts, and turning KEPUBs into plain EPUBs.
+      fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre.
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
       to them.
    5. Adding books to a series.
@@ -1477,7 +1487,8 @@ The first six are done.
   requests has to refuse to connect to anything but this machine in a test, as the one in
   `internal/kinds/music/transport.go` does.
 - Every tool needed to build, test, or run Jeeves comes from the flake's dev
-  shell. Don't rely on anything installed globally.
+  shell. Don't rely on anything installed globally. The one exception is calibre on macOS,
+  where nixpkgs marks it as broken, so it has to be on the `PATH` already.
 
 ### Dev shell
 
@@ -1504,6 +1515,8 @@ that needs it. It has Go with its linter and formatters, the programs that Jeeve
 | One plain item type | Core only needs named fields | Generics throughout core |
 | One comparison | Less to learn and maintain | Separate tag, art, gain, and rename stages |
 | Plain EPUB as the archive format for books | Works in any reader, and a KEPUB can be made from it again | Archiving KEPUBs as they are |
+| EPUB 3 as the only version of EPUB in the archive | Every book is alike, and there is one format to write | Keeping the version that each book came in |
+| calibre for KEPUBs and EPUB 2 | It is well tested on real books, and its text is checked anyway | Rewriting chapters ourselves |
 | IDs in files confirm a file, but don't find it | A name is predictable, and an edited file is still known | Searching a folder for an ID |
 | A series of books is an item | Folders are natural to browse, and it works like an album | A folder for each book |
 | Responses are cached for `import`, but not for `update` | Limits are low, but `update` is how corrections arrive | Caching everything for a fixed time |
