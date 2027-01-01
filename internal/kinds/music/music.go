@@ -76,6 +76,7 @@ var schema = &core.Schema{
 			Detail: true},
 		{Name: "track_peak", Scope: core.ScopeFile, Role: core.RoleMeasured,
 			Detail: true},
+		{Name: "id", Scope: core.ScopeFile, Role: core.RoleID},
 	},
 	Settings: []core.Setting{
 		{Name: featuredArtists, Choices: []string{"artist", "title", "none"}},

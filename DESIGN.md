@@ -274,9 +274,10 @@ The hash is always checked, since an ID says where a file came from, and not tha
   hash. A copy with the right ID and other content was edited there, so it is replaced, and the
   review names it. One with neither is an error, as before.
 
-No kind uses this yet, and only books will. The hash of music covers nothing but the audio, so
-retagging doesn't
-change it, and an ID would add little. A kind without IDs works as if all of them were missing.
+Music uses this, and books will. The hash of music covers nothing but the audio, so retagging
+never needed an ID, but editing the audio does: a track that was trimmed or repaired keeps its
+tags, and is then a change to review instead of an error. A kind without IDs works as if all of
+them were missing.
 
 ### overrides.toml
 
@@ -799,6 +800,12 @@ replaces.
     aren't shown as a change, and can't be overridden. For now that is only
     `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` in FLACs, which says which speakers the
     channels are for.
+- **File IDs:** each file holds its [ID](#file-ids) in a `JEEVES_ID` tag, which is a
+  `TXXX` frame in MP3s. Adding one only writes tags. It never encodes audio again, also
+  not in a synced library.
+  - A file whose audio was edited is measured again. One that can't be decoded is an
+    error as always, but an MP3 that was only cut short looks like an edit, so the review
+    is what catches it.
 - **MP3 tags:** ID3v2.4, named the way TagLib does. ID3v1, APE, and Lyrics3 tags
   are removed like any other tag, and shown first. Pictures that TagLib reports are
   copied as they are. One that it can't copy that way, such as in an
@@ -903,9 +910,10 @@ replaces.
   albums isn't mistaken for one. Its logs and cue sheets stay in it.
 
 **Differences from turnip.** These are on purpose, and the reasons are above or
-under `import`. The first `fix` of an album from turnip makes the first five
+under `import`. The first `fix` of an album from turnip makes the first six
 changes. After that it stays settled.
 
+- Files get a `JEEVES_ID` tag.
 - MP3s lose ID3v1 tags, which turnip writes, and APE tags and frames such as
   `PRIV` and `POPM`, which it leaves. FLACs lose an ID3v2 tag in front.
 - Covers that have to be converted or made smaller are embedded again, since
@@ -1433,8 +1441,7 @@ The first six are done.
 4. **Cover art, ReplayGain, compression, and conversion** on import.
 5. **`sync`**, converting to MP3, and filling a player with a part of the result.
    This completes the MVP.
-6. **File IDs**, as described under [File IDs](#file-ids), in core only. The tests use their own
-   kind.
+6. **File IDs**, as described under [File IDs](#file-ids), in core and for music.
 7. **Books**, as described under [Books](#books):
    1. Read and hash: a series as the item, the new fields, and the tidy-up rules.
    2. Write: `fix` and `edit`, for EPUB 2 and 3.

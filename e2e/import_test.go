@@ -70,6 +70,7 @@ func assertImported(t *testing.T, l library) {
 		"DATE=2001-05-02",
 		"DISCNUMBER=1",
 		"DISCTOTAL=2",
+		l.idTag(target, "1-02"),
 		"MUSICBRAINZ_ALBUMARTISTID=aaaaaaaa-0000-0000-0000-000000000001",
 		"MUSICBRAINZ_ALBUMARTISTID=aaaaaaaa-0000-0000-0000-000000000002",
 		"MUSICBRAINZ_ALBUMID=" + releaseID,

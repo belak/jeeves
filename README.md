@@ -67,6 +67,11 @@ Files get ReplayGain tags for the track and the album, with the same values as
 library takes a while. The results are cached. Setting `gain = "track"` under
 `[normalize]` leaves out the album values.
 
+Files also get a `JEEVES_ID` tag, which says which file of the library they are. With it, a
+track whose audio you edited is a change to review, and not an error. An existing library
+gets these tags from the next `fix`, and its synced libraries from the `sync` after that.
+Neither encodes any audio again.
+
 A synced library is a copy of another library, for a device such as an iPod.
 `init --from` copies the kind and the name templates of the other one. Set `convert`
 in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest). This
@@ -87,8 +92,9 @@ list the folders to sync, for a device that can't hold everything. `--from DIR` 
 library from another place once.
 
 It never changes the library it reads, and never replaces files that it didn't make. Tags
-that were changed in a copy are written again, but a copy with other audio is an error,
-since it could be a file of yours. An album that is gone from the library is removed, after
+that were changed in a copy are written again. A copy whose audio was edited is replaced if
+it still has its `JEEVES_ID` tag, and is otherwise an error, since it could be a file of
+yours. An album that is gone from the library is removed, after
 the review has named it. It is kept if it could still be there, as an album with an error
 or in a folder that can't be read. If more than half of the albums would be removed,
 `--yes` isn't enough, and `sync` asks. Your own files stay in the folder that they are in,

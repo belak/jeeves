@@ -87,6 +87,7 @@ func TestEveryValueIsWritten(t *testing.T) {
 			"GENRE": {"Jàzz = ❤"}, "TITLE": {"Bönus"},
 			"DISCNUMBER": {disc}, "DISCTOTAL": {"2"},
 			"TRACKNUMBER":          {"0"},
+			"JEEVES_ID":            {l.id(path)},
 			"MUSICBRAINZ_ALBUMID":  {"album"},
 			"MUSICBRAINZ_ARTISTID": {"one", "two"},
 		}, tags)
@@ -278,8 +279,8 @@ func TestFilesThatCannotBeTagged(t *testing.T) {
 		"not an MP3": {twoMP3, func(string, string) string {
 			return "not audio"
 		}, "there is no MPEG frame"},
-		"other audio": {twoMP3, func(tag, audio string) string {
-			return tag + audio[:len(audio)-1]
+		"other audio without an ID": {twoMP3, func(_, audio string) string {
+			return audio[:len(audio)-1]
 		}, "content doesn't match the lockfile"},
 
 		"a FLAC with a damaged picture": {oneFLAC, func(m, audio string) string {
@@ -295,8 +296,8 @@ func TestFilesThatCannotBeTagged(t *testing.T) {
 		"a FLAC that is shorter than it says": {oneFLAC,
 			func(m, audio string) string { return saying(30_000, m+audio) },
 			"the audio is damaged"},
-		"a FLAC that is longer than it says": {oneFLAC,
-			func(m, audio string) string { return saying(10_000, m+audio) },
+		"a FLAC without an ID that is longer than it says": {oneFLAC,
+			func(string, string) string { return saying(10_000, flac(t, 1)) },
 			"content doesn't match the lockfile"},
 		"another FLAC without an MD5": {oneFLAC, func(string, string) string {
 			return withoutMD5(flac(t, 9))
@@ -313,6 +314,7 @@ func TestFilesThatCannotBeTagged(t *testing.T) {
 	// TagLib takes this genre for the number of one.
 	l := newLibrary(t)
 	l.album(mp3(t, 2))
+	l.fix()
 	l.override("[item]\ngenre = \"17\"\n")
 	l.assertRefused("genre didn't read back")
 }
@@ -441,7 +443,7 @@ func TestHashesAreKeptWhenAnotherFileIsWrong(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	l := duo(t)
 	l.write(oneFLAC, withoutMD5(l.read(oneFLAC)))
-	l.write(twoMP3, l.read(twoMP3)+"more")
+	l.write(twoMP3, mp3(t, 2)+"more")
 	l.assertRefused("content doesn't match the lockfile")
 	assert.Equal(t, 1, len(hashes(t, cache)))
 	content, err := os.ReadFile(hashes(t, cache)[0])

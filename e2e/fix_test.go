@@ -43,6 +43,19 @@ func (l library) tags(path string) []string {
 	return lines
 }
 
+// idTag is the tag with the ID that an item's lockfile has for a file.
+func (l library) idTag(item, key string) string {
+	l.t.Helper()
+	_, entry, ok := strings.Cut(
+		l.read(item+"/.jeeves/lock.toml"), "[file.'"+key+"']\n")
+	assert.True(l.t, ok, "%s", key)
+	entry, _, _ = strings.Cut(entry, "\n[")
+	_, id, ok := strings.Cut(entry, "\nid = '")
+	assert.True(l.t, ok, "%s", entry)
+	id, _, _ = strings.Cut(id, "'")
+	return "JEEVES_ID=" + id
+}
+
 func (l library) exists(path string) bool {
 	_, err := os.Lstat(l.path(path))
 	return err == nil
@@ -98,6 +111,7 @@ func assertFixed(t *testing.T, l library) {
 		"DISCNUMBER=1",
 		"DISCTOTAL=1",
 		"GENRE=Jazz",
+		l.idTag(album, "1-01"),
 		"REPLAYGAIN_ALBUM_GAIN=2.74 dB",
 		"REPLAYGAIN_ALBUM_PEAK=0.302124",
 		"REPLAYGAIN_TRACK_GAIN=2.74 dB",
@@ -204,7 +218,7 @@ func TestStatusSummarizesEachItem(t *testing.T) {
 	before := snapshot(t, l.root)
 	out := l.jeeves("status")
 	assert.Equal(t, 0, out.code)
-	assert.Equal(t, "incoming/kob: 7 changes\n1 item, 1 out of date\n", out.stdout)
+	assert.Equal(t, "incoming/kob: 9 changes\n1 item, 1 out of date\n", out.stdout)
 	// It may have to measure the files first.
 	assert.HasSuffix(t, out.stderr,
 		"warning: not in the lockfile: incoming/kob/stray.flac\n")

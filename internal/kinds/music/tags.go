@@ -44,6 +44,7 @@ var tagFields = []tagField{
 	{"album_peak", []string{"REPLAYGAIN_ALBUM_PEAK"}},
 	{"track_gain", []string{"REPLAYGAIN_TRACK_GAIN"}},
 	{"track_peak", []string{"REPLAYGAIN_TRACK_PEAK"}},
+	{"id", []string{"JEEVES_ID"}},
 }
 
 // split sorts tags into the schema's fields and those that belong to none. An
