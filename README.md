@@ -72,6 +72,12 @@ track whose audio you edited is a change to review, and not an error. An existin
 gets these tags from the next `fix`, and its synced libraries from the `sync` after that.
 Neither encodes any audio again.
 
+Libraries of books are newer, and can do less. `jeeves init books` makes one, and
+`jeeves import --keep-tags FOLDER` adds the EPUBs and KEPUBs in a folder, as one book or as books of
+one series. There is no metadata source for them yet. Books are kept as plain EPUB 3, so KEPUBs and
+EPUB 2 are converted, which needs [calibre](https://calibre-ebook.com) on `PATH`. Books with DRM
+are refused.
+
 A synced library is a copy of another library, for a device such as an iPod.
 `init --from` copies the kind and the name templates of the other one. Set `convert`
 in its `library.toml` to get MP3s, from `mp3-v0` (best) to `mp3-v9` (smallest). This

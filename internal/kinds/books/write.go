@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -32,12 +34,15 @@ func (Kind) Write(
 		return err
 	}
 	defer book.close()
+	if err := book.checkVersion(); err != nil {
+		return err
+	}
 	document, err := book.rewrite(fields)
 	if err != nil {
 		return err
 	}
 	var out bytes.Buffer
-	if err := book.copyWith(&out, document); err != nil {
+	if err := book.copyWith(&out, map[string][]byte{book.path: document}); err != nil {
 		return err
 	}
 	return os.WriteFile(path, out.Bytes(), 0o600)
@@ -50,50 +55,82 @@ func (Kind) Check(path string, fields core.Fields) error {
 		return err
 	}
 	defer book.close()
+	if err := book.checkVersion(); err != nil {
+		return err
+	}
 	_, err = book.rewrite(fields)
 	return err
 }
 
-// copyWith writes the archive with another package document. The other files
-// aren't even decompressed.
-func (b *book) copyWith(out io.Writer, document []byte) error {
+// copyWith writes the archive with other contents for some files. Nil leaves a
+// file out, and a name that isn't there adds one. The rest isn't even
+// decompressed.
+func (b *book) copyWith(out io.Writer, edits map[string][]byte) error {
 	archive := zip.NewWriter(out)
 	if err := archive.SetComment(b.archive.Comment); err != nil {
 		return err
 	}
-	replaced := false
+	put := func(header *zip.FileHeader, content []byte) error {
+		w, err := archive.CreateHeader(header)
+		if err == nil {
+			_, err = w.Write(content)
+		}
+		return err
+	}
+	done := map[string]bool{}
 	for _, file := range b.archive.File {
-		if file.Name != b.path || replaced {
+		content, edited := edits[file.Name]
+		switch {
+		case edited && content == nil:
+			continue
+		case !edited || done[file.Name]:
 			if err := archive.Copy(file); err != nil {
 				return fmt.Errorf("%s: %w", file.Name, err)
 			}
 			continue
 		}
-		replaced = true
-		w, err := archive.CreateHeader(&zip.FileHeader{
+		done[file.Name] = true
+		err := put(&zip.FileHeader{
 			Name: file.Name, Comment: file.Comment, Method: zip.Deflate,
 			Modified: file.Modified, ExternalAttrs: file.ExternalAttrs,
-		})
+		}, content)
 		if err != nil {
 			return err
 		}
-		if _, err := w.Write(document); err != nil {
+	}
+	for _, name := range slices.Sorted(maps.Keys(edits)) {
+		if done[name] || edits[name] == nil {
+			continue
+		}
+		err := put(&zip.FileHeader{Name: name, Method: zip.Deflate}, edits[name])
+		if err != nil {
 			return err
 		}
 	}
 	return archive.Close()
 }
 
+// checkVersion refuses anything but EPUB 3.
+func (b *book) checkVersion() error {
+	version := b.document.version
+	switch {
+	case version == "":
+		return errors.New("doesn't say which version of EPUB it is")
+	case !b.isCurrent():
+		return fmt.Errorf("is EPUB %s, and only EPUB 3 can be written: "+
+			"import the book again to convert it", version)
+	}
+	return nil
+}
+
+func (b *book) isCurrent() bool {
+	version := b.document.version
+	return version == "3" || strings.HasPrefix(version, "3.")
+}
+
 // rewrite returns the package document with these fields, after reading them
 // back from it.
 func (b *book) rewrite(fields core.Fields) ([]byte, error) {
-	switch version := b.document.version; {
-	case version == "":
-		return nil, errors.New("doesn't say which version of EPUB it is")
-	case version != "3" && !strings.HasPrefix(version, "3."):
-		return nil, fmt.Errorf("is EPUB %s, and only EPUB 3 can be written: "+
-			"import the book again to convert it", version)
-	}
 	data, err := b.read(b.path)
 	if err != nil {
 		return nil, err

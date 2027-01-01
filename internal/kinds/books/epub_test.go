@@ -14,7 +14,10 @@ import (
 )
 
 const (
-	container = `<container><rootfiles><rootfile full-path="OEBPS/book.opf"/>` +
+	container = `<container version="1.0" ` +
+		`xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>` +
+		`<rootfile full-path="OEBPS/book.opf" ` +
+		`media-type="application/oebps-package+xml"/>` +
 		`</rootfiles></container>`
 	dcAttrs = ` xmlns:dc="http://purl.org/dc/elements/1.1/"` +
 		` xmlns:opf="http://www.idpf.org/2007/opf"`
@@ -29,6 +32,8 @@ type contents struct {
 	chapters, pages []string
 	files           [][2]string // other entries, by name
 	document        string      // replaces the whole package document
+	version         string      // of EPUB, which is 3.0 by default
+	spine           string      // attributes of the spine
 	method          uint16
 }
 
@@ -57,9 +62,10 @@ func write(t *testing.T, path string, c contents) {
 		spine.WriteString(`<itemref idref="` + name[8:] + `"/>`)
 		entries = append(entries, [2]string{"OEBPS/text/" + name + ".xhtml", page})
 	}
-	document := cmp.Or(c.document, `<package version="3.0" unique-identifier="uid"`+
+	document := cmp.Or(c.document, `<package version="`+
+		cmp.Or(c.version, "3.0")+`" xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid"`+
 		dcAttrs+`><metadata>`+c.metadata+`</metadata><manifest>`+items.String()+
-		c.manifest+`</manifest><spine>`+spine.String()+`</spine></package>`)
+		c.manifest+`</manifest><spine`+c.spine+`>`+spine.String()+`</spine></package>`)
 	entries = append(entries, [2]string{"OEBPS/book.opf", document})
 
 	assert.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))

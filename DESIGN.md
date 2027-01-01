@@ -964,8 +964,9 @@ Terry Pratchett/
 The cost is that what works on items works on whole series: `include` and `exclude` of
 `sync` can't pick single books, and a damaged book stops `fix` for its series.
 
-**What works today.** `status`, `fix`, and `edit` work for EPUB 3, including the tidy-up rules,
-names, and file IDs. Books can't be imported or updated yet, so a lockfile has to be made by hand.
+**What works today.** `import --keep-tags` adds books as new items, and `status`, `fix`, and `edit`
+work for them. There is no metadata source yet, and books can't be added to a series that is
+already in the library.
 `sync` makes plain copies, since core needs nothing more for that, but hasn't been tested much
 for books.
 
@@ -1007,7 +1008,7 @@ are read aloud. The identifier marked as unique is never changed, since other pa
 book refer to it. The ISBN is written as another one.
 
 An ISBN that is the unique identifier isn't read as `isbn`. It couldn't be removed, so clearing the
-field would be a change that never settles. `import` has to look there itself.
+field would be a change that never settles. `import` looks there itself.
 
 EPUB requires a language too. A book without one in its lockfile gets `und`, the standard code for
 one that isn't known, and `und` is read as no language. So clearing the field settles, and the file
@@ -1063,8 +1064,11 @@ original. `import` accepts `.epub`, `.kepub`, and `.kepub.epub`, and does this t
 5. Write the metadata.
 6. Check the result.
 
+The input's content says which steps it needs, and not its name. The review names them.
+
 Steps 3 and 4 are left to [calibre](https://calibre-ebook.com), as encoding is to `flac`. It is
-only needed for books that take one of them, and the error says so if it is missing. Each run
+only needed for books that take one of them, and the error says so before the review if it is
+missing. Each run
 gets a configuration folder of its own, so that the user's settings don't matter.
 
 `ebook-convert` is never used. It rebuilds the whole book, with other styles and files, and in a
@@ -1074,6 +1078,10 @@ Like other format conversion, this never happens in `fix`. It runs in staging, a
 input is left alone. If any step fails, nothing is imported.
 
 Several books can be imported at once if they are all of one series.
+
+With `--keep-tags`, the values in the files go through the tidy-up rules before they become
+overrides, since those don't apply to overrides. `series_author` is the first author of the first
+book.
 
 **Protected books.** Jeeves doesn't remove DRM, and says plainly that a book has it. These
 are signs of it:
@@ -1102,16 +1110,18 @@ the fonts again when it saves.
   entries left.
 
 **KEPUB.** Kobo's version of EPUB adds markup for its own reader. It is detected by the
-book's contents, not the file name. Core chooses conversions by name so far, which has to
-change. `calibre-debug --un-kepubify` removes Kobo's spans, its two `div` elements around each
-chapter, its styles, and `kobo.js`. If any of them are left, the import fails.
+book's contents, not the file name. `calibre-debug --un-kepubify` removes Kobo's spans, its two
+`div` elements around each chapter, its styles, and `kobo.js`. If any of them are left, the import fails. A style sheet that
+another program added for Kobo's reader can stay, since it does nothing without the markup.
 
 **EPUB 2.** `ebook-polish --upgrade-book` makes a navigation document, and updates the package
 document and chapters. It also removes `toc.ncx`, the table of contents that older e-readers use,
-so Jeeves puts that back.
+so Jeeves puts that back. The same goes for the unique identifier, which calibre writes in another
+way although `toc.ncx` refers to it, as `uuid:` instead of `urn:uuid:`.
 
-**Checks.** The text of every chapter must be the same before and after, and every link
-must still have its target.
+**Checks.** The text and links of every chapter must be the same before and after, and every link
+that had a target must still have it. This is needed: calibre loses text in a Kobo span that also
+holds an element. The books from Kobo's store that were tried have none of those.
 
 ### Hardcover
 
@@ -1166,6 +1176,8 @@ has to move that folder too, or say so in the review.
   to match a part of the entry so far.
 - **Joining items:** a book that was alone can get a sequel, which is then imported as a series
   of its own. How do the two become one item?
+- **Overrides for the whole item:** `import --keep-tags` of one book saves its author, publisher,
+  and language under `[item]`, where they would also apply to books that are added later.
 - **Highlights:** do Kobo's highlights and reading positions survive a KEPUB that was made again?
 - **Editions:** which edition do the publisher and language come from, if the ISBN is of another?
 
@@ -1465,10 +1477,10 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   as an album.
 - **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is
   either a bug or a deliberate choice.
-- **KEPUB and EPUB 2** *(later)*: importing either, made from a known EPUB, gives back the same
+- **KEPUB and EPUB 2:** importing either, made from a known EPUB, gives back the same
   text and links. Generate the books. Tests that need calibre are skipped without it, and the
   others use a program that stands in for it.
-- **Obfuscated fonts** *(later)*: a book that had them keeps working fonts after
+- **Obfuscated fonts:** a book that had them keeps working fonts after
   its metadata changes. Generate the books.
 
 ## Build order
@@ -1489,7 +1501,7 @@ The first six are done.
    2. Write: `fix` and `edit`, for EPUB 3 only. An EPUB 2 is an error that says to import it.
       *(done)*
    3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
-      fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre.
+      fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre. *(done)*
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
       to them.
    5. Adding books to a series.

@@ -86,18 +86,30 @@ func (b *book) open(name string) (io.ReadCloser, error) {
 	return file, nil
 }
 
+// has says whether the archive has a file.
+func (b *book) has(name string) bool {
+	return slices.ContainsFunc(b.archive.File, func(f *zip.File) bool {
+		return f.Name == name
+	})
+}
+
 // read reads an XML file of the archive.
 func (b *book) read(name string) ([]byte, error) {
+	return b.readUpTo(name, maxXMLBytes)
+}
+
+// readUpTo reads a file of the archive that has to be smaller than most.
+func (b *book) readUpTo(name string, most int64) ([]byte, error) {
 	file, err := b.open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxXMLBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, most+1))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	if len(data) > maxXMLBytes {
+	if int64(len(data)) > most {
 		return nil, fmt.Errorf("%s: too large", name)
 	}
 	return data, nil

@@ -19,6 +19,9 @@ import (
 // hash is that of the text of the chapters in reading order, without white
 // space. A book that has none uses all of its images.
 func (b *book) hash() (core.ContentHash, error) {
+	if err := b.checkOpen(); err != nil {
+		return "", err
+	}
 	text := sha256.New()
 	size := 0
 	for _, id := range b.document.spine {
@@ -39,7 +42,8 @@ func (b *book) hash() (core.ContentHash, error) {
 		}
 		n, err := writeText(text, data)
 		if err != nil {
-			return "", fmt.Errorf("%s: isn't readable as text: %w", name, err)
+			return "", fmt.Errorf("%s: isn't readable as text, so the "+
+				"book is damaged or protected: %w", name, err)
 		}
 		size += n
 	}
@@ -65,11 +69,16 @@ func isImage(item manifestItem) bool {
 
 // resolve is where a link of the package document leads in the archive.
 func (b *book) resolve(href string) string {
+	return resolve(b.path, href)
+}
+
+// resolve is where a link in the file from leads, without its fragment.
+func resolve(from, href string) string {
 	href, _, _ = strings.Cut(href, "#")
 	if plain, err := url.PathUnescape(href); err == nil {
 		href = plain
 	}
-	return path.Join(path.Dir(b.path), href)
+	return path.Join(path.Dir(from), href)
 }
 
 // writeText writes what a chapter says, without white space, and returns how

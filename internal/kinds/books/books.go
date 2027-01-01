@@ -1,5 +1,4 @@
-// Package books is the kind for series of books as EPUB files. They can be
-// compared and fixed, but not imported yet.
+// Package books is the kind for series of books as EPUB files.
 package books
 
 import (
@@ -21,6 +20,9 @@ var (
 	_ core.Normalizer = Kind{}
 	_ core.Writer     = Kind{}
 	_ core.Checker    = Kind{}
+	_ core.Importer   = Kind{}
+
+	_ core.ArchiveConverter = Kind{}
 )
 
 var schema = &core.Schema{
@@ -56,9 +58,10 @@ func (Kind) Schema() *core.Schema { return schema }
 // DefaultConfig is the library.toml of a new library of books.
 func (Kind) DefaultConfig() string { return defaultConfig }
 
-// IsMedia says whether a file is an EPUB, by its name.
+// IsMedia says whether a file is an EPUB or KEPUB, by its name.
 func (Kind) IsMedia(name string) bool {
-	return strings.EqualFold(filepath.Ext(name), ".epub")
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".epub" || ext == ".kepub"
 }
 
 // Read reads an EPUB's metadata, and the checksums of everything else.
