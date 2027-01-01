@@ -12,7 +12,7 @@ import (
 )
 
 // keptFor is how long a response is used.
-const keptFor = day
+const keptFor = 24 * time.Hour
 
 // Cache is where responses are kept between runs, and whether to use them.
 type Cache struct {
@@ -23,11 +23,11 @@ type Cache struct {
 }
 
 // path is the file for the response to a request, or empty.
-func (c Cache) path(source, address string) string {
+func (c Cache) path(source, request string) string {
 	if c.Folder == "" {
 		return ""
 	}
-	name := fmt.Sprintf("%x.json", sha256.Sum256([]byte(address)))
+	name := fmt.Sprintf("%x.json", sha256.Sum256([]byte(request)))
 	return filepath.Join(c.Folder, source, name)
 }
 

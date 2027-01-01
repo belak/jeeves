@@ -737,16 +737,17 @@ can use. Hardcover isn't there yet.
 | Source | Limit |
 |---|---|
 | MusicBrainz | 1 request per second |
-| Hardcover | 60 per minute, up to 10 at once, and 5000 per day |
+| Hardcover | 60 per minute, up to 10 at once, and 5000 per day, or 50,000 for supporters |
 
 **Limits.** Each source has its own, with a rate and a burst. Two runs at once don't know of each
 other, so a response that says to slow down is waited for and tried again, three times at most.
 The source can say how long to wait, up to 2 minutes. Beyond that, asking again is no use.
 
-The limit for the day is reached when one run has sent that many requests, or when a source that
-has such a limit answers 429 and wants a longer wait than that. The command stops asking and says
-so. `update` fetches everything before its review, so it still offers the changes to the items
-that it got to, and says how many it left out.
+The limit for the day is reached when a source that has one answers 429 and wants a longer wait than
+that. Jeeves doesn't count itself: a paid Hardcover account has a higher limit, and the user's other
+programs count towards it too. The command stops asking and says so. `update` fetches everything
+before its review, so it still offers the changes to the items that it got to, and says how many it
+left out.
 
 **Cache.** Successful responses are kept in Jeeves's cache folder, by source and request. The
 token isn't part of either. Errors, entries that don't exist or can't be used, and searches without

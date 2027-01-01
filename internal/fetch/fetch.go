@@ -3,6 +3,7 @@
 package fetch
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -24,7 +25,6 @@ const (
 	maxPause    = 2 * time.Minute
 	maxResponse = 32 << 20
 	timeout     = 30 * time.Second
-	day         = 24 * time.Hour
 )
 
 // ErrDayLimit means that a source won't answer anything more for now, so there
@@ -39,8 +39,12 @@ type Source struct {
 	Every time.Duration
 	// Burst is how many requests can be saved up, or 0 for one.
 	Burst int
-	// PerDay is how many requests a day can have, or 0 for any number.
-	PerDay int
+	// Daily says that the source also has a limit for the day. How many that
+	// is depends on the account, and its other programs count too, so only
+	// the source knows.
+	Daily bool
+	// Token is sent along, if there is one. It isn't part of what is cached.
+	Token string
 }
 
 // Client asks one source, one request at a time. It only knows of its own
@@ -52,10 +56,7 @@ type Client struct {
 	mu sync.Mutex
 	// full is when the whole burst is available again.
 	full time.Time
-	// sent counts the requests since began, for the limit of a day.
-	sent  int
-	began time.Time
-	// seen holds what this run was told, by address.
+	// seen holds what this run was told, by request.
 	seen   map[string][]byte
 	pruned bool
 }
@@ -75,20 +76,39 @@ func New(source Source) *Client {
 func (c *Client) Get(
 	path string, cache Cache, keep func([]byte) bool,
 ) ([]byte, error) {
+	return c.ask(http.MethodGet, path, nil, cache, keep)
+}
+
+// Post is Get for a source that takes questions as JSON. It is only for
+// questions, since one can be sent more than once.
+func (c *Client) Post(
+	path string, question []byte, cache Cache, keep func([]byte) bool,
+) ([]byte, error) {
+	return c.ask(http.MethodPost, path, question, cache, keep)
+}
+
+func (c *Client) ask(
+	method, path string, question []byte,
+	cache Cache, keep func([]byte) bool,
+) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	address := c.source.URL + "/" + path
-	if body, ok := c.seen[address]; ok {
+	request := address
+	if method != http.MethodGet {
+		request += "\n" + string(question)
+	}
+	if body, ok := c.seen[request]; ok {
 		return body, nil
 	}
-	file := cache.path(c.source.Name, address)
+	file := cache.path(c.source.Name, request)
 	if !cache.Again {
 		// One that is damaged isn't accepted.
 		if body, ok := load(file); ok && keep(body) {
 			return body, nil
 		}
 	}
-	body, err := c.fetch(address)
+	body, err := c.fetch(method, address, question)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +116,7 @@ func (c *Client) Get(
 		drop(file)
 		return body, nil
 	}
-	c.seen[address] = body
+	c.seen[request] = body
 	if !c.pruned {
 		c.pruned = true
 		prune(file)
@@ -106,12 +126,12 @@ func (c *Client) Get(
 }
 
 // fetch returns nil for what isn't there.
-func (c *Client) fetch(address string) ([]byte, error) {
+func (c *Client) fetch(
+	method, address string, question []byte,
+) ([]byte, error) {
 	for tries := 0; ; tries++ {
-		if err := c.wait(); err != nil {
-			return nil, err
-		}
-		got, err := c.request(address)
+		c.wait()
+		got, err := c.request(method, address, question)
 		pause := time.Duration(tries+1) * c.source.Every
 		switch {
 		case err != nil:
@@ -124,18 +144,25 @@ func (c *Client) fetch(address string) ([]byte, error) {
 			return nil, nil
 		default:
 			limited := got.status == http.StatusTooManyRequests
-			if limited && got.pause > maxPause && c.source.PerDay > 0 {
+			if limited && got.pause > maxPause && c.source.Daily {
 				return nil, ErrDayLimit
 			}
 			busy := limited || got.status == http.StatusServiceUnavailable
 			if !busy || got.pause > maxPause || tries >= retries {
-				return nil, fmt.Errorf("the server answered %d %s",
-					got.status, http.StatusText(got.status))
+				return nil, &StatusError{got.status}
 			}
 			pause = max(pause, got.pause)
 		}
 		time.Sleep(pause)
 	}
+}
+
+// StatusError is an answer that isn't a response.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("the server answered %d %s",
+		e.Code, http.StatusText(e.Code))
 }
 
 type response struct {
@@ -144,13 +171,21 @@ type response struct {
 	pause  time.Duration // that the server asked for, or 0
 }
 
-func (c *Client) request(address string) (response, error) {
-	request, err := http.NewRequest(http.MethodGet, address, nil)
+func (c *Client) request(
+	method, address string, question []byte,
+) (response, error) {
+	request, err := http.NewRequest(method, address, bytes.NewReader(question))
 	if err != nil {
 		return response{}, err
 	}
 	request.Header.Set("User-Agent", UserAgent)
 	request.Header.Set("Accept", "application/json")
+	if question != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if c.source.Token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.source.Token)
+	}
 	got, err := c.http.Do(request)
 	if err != nil {
 		return response{}, err
@@ -184,27 +219,19 @@ func (c *Client) redirected(_ *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
-	return c.wait()
+	c.wait()
+	return nil
 }
 
-// wait waits until the next request may be sent, and counts it. The caller
-// holds mu.
-func (c *Client) wait() error {
+// wait waits until the next request may be sent. The caller holds mu.
+func (c *Client) wait() {
 	now := time.Now()
-	if now.Sub(c.began) >= day {
-		c.began, c.sent = now, 0
-	}
-	if c.source.PerDay > 0 && c.sent >= c.source.PerDay {
-		return ErrDayLimit
-	}
-	c.sent++
 	saved := time.Duration(max(c.source.Burst, 1)-1) * c.source.Every
 	time.Sleep(c.full.Add(-saved).Sub(now))
 	if now = time.Now(); c.full.Before(now) {
 		c.full = now
 	}
 	c.full = c.full.Add(c.source.Every)
-	return nil
 }
 
 // lost says whether the connection went away, which is worth another try.

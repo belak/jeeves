@@ -1,6 +1,7 @@
 package fetch
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,26 +114,6 @@ func TestABurstIsSavedUp(t *testing.T) {
 	})
 }
 
-func TestTheLimitOfADay(t *testing.T) {
-	inBubble(t, func(t *testing.T) {
-		s := says(200)
-		c := s.client(Source{Name: "test", PerDay: 2})
-		for i := range 2 {
-			_, err := c.Get(fmt.Sprint(i), Cache{}, all)
-			assert.NoError(t, err)
-		}
-		_, err := c.Get("2", Cache{}, all)
-		assert.IsError(t, err, ErrDayLimit)
-		assert.Equal(t, 2, len(s.asked), "nothing more is sent")
-		// What was fetched is still there.
-		_, err = c.Get("0", Cache{}, all)
-		assert.NoError(t, err)
-		time.Sleep(24 * time.Hour)
-		_, err = c.Get("2", Cache{}, all)
-		assert.NoError(t, err)
-	})
-}
-
 // A redirect is a request too.
 func TestRedirectsCount(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
@@ -147,10 +128,6 @@ func TestRedirectsCount(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, "/b", string(body))
 		assert.Equal(t, seconds(0, 1), s.asked)
-
-		c := s.client(Source{Name: "test", PerDay: 1})
-		_, err = c.Get("a", Cache{}, all)
-		assert.IsError(t, err, ErrDayLimit)
 	})
 }
 
@@ -207,20 +184,20 @@ func TestAServerCanSayHowLongToWait(t *testing.T) {
 	text := func(s string) func() string { return func() string { return s } }
 	const busy = "the server answered 429 Too Many Requests"
 	for name, c := range map[string]struct {
-		after  func() string
-		perDay int
-		want   string
-		asked  []time.Duration
+		after func() string
+		daily bool
+		want  string
+		asked []time.Duration
 	}{
-		"seconds":          {text("40"), 0, "", seconds(0, 40)},
-		"a time":           {later(50 * time.Second), 0, "", seconds(0, 50)},
-		"a time before":    {later(-time.Hour), 0, "", seconds(0, 1)},
-		"less than usual":  {text("0"), 0, "", seconds(0, 1)},
-		"nonsense":         {text("soon"), 0, "", seconds(0, 1)},
-		"too long":         {text("3600"), 0, busy, seconds(0)},
-		"far too long":     {text("9000000000000000000"), 0, busy, seconds(0)},
-		"until tomorrow":   {text("3600"), 9, ErrDayLimit.Error(), seconds(0)},
-		"a minute's limit": {text("60"), 9, "", seconds(0, 60)},
+		"seconds":          {text("40"), false, "", seconds(0, 40)},
+		"a time":           {later(50 * time.Second), false, "", seconds(0, 50)},
+		"a time before":    {later(-time.Hour), false, "", seconds(0, 1)},
+		"less than usual":  {text("0"), false, "", seconds(0, 1)},
+		"nonsense":         {text("soon"), false, "", seconds(0, 1)},
+		"too long":         {text("3600"), false, busy, seconds(0)},
+		"far too long":     {text("9000000000000000000"), false, busy, seconds(0)},
+		"until tomorrow":   {text("3600"), true, ErrDayLimit.Error(), seconds(0)},
+		"a minute's limit": {text("60"), true, "", seconds(0, 60)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inBubble(t, func(t *testing.T) {
@@ -232,7 +209,7 @@ func TestAServerCanSayHowLongToWait(t *testing.T) {
 					return answer(200, ""), nil
 				}
 				source := second
-				source.PerDay = c.perDay
+				source.Daily = c.daily
 				_, err := s.client(source).Get("a", Cache{}, all)
 				if c.want == "" {
 					assert.NoError(t, err)
@@ -252,7 +229,7 @@ func TestALongOutageIsNoLimit(t *testing.T) {
 		s.answer = func(int, *http.Request) (*http.Response, error) {
 			return answer(503, "", "Retry-After", "3600"), nil
 		}
-		c := s.client(Source{Name: "test", PerDay: 9})
+		c := s.client(Source{Name: "test", Daily: true})
 		_, err := c.Get("a", Cache{}, all)
 		assert.EqualError(t, err, "the server answered 503 Service Unavailable")
 		assert.Equal(t, 1, len(s.asked))
@@ -288,6 +265,83 @@ func TestTooLargeAResponse(t *testing.T) {
 		size++
 		_, err = c.Get("b", Cache{}, all)
 		assert.EqualError(t, err, "the response is too large")
+	})
+}
+
+// A question in a body is asked and kept like any other.
+func TestPosting(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		cache := Cache{Folder: t.TempDir()}
+		s := says()
+		s.answer = func(n int, r *http.Request) (*http.Response, error) {
+			if n == 0 {
+				return nil, io.EOF
+			}
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			return answer(200, r.Method+" "+r.Header.Get("Content-Type")+" "+
+				string(body)), nil
+		}
+		for range 2 {
+			c := s.client(second)
+			for _, question := range []string{"one", "two"} {
+				body, err := c.Post("a", []byte(question), cache, all)
+				assert.NoError(t, err)
+				assert.Equal(t, "POST application/json "+question, string(body))
+			}
+		}
+		assert.Equal(t, 3, len(s.asked), "%v", s.asked)
+	})
+}
+
+func TestTheTokenIsOnlySent(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		cache := Cache{Folder: t.TempDir()}
+		source := second
+		source.Token = "secret"
+		var sent []string
+		s := says()
+		s.answer = func(n int, r *http.Request) (*http.Response, error) {
+			sent = append(sent, r.Header.Get("Authorization"))
+			if r.URL.Path == "/moved" {
+				return answer(301, "", "Location", "http://other.invalid/"), nil
+			}
+			if r.URL.Path == "/bad" {
+				return answer(401, ""), nil
+			}
+			return answer(200, "body"), nil
+		}
+		c := s.client(source)
+		for _, path := range []string{"a", "moved"} {
+			_, err := c.Get(path, cache, all)
+			assert.NoError(t, err)
+		}
+		assert.Equal(t, []string{"Bearer secret", "Bearer secret", ""}, sent)
+		_, err := c.Get("bad", cache, all)
+		var status *StatusError
+		assert.True(t, errors.As(err, &status))
+		assert.Equal(t, 401, status.Code)
+		assert.EqualError(t, err, "the server answered 401 Unauthorized")
+
+		// Another token is told the same.
+		source.Token = "other"
+		_, err = s.client(source).Get("a", cache, all)
+		assert.NoError(t, err)
+		assert.Equal(t, 4, len(sent))
+		source.Token = "sec\nret"
+		_, err = s.client(source).Get("b", Cache{}, all)
+		assert.NotContains(t, fmt.Sprint(err), "ret")
+		assert.NoError(t, filepath.WalkDir(cache.Folder,
+			func(path string, d os.DirEntry, err error) error {
+				assert.NoError(t, err)
+				assert.NotContains(t, path, "secret")
+				if !d.IsDir() {
+					body, err := os.ReadFile(path)
+					assert.NoError(t, err)
+					assert.NotContains(t, string(body), "secret")
+				}
+				return nil
+			}))
 	})
 }
 
