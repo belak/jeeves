@@ -8,6 +8,15 @@ change is shown before it is made.
 It is in early development. Try it on copies of files, not on a real library. See [DESIGN.md](DESIGN.md)
 for how it is meant to work and the order it is being built in.
 
+## Install
+
+```sh
+nix build github:belak/jeeves   # makes result/bin/jeeves
+```
+
+This includes `flac`, `lame`, and `rsgain`, which Jeeves runs. Without Nix, build it with
+`go build ./cmd/jeeves` and put those on `PATH`.
+
 ## Usage
 
 ```sh
