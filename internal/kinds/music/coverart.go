@@ -142,7 +142,8 @@ func download(
 	address string, within time.Duration, limit int64,
 ) ([]byte, error) {
 	client := &http.Client{
-		Timeout: caaTimeout(within),
+		Transport: transport,
+		Timeout:   caaTimeout(within),
 		CheckRedirect: func(to *http.Request, via []*http.Request) error {
 			switch {
 			case len(via) >= 10:

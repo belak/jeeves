@@ -91,7 +91,8 @@ func newMBClient(url string, interval time.Duration) *mbClient {
 		interval: interval,
 		seen:     map[string][]byte{},
 	}
-	c.http = &http.Client{Timeout: timeout, CheckRedirect: c.redirected}
+	c.http = &http.Client{Transport: transport, Timeout: timeout,
+		CheckRedirect: c.redirected}
 	return c
 }
 

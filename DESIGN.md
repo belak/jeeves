@@ -1190,7 +1190,8 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   nothing. Restoring the name or running `jeeves rm` fixes it.
 - **Offline:** the subprocess tests are built with the `testhooks` tag. Go links
   the CLI into the test executable, and each child runs its command entry point.
-  The tag directs MusicBrainz and Cover Art Archive requests to test servers.
+  The tag directs MusicBrainz and Cover Art Archive requests to test servers. In any test,
+  connecting to another machine is an error, also after a redirect.
 - **Crashes:** killing Jeeves mid-write never damages a file, and the next `fix` or
   `sync` finishes the job.
 - **Sync:** a library that was updated is the same as a new one, also from another synced
@@ -1234,7 +1235,9 @@ The first five are done.
 - If the code shows that the design is wrong, say so and update this document
   in the same change.
 - Generate test media during tests. Never read or write a real library.
-- Tests never contact real services. Use a local fake server.
+- Tests never contact real services. Use a local fake server. Every client that makes
+  requests has to refuse to connect to anything but this machine in a test, as the one in
+  `internal/kinds/music/transport.go` does.
 - Every tool needed to build, test, or run Jeeves comes from the flake's dev
   shell. Don't rely on anything installed globally.
 
