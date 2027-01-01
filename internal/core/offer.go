@@ -26,6 +26,8 @@ type Supplier interface {
 	Wants(folder Folder, settings Settings) bool
 	// Supply downloads what the entry has, or returns nil if it has nothing.
 	Supply(id string) (*Supply, error)
+	// Supplying says what Supply does, e.g. "checking X for a cover".
+	Supplying() string
 }
 
 // Supply is what a Supplier downloaded.

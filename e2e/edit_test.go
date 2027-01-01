@@ -138,8 +138,9 @@ func TestUpdateOffersNewValuesAndKeepsOverrides(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	l := imported(t, s)
-	assert.Equal(t, "downloading for "+target+"\nno changes\n",
-		s.run(l, "update", "--yes"))
+	asking := "checking the Cover Art Archive for a cover: " + target +
+		"\nno changes\n"
+	assert.Equal(t, asking, s.run(l, "update", "--yes"))
 
 	path := target + "/.jeeves/overrides.toml"
 	l.write(path, "[item]\ndate = \"2001\"\noriginal_date = \"1998\"\n\n"+
@@ -176,7 +177,7 @@ func TestUpdateOffersNewValuesAndKeepsOverrides(t *testing.T) {
 	assert.Contains(t, text, `original_date = "1998"`)
 	assert.Contains(t, text, "# mine\ntitle = \"Mine\"\ncomposer = \"C\"\n")
 	assert.True(t, l.exists(target+"/1.02. Second!.flac"))
-	assert.Equal(t, "downloading for "+target+"\nno changes\n", s.run(l, "update", "--yes"))
+	assert.Equal(t, asking, s.run(l, "update", "--yes"))
 }
 
 // withOverrides is an album whose first file has the overrides that the second

@@ -472,7 +472,7 @@ func (d *Draft) ask(folder *Folder, settings Settings) (asked, error) {
 		return asked{}, nil
 	}
 	if d.asked == nil {
-		l.progress("downloading")
+		l.progress(supplier.Supplying())
 		got := l.ask(supplier, d.lock.metadata)
 		d.asked = &got
 	}

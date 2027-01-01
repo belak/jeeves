@@ -54,6 +54,11 @@ func (Kind) Wants(folder core.Folder, settings core.Settings) bool {
 	return true
 }
 
+// Supplying is shown before Supply.
+func (Kind) Supplying() string {
+	return "checking " + archiveName + " for a cover"
+}
+
 // Supply downloads a release's front cover in its original size, if there is
 // one.
 func (Kind) Supply(id string) (*core.Supply, error) {

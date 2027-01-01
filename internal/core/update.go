@@ -187,7 +187,7 @@ func (l *Library) askFor(
 	if !supplier.Wants(Folder{Others: others}, settings) {
 		return asked{}, nil
 	}
-	l.progress("downloading for " + escape(item))
+	l.progress(supplier.Supplying() + ": " + escape(item))
 	return l.ask(supplier, id), nil
 }
 
