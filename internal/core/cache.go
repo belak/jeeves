@@ -147,6 +147,14 @@ func (c cache) drop(item string) {
 	}
 }
 
+// responses is the folder for what metadata sources answer, or empty.
+func (c cache) responses() string {
+	if c.dir == "" {
+		return ""
+	}
+	return filepath.Join(c.dir, "responses")
+}
+
 func (c cache) notePath(key string) string {
 	name := fmt.Sprintf("%x.json", md5.Sum([]byte(key)))
 	return filepath.Join(c.dir, "notes", name)

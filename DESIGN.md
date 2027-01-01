@@ -153,7 +153,7 @@ fetching anything.
 ```toml
 version = 1
 metadata = 'musicbrainz:7e2d1c3a-...'
-fetched = 2026-12-24   # when these values were new
+fetched = 2026-12-24   # when these values were saved, if they were new
 
 [item]
 album = 'Kind of Blue'
@@ -327,7 +327,7 @@ title = "Blue"
 |---|---|---|
 | Media, lockfile, overrides | Item folder | Real loss |
 | Measurements, file stats | Cache | Rebuilt |
-| Responses of metadata sources *(later)* | Cache | Fetched again |
+| Responses of metadata sources | Cache | Fetched again |
 | Converted copies | Synced library | Built again by `sync` |
 | Its settings | Its `library.toml` | Set again with `init` |
 
@@ -472,6 +472,8 @@ discs, is shown as calculated.
     once, and only when the settings need it.
   - If the editor fails or nothing changed, the same question is asked again.
   - With `--yes` or `--dry-run`, or without a terminal, the editor never opens.
+- `--refresh` asks the metadata source again, instead of using what it said
+  [in the last day](#metadata-sources). It can't be used with `--keep-tags`.
 - `--yes` never picks a match. Without an ID, it stops with an error.
 - Every file has to match a part of the entry. Parts without a file are a
   warning.
@@ -728,9 +730,9 @@ a `sync` there has to wait.
 
 ## Metadata sources
 
-*(later)* MusicBrainz and Hardcover both limit how much they can be asked, so what they say is
+MusicBrainz and Hardcover both limit how much they can be asked, so what they say is
 cached, and requests go through one shared client. It is in `internal/fetch/`, which any kind
-can use.
+can use. Hardcover isn't there yet.
 
 | Source | Limit |
 |---|---|
@@ -738,20 +740,32 @@ can use.
 | Hardcover | 60 per minute, up to 10 at once, and 5000 per day |
 
 **Limits.** Each source has its own, with a rate and a burst. Two runs at once don't know of each
-other, so a response that says to slow down is waited for and tried again, a few times at most.
-When the limit for the day is reached, the command stops and says so. Items that are finished
-stay finished.
+other, so a response that says to slow down is waited for and tried again, three times at most.
+The source can say how long to wait, up to 2 minutes. Beyond that, asking again is no use.
+
+The limit for the day is reached when one run has sent that many requests, or when a source that
+has such a limit answers 429 and wants a longer wait than that. The command stops asking and says
+so. `update` fetches everything before its review, so it still offers the changes to the items
+that it got to, and says how many it left out.
 
 **Cache.** Successful responses are kept in Jeeves's cache folder, by source and request. The
-token isn't part of either. Errors, entries that don't exist, and searches without results aren't
-kept, since those are what a user goes and fixes at the source. *(proposed)*
+token isn't part of either. Errors, entries that don't exist or can't be used, and searches without
+results aren't kept, since those are what a user goes and fixes at the source. The kind decides
+that, since a response can be fine for HTTP and still hold an error. An answer that isn't kept also
+removes what was kept before for the same request. Responses older than a day are
+removed when a run saves a new one. *(proposed)*
 
 - `import` uses responses that are up to a day old. Going from `--dry-run` to the real import, or
   trying again after an error, then asks for nothing twice.
 - `update` always asks again, because that is what it is for, but never twice for the same thing in
   one run. What it gets is kept for `import`.
 - `import --refresh` asks again too, for an entry that was just corrected.
+- The `fetched` date of a new item is the day of the import, so its values can be a day older.
 - `status`, `fix`, and `sync` never ask a metadata source, so they work without the cache.
+
+The Cover Art Archive doesn't use the client or the cache. It has no limit to keep to, and its
+images would fill the cache with up to 64 MiB each. So going from `--dry-run` to the real import
+does download a cover twice. It shares only what keeps tests on this machine.
 
 Asking for several entries in one request would save more for `update` of a large library. That can
 wait until the limits are a problem.
@@ -1189,7 +1203,7 @@ One Go binary, built without CGO.
 cmd/jeeves/         command line
 internal/core/      items, diff, review screen, names, safe writes, sync
 internal/picture/   reading and scaling covers, for any kind
-internal/fetch/     requests to metadata sources, with limits and a cache (later)
+internal/fetch/     requests to metadata sources, with limits and a cache
 internal/kinds/
   music/
   books/
@@ -1503,7 +1517,7 @@ The first six are done.
    3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
       fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre. *(done)*
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
-      to them.
+      to them. *(client and cache done)*
    5. Adding books to a series.
    6. `sync`, with plain copies and then KEPUBs.
 
@@ -1519,7 +1533,8 @@ The first six are done.
 - Generate test media during tests. Never read or write a real library.
 - Tests never contact real services. Use a local fake server. Every client that makes
   requests has to refuse to connect to anything but this machine in a test, as the one in
-  `internal/kinds/music/transport.go` does.
+  `internal/fetch/transport.go` does. Another client can use its
+  `Transport`.
 - Every tool needed to build, test, or run Jeeves comes from the flake's dev
   shell. Don't rely on anything installed globally. The one exception is calibre on macOS,
   where nixpkgs marks it as broken, so it has to be on the `PATH` already.

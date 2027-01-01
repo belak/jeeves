@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 	"github.com/belak/jeeves/internal/picture"
 )
 
@@ -24,6 +25,7 @@ const (
 	// listed is what the URL of an image starts with in a listing.
 	listed     = "http://coverartarchive.org/"
 	maxListing = 4 << 20
+	timeout    = 30 * time.Second
 	// Images are sent as they were uploaded, and some are large scans.
 	maxImage     = 64 << 20
 	imageTimeout = 2 * time.Minute
@@ -34,7 +36,6 @@ var (
 
 	errRedirects = errors.New("too many redirects")
 	errNotWeb    = errors.New("it points to something that isn't on the web")
-	errElsewhere = errors.New("it points to another server")
 )
 
 // Wants says whether the folder could use a cover from the archive: an import
@@ -124,7 +125,7 @@ func frontFromArchive(release string) ([]byte, error) {
 		return nil, errNotWeb
 	}
 	if !caaAllows(parsed) {
-		return nil, errElsewhere
+		return nil, fetch.ErrElsewhere
 	}
 	content, err := download(address, imageTimeout, maxImage)
 	if err == nil && content == nil {
@@ -142,7 +143,7 @@ func download(
 	address string, within time.Duration, limit int64,
 ) ([]byte, error) {
 	client := &http.Client{
-		Transport: transport,
+		Transport: fetch.Transport(),
 		Timeout:   caaTimeout(within),
 		CheckRedirect: func(to *http.Request, via []*http.Request) error {
 			switch {
@@ -151,7 +152,7 @@ func download(
 			case !isWeb(to.URL):
 				return errNotWeb
 			case !caaAllows(to.URL):
-				return errElsewhere
+				return fetch.ErrElsewhere
 			}
 			return nil
 		},
@@ -160,7 +161,7 @@ func download(
 	if err != nil {
 		return nil, errNotWeb
 	}
-	request.Header.Set("User-Agent", userAgent)
+	request.Header.Set("User-Agent", fetch.UserAgent)
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, plain(err)
@@ -193,8 +194,8 @@ func plain(err error) error {
 		return errRedirects
 	case errors.Is(err, errNotWeb):
 		return errNotWeb
-	case errors.Is(err, errElsewhere):
-		return errElsewhere
+	case errors.Is(err, fetch.ErrElsewhere):
+		return fetch.ErrElsewhere
 	case errors.Is(err, context.DeadlineExceeded),
 		errors.As(err, &timedOut) && timedOut.Timeout():
 		return errors.New("it took too long")

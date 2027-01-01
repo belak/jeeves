@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +54,9 @@ func otherRelease() string {
 		fmt.Sprintf(track, "ot-2", 2, "Other", "rec-9") + `]}]}`
 }
 
+// servers counts them.
+var servers atomic.Int32
+
 type server struct {
 	url      string
 	mu       sync.Mutex
@@ -83,9 +87,12 @@ func newServer(t *testing.T) *server {
 		merged:  map[string]string{},
 		covers:  map[string]http.HandlerFunc{},
 	}
-	fake := httptest.NewServer(http.HandlerFunc(s.answer))
+	// The tests share a cache of responses, and a port can be used again.
+	path := fmt.Sprintf("/server-%d", servers.Add(1))
+	fake := httptest.NewServer(
+		http.StripPrefix(path, http.HandlerFunc(s.answer)))
 	t.Cleanup(fake.Close)
-	s.url = fake.URL
+	s.url = fake.URL + path
 	return s
 }
 
@@ -131,7 +138,7 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if other, ok := s.merged[id]; ok {
-		to := "/ws/2/release/" + other + "?" + r.URL.RawQuery
+		to := s.url + "/ws/2/release/" + other + "?" + r.URL.RawQuery
 		http.Redirect(w, r, to, http.StatusMovedPermanently)
 		return
 	}

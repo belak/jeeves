@@ -28,6 +28,7 @@ import (
 	"go.senan.xyz/taglib"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 	"github.com/belak/jeeves/internal/kinds/music"
 )
 
@@ -444,7 +445,7 @@ type source struct {
 	asked *int
 }
 
-func (s source) Fetch(id string) (core.Entry, error) {
+func (s source) Fetch(id string, _ fetch.Cache) (core.Entry, error) {
 	entry := core.Entry{ID: id, Fields: core.Fields{
 		"album": core.Text("Album"), "albumartist": core.Text("A")}}
 	for i := 1; i <= 2; i++ {
@@ -523,7 +524,7 @@ func (l library) tryImport(c choice) (result, error) {
 	input.Choose(chosen)
 	var draft *core.Draft
 	if c.source {
-		entry, fetchErr := l.kind.(core.Source).Fetch(release)
+		entry, fetchErr := l.kind.(core.Source).Fetch(release, fetch.Cache{})
 		assert.NoError(l.t, fetchErr)
 		draft, err = opened.Match(input, entry)
 	} else {

@@ -13,6 +13,7 @@ import (
 	"github.com/alecthomas/assert/v2"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 )
 
 var idLine = regexp.MustCompile(`(?m)^id: (.+)\n`)
@@ -296,11 +297,13 @@ func (sourced) Identify([]core.InputFile) (string, bool) { return "", false }
 
 func (sourced) SearchHelp() string { return "" }
 
-func (sourced) Search([]core.InputFile, string) ([]core.Candidate, error) {
+func (sourced) Search(
+	[]core.InputFile, string, fetch.Cache,
+) ([]core.Candidate, error) {
 	return nil, nil
 }
 
-func (s sourced) Fetch(id string) (core.Entry, error) {
+func (s sourced) Fetch(id string, _ fetch.Cache) (core.Entry, error) {
 	part := func(n string) core.Part {
 		return core.Part{Key: core.FileKey(n), ID: "part-" + n,
 			Fields: core.Fields{"title": core.Text("T" + n)}}

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/belak/jeeves/internal/fetch"
 )
 
 // Input is a folder of files to import, as read.
@@ -61,6 +63,12 @@ func (l *Library) Source() (Source, error) {
 		return nil, errors.New(l.kindName + " has no external metadata source")
 	}
 	return source, nil
+}
+
+// Responses is where the library's source keeps what it is told. With again,
+// what it was told before this run isn't used.
+func (l *Library) Responses(again bool) fetch.Cache {
+	return fetch.Cache{Folder: l.cache.responses(), Again: again}
 }
 
 // ReadInput lists a folder once, and reads and checks its media.

@@ -18,6 +18,7 @@ import (
 	"go.senan.xyz/taglib"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 )
 
 // converting makes a synced library beside l, which converts to MP3.
@@ -192,8 +193,8 @@ type reissue struct{ source }
 
 const reissued = "musicbrainz:99999999-2222-3333-4444-555555555555"
 
-func (r reissue) Fetch(id string) (core.Entry, error) {
-	entry, err := r.source.Fetch(id)
+func (r reissue) Fetch(id string, cache fetch.Cache) (core.Entry, error) {
+	entry, err := r.source.Fetch(id, cache)
 	if err == nil && id == reissued {
 		entry.Parts[0].Length = time.Minute
 		entry.Parts[1].Fields["title"] = core.Text("Other")

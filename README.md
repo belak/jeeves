@@ -41,7 +41,8 @@ asking.
 
 `import` uses the release that the rip's tags name. Without one it searches and
 asks, unless `--metadata` gives a release's ID or URL. `--keep-tags` uses the
-rip's own tags instead, and saves them as overrides.
+rip's own tags instead, and saves them as overrides. What MusicBrainz says is kept for a day, so
+after correcting a release there, use `--refresh` to get the new version.
 
 At its review, Enter or `y` imports, and `n` stops. Answer `e` to set overrides
 before anything is copied, then check the new review. It also offers this if a

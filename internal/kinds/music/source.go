@@ -20,6 +20,7 @@ import (
 	"go.senan.xyz/taglib"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 )
 
 // maxCandidates is how many releases to offer. Each one is a request.
@@ -233,10 +234,18 @@ func (Kind) SearchHelp() string {
 // Search finds releases for the text, or else for what the files say. The
 // best come first.
 func (Kind) Search(
-	files []core.InputFile, text string,
+	files []core.InputFile, text string, cache fetch.Cache,
 ) ([]core.Candidate, error) {
 	files = firstValues(files)
-	found, err := searchFor(files, text)
+	query := queryFor(files, text)
+	if query == "" {
+		return nil, nil
+	}
+	client, err := sharedClient()
+	if err != nil {
+		return nil, err
+	}
+	found, err := client.search(query, cache)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +271,7 @@ func (Kind) Search(
 			continue
 		}
 		looked++
-		release, err := lookUpRelease(r.release.ID)
+		release, err := client.release(r.release.ID, cache)
 		// One broken hit shouldn't hide the others.
 		if errors.Is(err, errUnusable) {
 			gone[r.release.ID] = true
@@ -290,11 +299,13 @@ func (Kind) Search(
 	return out, nil
 }
 
-func searchFor(files []core.InputFile, text string) ([]mbRelease, error) {
+// queryFor is the search for the text, or else for what the files say, or
+// empty if they say nothing.
+func queryFor(files []core.InputFile, text string) string {
 	var album, artist string
 	switch id, group, ok := parseMBID(text); {
 	case ok && group:
-		return searchReleases("rgid:" + id)
+		return "rgid:" + id
 	case text != "":
 		album, artist = text, ""
 		if i := strings.LastIndex(text, " / "); i >= 0 {
@@ -312,19 +323,20 @@ func searchFor(files []core.InputFile, text string) ([]mbRelease, error) {
 	if artist != "" {
 		terms = append(terms, "artist:"+lucenePhrase(artist))
 	}
-	if len(terms) == 0 {
-		return nil, nil
-	}
-	return searchReleases(strings.Join(terms, " AND "))
+	return strings.Join(terms, " AND ")
 }
 
 // Fetch gets a release as an entry.
-func (k Kind) Fetch(id string) (core.Entry, error) {
+func (Kind) Fetch(id string, cache fetch.Cache) (core.Entry, error) {
 	parsed, group, ok := parseMBID(id)
 	if !ok || group {
 		return core.Entry{}, errors.New("not a MusicBrainz release: " + id)
 	}
-	release, err := lookUpRelease(parsed)
+	client, err := sharedClient()
+	if err != nil {
+		return core.Entry{}, err
+	}
+	release, err := client.release(parsed, cache)
 	if err != nil {
 		return core.Entry{}, err
 	}

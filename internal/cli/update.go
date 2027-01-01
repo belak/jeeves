@@ -7,6 +7,7 @@ import (
 	"github.com/peterbourgon/ff/v4"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 )
 
 func (a *app) updateCommand(parent *ff.FlagSet) *ff.Command {
@@ -43,7 +44,8 @@ func (a *app) update(o options) (bool, error) {
 
 	ok := true
 	var plans []*core.Plan
-	for _, item := range items {
+fetching:
+	for i, item := range items {
 		item, err := a.settle(o, library, item)
 		var update *core.Update
 		if err == nil {
@@ -55,6 +57,12 @@ func (a *app) update(o options) (bool, error) {
 		case errors.As(err, &gone) && id == "":
 			a.warn(core.Escape(gone.Error()), item)
 			continue
+		case errors.Is(err, fetch.ErrDayLimit):
+			// What was fetched so far can still be applied.
+			a.report(fmt.Errorf("%w, which leaves %s unchecked",
+				err, core.Count(len(items)-i, "item")))
+			ok = false
+			break fetching
 		case err != nil:
 			a.report(err)
 			ok = false

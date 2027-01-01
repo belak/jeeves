@@ -64,7 +64,7 @@ func (l *Library) Update(item, id string) (*Update, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry, err := source.Fetch(id)
+	entry, err := source.Fetch(id, l.Responses(true))
 	if err != nil {
 		return nil, err
 	}

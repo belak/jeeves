@@ -1,6 +1,10 @@
 package core
 
-import "time"
+import (
+	"time"
+
+	"github.com/belak/jeeves/internal/fetch"
+)
 
 // Importer handles local input, including imports from embedded metadata.
 type Importer interface {
@@ -22,9 +26,11 @@ type Source interface {
 	// SearchHelp says what Search takes, for a prompt.
 	SearchHelp() string
 	// Search finds entries for the text, or for the files if it is empty.
-	Search(files []InputFile, text string) ([]Candidate, error)
+	Search(
+		files []InputFile, text string, cache fetch.Cache,
+	) ([]Candidate, error)
 	// Fetch gets an entry.
-	Fetch(id string) (Entry, error)
+	Fetch(id string, cache fetch.Cache) (Entry, error)
 	// Assign returns the part that each file is, or -1, and warnings about
 	// matches that are in doubt.
 	Assign(files []InputFile, parts []Part) ([]int, []string)

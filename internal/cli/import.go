@@ -10,6 +10,7 @@ import (
 	"github.com/peterbourgon/ff/v4"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 )
 
 // keepTags is the answer to the search prompt that means --keep-tags.
@@ -20,6 +21,8 @@ func (a *app) importCommand(parent *ff.FlagSet) *ff.Command {
 	flags.metadata(o)
 	flags.BoolVar(&o.keepTags, 0, "keep-tags",
 		"use no release, and keep the files' tags as overrides")
+	flags.BoolVar(&o.refresh, 0, "refresh",
+		"ask for metadata again, instead of using what was fetched in the last day")
 	flags.text(&o.cover, "cover", "FILE",
 		"the JPEG or PNG to use as the cover", errors.New("empty file name"))
 	flags.review(o)
@@ -35,6 +38,8 @@ func (a *app) importCommand(parent *ff.FlagSet) *ff.Command {
 			return errors.New("import needs one folder")
 		case o.keepTags && o.metadata != "":
 			return errors.New("--keep-tags and --metadata can't be used together")
+		case o.keepTags && o.refresh:
+			return errors.New("--keep-tags and --refresh can't be used together")
 		}
 		return nil
 	}, a.importItem)
@@ -85,7 +90,7 @@ func (a *app) importItem(o options) (bool, error) {
 		}
 		var found bool
 		if id, found = source.Identify(input.Files()); !found {
-			if id, keep, err = a.choose(o, source, input); err != nil {
+			if id, keep, err = a.choose(o, library, source, input); err != nil {
 				return false, err
 			}
 		}
@@ -99,7 +104,7 @@ func (a *app) importItem(o options) (bool, error) {
 		return true, nil
 	default:
 		var entry core.Entry
-		if entry, err = source.Fetch(id); err != nil {
+		if entry, err = source.Fetch(id, library.Responses(o.refresh)); err != nil {
 			return false, err
 		}
 		fmt.Fprintf(a.stdout, "%s\n%s\n\n",
@@ -115,15 +120,19 @@ func (a *app) importItem(o options) (bool, error) {
 // choose asks which entry the input is. It returns no ID if the user wants to
 // keep the tags, or gives up.
 func (a *app) choose(
-	o options, source core.Source, input *core.Input,
+	o options, library *core.Library, source core.Source, input *core.Input,
 ) (id string, keep bool, err error) {
 	if o.yes || !a.isTerminal() {
 		return "", false, errors.New("the files don't say what they are, " +
 			"so use --metadata ID or --keep-tags")
 	}
 	fmt.Fprintln(a.stdout, "searching for a match")
-	found, err := source.Search(input.Files(), "")
+	cache := library.Responses(o.refresh)
+	found, err := source.Search(input.Files(), "", cache)
 	for {
+		if errors.Is(err, fetch.ErrDayLimit) {
+			return "", false, err
+		}
 		if err != nil {
 			a.report(err)
 			found = nil
@@ -150,12 +159,12 @@ func (a *app) choose(
 		number, notNumber := strconv.Atoi(answer)
 		switch {
 		case notNumber != nil:
-			found, err = source.Search(input.Files(), answer)
+			found, err = source.Search(input.Files(), answer, cache)
 		case number >= 1 && number <= len(found):
 			return found[number-1].ID, false, nil
 		case len(found) == 0:
 			// Otherwise more likely a slip than an album called "12".
-			found, err = source.Search(input.Files(), answer)
+			found, err = source.Search(input.Files(), answer, cache)
 		default:
 			err = nil
 		}

@@ -84,5 +84,6 @@ func TestCache(t *testing.T) {
 		inside := cacheIn(filepath.Join(folder, "new/cache"))
 		inside.save("/item", files)
 		assert.True(t, gone(filepath.Join(library, "new")))
+		assert.Equal(t, "", inside.responses())
 	}
 }

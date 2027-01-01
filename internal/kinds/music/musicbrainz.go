@@ -6,27 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/belak/jeeves/internal/core"
+	"github.com/belak/jeeves/internal/fetch"
 )
 
 const (
-	userAgent = "jeeves/0.1.0 ( https://github.com/belak/jeeves )"
-	// How often a request is sent again if MusicBrainz was too busy for it,
-	// or the connection was lost.
-	retries     = 3
-	maxResponse = 32 << 20
-	timeout     = 30 * time.Second
 	searchLimit = 25
 
 	releaseInc = "artist-credits+labels+recordings+release-groups+media+" +
@@ -72,146 +64,49 @@ func lucenePhrase(text string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text) + `"`
 }
 
-// mbClient asks one server, no more often than every interval.
-type mbClient struct {
-	url      string
-	interval time.Duration
-	http     *http.Client
-
-	mu   sync.Mutex
-	last time.Time
-	// seen holds the responses, since a release that was looked at to rank it
-	// is needed again when it is chosen.
-	seen map[string][]byte
-}
-
-func newMBClient(url string, interval time.Duration) *mbClient {
-	c := &mbClient{
-		url:      url,
-		interval: interval,
-		seen:     map[string][]byte{},
-	}
-	c.http = &http.Client{Transport: transport, Timeout: timeout,
-		CheckRedirect: c.redirected}
-	return c
-}
-
 // sharedClient is what the whole process uses, which is what limits the
 // requests.
-var sharedClient = sync.OnceValues(func() (*mbClient, error) {
+var sharedClient = sync.OnceValues(func() (mbClient, error) {
 	url, interval, err := mbServer()
 	if err != nil {
-		return nil, fmt.Errorf("can't read from MusicBrainz: %w", err)
+		return mbClient{}, mbError(err)
 	}
 	return newMBClient(url, interval), nil
 })
 
-// get reads the response for a path, which may have a query, into out. It
-// returns false if there is no such thing.
-func (c *mbClient) get(path string, out any) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	failed := func(err error) (bool, error) {
-		return false, fmt.Errorf("can't read from MusicBrainz: %w", err)
-	}
-	body, ok := c.seen[path]
-	if !ok {
-		var err error
-		if body, err = c.fetch(path); err != nil {
-			return failed(err)
-		}
-		if body == nil {
-			return false, nil
-		}
-	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return failed(err)
-	}
-	c.seen[path] = body
-	return true, nil
+// mbClient asks for what music needs.
+type mbClient struct{ *fetch.Client }
+
+func newMBClient(url string, interval time.Duration) mbClient {
+	return mbClient{fetch.New(fetch.Source{
+		Name: "musicbrainz", URL: url, Every: interval})}
 }
 
-// fetch returns nil for what isn't there.
-func (c *mbClient) fetch(path string) ([]byte, error) {
-	separator := "?"
-	if strings.Contains(path, "?") {
-		separator = "&"
-	}
-	address := c.url + "/" + path + separator + "fmt=json"
-	for tries := 0; ; tries++ {
-		c.wait()
-		status, body, err := c.request(address)
-		switch {
-		case err != nil:
-			if tries >= retries || !lost(err) {
-				return nil, err
-			}
-		case status == http.StatusOK:
-			return body, nil
-		case status == http.StatusNotFound:
-			return nil, nil
-		case status != http.StatusServiceUnavailable || tries >= retries:
-			return nil, fmt.Errorf("the server answered %d %s",
-				status, http.StatusText(status))
-		}
-		time.Sleep(time.Duration(tries+1) * c.interval)
-	}
+func mbError(err error) error {
+	return fmt.Errorf("can't read from MusicBrainz: %w", err)
 }
 
-func (c *mbClient) request(address string) (int, []byte, error) {
-	request, err := http.NewRequest(http.MethodGet, address, nil)
+// release gets a release with its tracks.
+func (c mbClient) release(id string, cache fetch.Cache) (mbRelease, error) {
+	body, err := c.Get("release/"+id+"?inc="+releaseInc+"&fmt=json", cache,
+		func(body []byte) bool {
+			_, err := readRelease(body)
+			return err == nil
+		})
 	if err != nil {
-		return 0, nil, err
+		return mbRelease{}, mbError(err)
 	}
-	request.Header.Set("User-Agent", userAgent)
-	request.Header.Set("Accept", "application/json")
-	response, err := c.http.Do(request)
-	if err != nil {
-		return 0, nil, err
+	if body == nil {
+		return mbRelease{},
+			unusable{&core.NoEntryError{ID: "musicbrainz:" + id}}
 	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
-	if err == nil && len(body) > maxResponse {
-		err = errors.New("the response is too large")
-	}
-	return response.StatusCode, body, err
+	return readRelease(body)
 }
 
-// redirected keeps a redirect within the rate limit, as another request.
-func (c *mbClient) redirected(_ *http.Request, via []*http.Request) error {
-	// Go's own limit, which setting CheckRedirect replaces.
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
-	}
-	c.wait()
-	return nil
-}
-
-// wait waits until the next request may be sent. The caller holds mu.
-func (c *mbClient) wait() {
-	time.Sleep(time.Until(c.last.Add(c.interval)))
-	c.last = time.Now()
-}
-
-// lost says whether the connection went away, which is worth another try.
-func lost(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
-}
-
-// lookUpRelease gets a release with its tracks.
-func lookUpRelease(id string) (mbRelease, error) {
+func readRelease(body []byte) (mbRelease, error) {
 	var out mbRelease
-	client, err := sharedClient()
-	if err != nil {
-		return out, err
-	}
-	found, err := client.get("release/"+id+"?inc="+releaseInc, &out)
-	if err != nil {
-		return out, err
-	}
-	if !found {
-		return out, unusable{&core.NoEntryError{ID: "musicbrainz:" + id}}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return out, mbError(err)
 	}
 	if err := out.check(); err != nil {
 		return out, unusable{err}
@@ -220,6 +115,42 @@ func lookUpRelease(id string) (mbRelease, error) {
 		return out, unusable{err}
 	}
 	return out, nil
+}
+
+// search gives releases without their tracks.
+func (c mbClient) search(
+	query string, cache fetch.Cache,
+) ([]mbRelease, error) {
+	params := url.Values{
+		"query": {query}, "limit": {strconv.Itoa(searchLimit)},
+	}
+	body, err := c.Get("release?"+params.Encode()+"&fmt=json", cache,
+		func(body []byte) bool {
+			found, err := readSearch(body)
+			return err == nil && len(found) > 0
+		})
+	if err != nil {
+		return nil, mbError(err)
+	}
+	if body == nil {
+		return nil, nil
+	}
+	return readSearch(body)
+}
+
+func readSearch(body []byte) ([]mbRelease, error) {
+	var out struct {
+		Releases []mbRelease `json:"releases"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, mbError(err)
+	}
+	for _, release := range out.Releases {
+		if err := release.check(); err != nil {
+			return nil, err
+		}
+	}
+	return out.Releases, nil
 }
 
 // errUnusable marks a release that can't be used, unlike a server that can't
@@ -231,29 +162,6 @@ type unusable struct{ error }
 func (unusable) Is(target error) bool { return target == errUnusable }
 
 func (u unusable) Unwrap() error { return u.error }
-
-// searchReleases runs a search, which gives releases without their tracks.
-func searchReleases(query string) ([]mbRelease, error) {
-	client, err := sharedClient()
-	if err != nil {
-		return nil, err
-	}
-	var out struct {
-		Releases []mbRelease `json:"releases"`
-	}
-	params := url.Values{
-		"query": {query}, "limit": {strconv.Itoa(searchLimit)},
-	}
-	if _, err := client.get("release?"+params.Encode(), &out); err != nil {
-		return nil, err
-	}
-	for _, release := range out.Releases {
-		if err := release.check(); err != nil {
-			return nil, err
-		}
-	}
-	return out.Releases, nil
-}
 
 // mbRelease is a release. MusicBrainz sends null for what it doesn't know,
 // which decodes as nothing.

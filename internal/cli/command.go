@@ -27,6 +27,7 @@ type options struct {
 	dryRun, yes bool
 	all         bool
 	keepTags    bool
+	refresh     bool
 	metadata    string
 	cover       string
 	from        string
