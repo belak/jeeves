@@ -260,7 +260,8 @@ func parseLock(
 }
 
 func lockFields(s section, schema *Schema, skip ...string) (Fields, error) {
-	fields, err := s.fields(schema, []Role{RoleStored, RoleSource, RoleID}, skip...)
+	fields, err := s.fields(schema,
+		[]Role{RoleStored, RoleSource, RoleID, RoleUnwritten}, skip...)
 	maps.DeleteFunc(fields, func(_ string, v Value) bool { return isEmpty(v) })
 	return fields, err
 }
@@ -289,7 +290,9 @@ type nameOverrides struct {
 }
 
 // nameRoles are the roles of the fields that templates see.
-var nameRoles = []Role{RoleStored, RoleDerived, RoleNameOnly}
+var nameRoles = []Role{
+	RoleStored, RoleDerived, RoleNameOnly, RoleUnwritten,
+}
 
 // readOverrides reads the overrides of the item that the lock belongs to. The
 // text is nil if it has none.
@@ -362,6 +365,6 @@ func (s section) overrides(schema *Schema) (fields, names Fields, err error) {
 			return nil, nil, err
 		}
 	}
-	fields, err = s.fields(schema, []Role{RoleStored}, "path")
+	fields, err = s.fields(schema, []Role{RoleStored, RoleUnwritten}, "path")
 	return fields, names, err
 }

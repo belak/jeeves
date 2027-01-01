@@ -39,6 +39,8 @@ func (n *notes) Schema() *core.Schema {
 	schema := &core.Schema{Fields: []core.FieldDef{
 		{Name: "shelf", Required: true},
 		{Name: "book", Required: true},
+		// Where it is kept, which notes don't say.
+		{Name: "room", Role: core.RoleUnwritten},
 		{Name: "genre"},
 		{Name: "written", Type: core.TypeDate},
 		{Name: "finished", Type: core.TypeBool},
@@ -127,7 +129,7 @@ func (n *notes) Read(path string) (core.FileData, error) {
 	out := core.FileData{Fields: core.Fields{}, Hash: core.NewData(body, "").Hash}
 	for line := range strings.Lines(string(head)) {
 		name, value, _ := strings.Cut(strings.TrimSpace(line), ": ")
-		if def := n.Schema().Field(name); def != nil {
+		if def := n.Schema().Field(name); def != nil && def.InFiles() {
 			if out.Fields[name], err = parsed(def, value); err != nil {
 				return core.FileData{}, err
 			}

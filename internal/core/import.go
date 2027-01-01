@@ -170,7 +170,7 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 		// A value of the wrong type can't be kept, which the review shows.
 		for _, file := range described {
 			value := file.Fields[def.Name]
-			ok := def.Role == RoleStored && !isEmpty(value)
+			ok := def.overridable() && !isEmpty(value)
 			if ok {
 				_, err := def.parse(tomlAny(value))
 				ok = err == nil

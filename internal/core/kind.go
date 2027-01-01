@@ -231,12 +231,20 @@ const (
 	// file, and can't be overridden. A kind has at most one such field, which
 	// belongs to a file.
 	RoleID
+	// RoleUnwritten is like RoleStored, except that files don't hold it. It
+	// is for what only names folders, such as whose series it is.
+	RoleUnwritten
 )
 
 // InFiles says whether files hold this field, so that it can be compared.
 func (f FieldDef) InFiles() bool {
 	return f.Role == RoleStored || f.Role == RoleDerived ||
 		f.Role == RoleMeasured || f.Role == RoleID
+}
+
+// overridable says whether overrides can set this field.
+func (f FieldDef) overridable() bool {
+	return f.Role == RoleStored || f.Role == RoleUnwritten
 }
 
 // Field returns the field with this name, or nil.

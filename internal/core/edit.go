@@ -191,7 +191,7 @@ func appendLine(
 	switch {
 	case def.Role == RoleSource || def.Role == RoleID:
 		return lines
-	case def.Role != RoleStored:
+	case !def.overridable():
 		if now == nil {
 			return lines
 		}

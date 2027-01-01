@@ -125,6 +125,7 @@ var testSchema = &Schema{Fields: []FieldDef{
 	{Name: "number", Type: TypeInt, Scope: ScopeFile},
 	{Name: "gain", Type: TypeText, Scope: ScopeFile, Role: RoleMeasured},
 	{Name: "credit", Type: TypeList, Scope: ScopeFile, Role: RoleSource},
+	{Name: "room", Role: RoleUnwritten},
 }}
 
 func TestTemplatesAllowOnlyIfPadAndJoin(t *testing.T) {
@@ -132,7 +133,7 @@ func TestTemplatesAllowOnlyIfPadAndJoin(t *testing.T) {
 		"{{ album }}{# a comment #}",
 		"{% if album and not title or number > 1 %}a{% elif album ~ 'x' == 'y' %}b{% else %}c{% endif %}",
 		"{% if album not in ['a', title] %}{{ number | pad(3) }}{% endif %}",
-		"{{ album | join(', ') }}{% if true or false or none %}{% endif %}",
+		"{{ room }}", "{{ album | join(', ') }}{% if true or false or none %}{% endif %}",
 	} {
 		_, err := compile(source, testSchema, false)
 		assert.NoError(t, err, "%s", source)
