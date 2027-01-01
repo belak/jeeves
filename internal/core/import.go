@@ -913,6 +913,10 @@ func (i *Import) produceFile(folder string, n int, c *copied) error {
 	}
 	c.data = data
 	c.saved = c.size - stat.size
+	// A whole album of these takes a lot of space.
+	if err := os.RemoveAll(filepath.Dir(c.path)); err != nil {
+		return invalid(c.path, err)
+	}
 	return nil
 }
 

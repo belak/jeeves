@@ -4,6 +4,7 @@ package core_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,4 +92,51 @@ func TestWhatGoesWrongWhileCopyingIsNoticed(t *testing.T) {
 			s.assertNothingAdded()
 		})
 	}
+}
+
+// archiving is notes that an import makes into memos.
+type archiving struct{ importing }
+
+func (archiving) ArchiveFormat(string) core.ArchiveFormat {
+	return core.ArchiveFormat{Extension: ".memo", Review: "made into memos",
+		Produce: func(from, to string, write func(string) error) error {
+			content, err := os.ReadFile(from)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(to, content, 0o644); err != nil {
+				return err
+			}
+			return write(to)
+		}}
+}
+
+// The copies that files are made from can be as large as the input, so they
+// don't stay until all of it is done. It can't be parallel.
+func TestCopiesOfTheInputGoOnceTheyAreUsed(t *testing.T) {
+	s, input := newInput(t)
+	s.named(input)
+	plan, err := s.review(input, archiving{importing{&notes{}}})
+	assert.NoError(t, err)
+	left := s.killedEverywhere(func() { _, err = plan.Run() })
+	assert.NoError(t, err)
+
+	// The lockfile is written when all files are made.
+	checked := 0
+	for _, root := range left {
+		locks, err := filepath.Glob(
+			filepath.Join(root, ".jeeves/import/*/.jeeves/staging/text"))
+		assert.NoError(t, err)
+		if len(locks) == 0 {
+			continue
+		}
+		checked++
+		folder := filepath.Join(filepath.Dir(locks[0]), "input")
+		assert.NoError(t, filepath.WalkDir(folder,
+			func(path string, d fs.DirEntry, err error) error {
+				assert.True(t, err != nil || d.IsDir(), "%s is still there", path)
+				return err
+			}))
+	}
+	assert.NotZero(t, checked)
 }
