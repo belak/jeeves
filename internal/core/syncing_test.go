@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
@@ -559,7 +560,11 @@ func TestTheReviewSaysWhatASyncDoes(t *testing.T) {
 // clone copies a library with its times.
 func clone(t *testing.T, from, to string) {
 	t.Helper()
-	assert.NoError(t, filepath.WalkDir(from,
+	assert.NoError(t, tryClone(from, to))
+}
+
+func tryClone(from, to string) error {
+	return filepath.WalkDir(from,
 		func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -579,5 +584,28 @@ func clone(t *testing.T, from, to string) {
 			err = os.WriteFile(copied, content, info.Mode())
 			return errors.Join(err,
 				os.Chtimes(copied, info.ModTime(), info.ModTime()))
-		}))
+		})
+}
+
+// snapshots returns a function that copies a library as it is, and the copies.
+func snapshots(t *testing.T, root string) (take func(), taken *[]string) {
+	t.Helper()
+	// Files can be made at the same time, each by a goroutine that gets here.
+	var one sync.Mutex
+	folder := t.TempDir()
+	taken = &[]string{}
+	return func() {
+		one.Lock()
+		defer one.Unlock()
+		to := filepath.Join(folder, strconv.Itoa(len(*taken)+1))
+		err := tryClone(root, to)
+		// Another one can rename a file before it waits here too.
+		for errors.Is(err, fs.ErrNotExist) {
+			if err = os.RemoveAll(to); err == nil {
+				err = tryClone(root, to)
+			}
+		}
+		assert.NoError(t, err)
+		*taken = append(*taken, to)
+	}, taken
 }

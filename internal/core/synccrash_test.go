@@ -4,8 +4,6 @@ package core_test
 
 import (
 	"fmt"
-	"path/filepath"
-	"sync"
 	"testing"
 
 	"github.com/alecthomas/assert/v2"
@@ -17,22 +15,12 @@ import (
 // point where that could be killed.
 func (s *shelves) killedEverywhere() []string {
 	s.t.Helper()
-	// Files are made at the same time, in a folder that the next run clears.
-	var one sync.Mutex
-	var left []string
-	folder := s.t.TempDir()
-	kill := func() {
-		one.Lock()
-		defer one.Unlock()
-		to := filepath.Join(folder, fmt.Sprint(len(left)+1))
-		clone(s.t, s.dst, to)
-		left = append(left, to)
-	}
+	kill, left := snapshots(s.t, s.dst)
 	s.kind.midway = kill
 	core.AtEveryCrashPoint(kill, func() { s.sync() })
 	s.kind.midway = nil
-	assert.NotZero(s.t, left)
-	return left
+	assert.NotZero(s.t, *left)
+	return *left
 }
 
 // A sync that is killed at any point, and then run again, gives what a new
