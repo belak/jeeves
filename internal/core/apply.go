@@ -89,21 +89,7 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 	}
 
 	renames := pending{step: stepCollect}
-	written := map[FileKey]bool{}
-	for _, change := range now.Changes {
-		switch c := change.(type) {
-		case Set:
-			if c.File != "" {
-				written[c.File] = true
-				continue
-			}
-			for _, file := range now.desired.Files {
-				written[file.Key] = true
-			}
-		case Drop:
-			written[c.File] = true
-		}
-	}
+	written := rewritten(now.Changes, now.desired.Files)
 	for i := range now.desired.Files {
 		if !written[now.desired.Files[i].Key] {
 			continue
@@ -151,6 +137,26 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 	}
 	l.remember(item, now)
 	return item, clearStaging(filepath.Join(l.Root, item))
+}
+
+// rewritten says which files the changes write to, rather than only rename.
+func rewritten(changes []Change, files []File) map[FileKey]bool {
+	out := map[FileKey]bool{}
+	for _, change := range changes {
+		switch c := change.(type) {
+		case Set:
+			if c.File != "" {
+				out[c.File] = true
+				continue
+			}
+			for _, file := range files {
+				out[file.Key] = true
+			}
+		case Drop:
+			out[c.File] = true
+		}
+	}
+	return out
 }
 
 // checkPlain refuses a lockfile or overrides that isn't a regular file, since

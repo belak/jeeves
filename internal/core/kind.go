@@ -29,6 +29,14 @@ type Writer interface {
 	Write(path string, fields Fields, extra []Extra, content Content) error
 }
 
+// Checker is a Writer that can tell what it can't write before the review, so
+// that fix doesn't stop halfway through an item.
+type Checker interface {
+	// Check returns why these fields can't be written to a copy of the file at
+	// path, if they can't. It changes nothing.
+	Check(path string, fields Fields) error
+}
+
 // Content returns the bytes that a Data describes.
 type Content func(Data) ([]byte, error)
 

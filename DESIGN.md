@@ -1228,6 +1228,7 @@ type Kind interface {
 | Optional interface | What it adds | Needed by |
 |---|---|---|
 | `Writer` | writes fields to a copy of a file | `fix`, `import`, `sync` |
+| `Checker` | says before the review why a file can't be written | nothing, if missing |
 | `Normalizer` | tidy-up rules, with warnings about what they drop, and calculated fields | nothing, if missing |
 | `Completer` | what depends on the files themselves, such as covers and loudness | nothing, if missing |
 | `Importer` | checks input files and describes their local metadata | `import` |
@@ -1242,6 +1243,8 @@ the wrong place.
 - `Read` takes one file rather than the folder, because only the lockfile knows
   which files are managed and what their keys are.
 - Core gives `Writer` a copy, and reads it back before using it.
+- `Checker` is only asked about files that would be written. Without it, `fix` could stop after
+  writing some of an item's files, at one that it can't write.
 - `Completer` runs last, sees the folder as it is, and never uses the network. It
   returns files to add to the folder, such as a cover, and warnings. Kinds can
   cache the work that fills in their fields and decide when it applies to an

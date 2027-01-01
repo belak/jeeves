@@ -210,6 +210,9 @@ func (l *Library) planWith(
 
 	changes := append(diff(schema, &current, &desired),
 		editedFiles(saved, files)...)
+	if err := l.checkWritable(changes, &desired, files); err != nil {
+		return nil, err
+	}
 	for _, file := range completion.Files {
 		changes = append(changes, Add(file))
 	}
@@ -232,6 +235,28 @@ func (l *Library) planWith(
 		}
 	}
 	return plan, nil
+}
+
+// checkWritable asks the kind whether it can write the files that change.
+func (l *Library) checkWritable(
+	changes []Change, desired *Item, files []foundFile,
+) error {
+	checker, ok := l.Kind.(Checker)
+	if !ok {
+		return nil
+	}
+	written := rewritten(changes, desired.Files)
+	for i, file := range files {
+		if !written[file.key] {
+			continue
+		}
+		err := checker.Check(file.path,
+			effective(l.Kind.Schema(), desired, i))
+		if err != nil {
+			return invalid(file.path, err)
+		}
+	}
+	return nil
 }
 
 // read reads the files that the lockfile names, and also returns everything
