@@ -18,6 +18,8 @@ func TestSavingWithoutChangesGivesTheSameText(t *testing.T) {
 		"",
 		"# mine\n",
 		"#=== mine ===\n",
+		"\n\n# mine\n\n\n[item]\n\ngenre = \"Jazz\"\n\n\n",
+		"\nitem.genre = \"Jazz\"\n\n",
 		"# mine\n[item]   # album\ngenre = \"Jazz\"\n\n# why\n" +
 			"[file.\"1-02\"]\ntitle = \"2\"\n",
 		"item.genre = \"Jazz\"\nfile.\"1-01\".title = \"1\"\n",
@@ -33,6 +35,7 @@ func TestSavingWithoutChangesGivesTheSameText(t *testing.T) {
 		shown, err := addReferences([]byte(text), testReferences)
 		assert.NoError(t, err)
 		assert.Contains(t, string(shown), `title = "Two"`, "%s", shown)
+		assert.NotContains(t, string(shown), "#=\n")
 		got, err := removeReferences(shown)
 		assert.NoError(t, err)
 		assert.Equal(t, text, string(got), "%s", shown)
@@ -43,12 +46,12 @@ func TestReferencesGoBelowTheirTable(t *testing.T) {
 	shown, err := addReferences(
 		[]byte("[file.\"1-01\"]\ncomposer = \"X\""), testReferences)
 	assert.NoError(t, err)
-	got, ok := strings.CutPrefix(string(shown), editHelp)
+	got, ok := strings.CutPrefix(string(shown), editHelp+"\n")
 	assert.True(t, ok)
 	assert.Equal(t, "[file.\"1-01\"]\n#= title = \"One\"   # from x\n"+
 		"composer = \"X\"\n"+
-		"#=\n[item]   #= the whole item\n#= genre = \"\"   # not set\n"+
-		"#=\n[file.'1-02']   #= Two #\n#= title = \"Two\"   # from x\n", got)
+		"\n[item]   #= the whole item\n#= genre = \"\"   # not set\n"+
+		"\n[file.'1-02']   #= Two #\n#= title = \"Two\"   # from x\n", got)
 }
 
 func TestAUsedTableIsKept(t *testing.T) {

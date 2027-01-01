@@ -2,8 +2,8 @@ package core
 
 // Editing an item's overrides. The editor shows what every field is on lines
 // that start with "#=", below the table that would override it. Tables that
-// aren't there get a heading that ends in a "#=" comment. Saving takes both
-// out again, except for the headings that were used.
+// aren't there get a heading that ends in a "#=" comment, and a blank line
+// above it. Saving takes them out again, except for the headings that were used.
 
 import (
 	"bytes"
@@ -252,8 +252,11 @@ func addReferences(text []byte, refs []reference) ([]byte, error) {
 		}
 	}
 	for _, ref := range loose {
-		fmt.Fprintf(&out, "%s\n%s %s, set below:\n", mark, mark, ref.heading())
+		fmt.Fprintf(&out, "\n%s %s, set below:\n", mark, ref.heading())
 		push(strings.Trim(ref.heading(), "[]")+".", ref)
+	}
+	if len(text) > 0 {
+		out.WriteString("\n")
 	}
 	number := 0
 	for line := range strings.Lines(string(text)) {
@@ -272,7 +275,7 @@ func addReferences(text []byte, refs []reference) ([]byte, error) {
 			}
 			return c
 		}, ref.label)
-		fmt.Fprintf(&out, "%s\n%s   %s %s\n", mark, ref.heading(), mark, label)
+		fmt.Fprintf(&out, "\n%s   %s %s\n", ref.heading(), mark, label)
 		push("", ref)
 	}
 	return out.Bytes(), nil
@@ -395,11 +398,18 @@ func removeReferences(text []byte) ([]byte, error) {
 
 	var out bytes.Buffer
 	number := 0
+	// What the line before was: one of ours, or a blank one that was kept.
+	reference, blank := false, 0
 	for line := range strings.Lines(string(text)) {
 		number++
 		used, table := tables[number]
+		below, above := reference, blank
+		reference, blank = false, 0
 		// The headings that were added end in a comment of their own.
 		added := table && strings.Contains(line, "]   "+mark+" ")
+		if added {
+			out.Truncate(out.Len() - above)
+		}
 		switch {
 		case found.quoted[number]:
 		case added && !used:
@@ -410,7 +420,14 @@ func removeReferences(text []byte) ([]byte, error) {
 			}
 			line = strings.Replace(line, mark, "#", 1)
 		case isReference(line):
+			reference = true
 			continue
+		case strings.TrimSpace(line) == "":
+			// Above the user's text, where only ours follow a reference.
+			if below && out.Len() == 0 {
+				continue
+			}
+			blank = len(line)
 		}
 		out.WriteString(line)
 	}
