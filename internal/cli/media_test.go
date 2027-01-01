@@ -81,9 +81,9 @@ func (localMedia) Describe(files []core.InputFile) ([]core.Described, error) {
 	return []core.Described{{Key: "story", Fields: files[0].Fields}}, nil
 }
 
-func (localMedia) ArchiveFormat(name string) core.ArchiveFormat {
-	if filepath.Ext(name) != ".draft" {
-		return core.ArchiveFormat{}
+func (localMedia) ArchiveFormat(path string) (core.ArchiveFormat, error) {
+	if filepath.Ext(path) != ".draft" {
+		return core.ArchiveFormat{}, nil
 	}
 	return core.ArchiveFormat{
 		Extension: ".story", Review: "archived as a story", Progress: "archiving",
@@ -97,7 +97,7 @@ func (localMedia) ArchiveFormat(name string) core.ArchiveFormat {
 			}
 			return write(to)
 		},
-	}
+	}, nil
 }
 
 func (localMedia) Complete(item *core.Item, _ core.Folder, _ core.Settings) (core.Completion, error) {

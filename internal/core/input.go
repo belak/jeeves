@@ -267,7 +267,7 @@ func (in *Input) read(kind Kind, importer Importer, name string) error {
 		length = data.Length
 	}
 	in.files = append(in.files,
-		InputFile{Name: name, Fields: data.Fields, Length: length})
+		InputFile{Name: name, Path: file, Fields: data.Fields, Length: length})
 	in.media = append(in.media, inputMedia{
 		extra: data.Extra, identity: data.identity(), stat: stat,
 		maybeCut: verified.MaybeCut,

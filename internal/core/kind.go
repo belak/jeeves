@@ -123,8 +123,9 @@ type NewFile struct {
 
 // ArchiveConverter can transform imported files into an archive format.
 type ArchiveConverter interface {
-	// ArchiveFormat describes the transformation of an input file.
-	ArchiveFormat(name string) ArchiveFormat
+	// ArchiveFormat describes the transformation of the input file at path,
+	// which was read and verified before.
+	ArchiveFormat(path string) (ArchiveFormat, error)
 }
 
 // ArchiveFormat describes the output of a transformation. The zero value
@@ -133,6 +134,8 @@ type ArchiveFormat struct {
 	Extension string
 	Review    string // e.g. "recompressed", completing "will be ..."
 	Progress  string // e.g. "compressing"
+	// Check is that of Checker for what Produce makes. It can be nil.
+	Check func(fields Fields) error
 	// Produce transforms a verified private copy at from into to and checks
 	// that the result preserves the intended media. It can call write on
 	// either path to apply and verify the approved metadata.

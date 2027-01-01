@@ -269,7 +269,8 @@ func (l *Library) matchParts(
 		maps.Copy(fields, item.Fields)
 		maps.Copy(fields, item.Files[i].Fields)
 		files = append(files,
-			InputFile{Name: item.Files[i].Name, Fields: fields})
+			InputFile{Name: item.Files[i].Name,
+				Path: filepath.Join(l.Root, item.Path, item.Files[i].Name), Fields: fields})
 	}
 	var free []Part
 	var index []int

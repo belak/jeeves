@@ -74,7 +74,9 @@ func TestArchivingKeepsEveryShapeExactly(t *testing.T) {
 					}
 
 					to := filepath.Join(folder, "out.flac")
-					err := Kind{}.ArchiveFormat(from).Produce(from, to,
+					format, err := Kind{}.ArchiveFormat(from)
+					assert.NoError(t, err)
+					err = format.Produce(from, to,
 						func(path string) error {
 							return Kind{}.Write(path,
 								core.Fields{"title": core.Text("T")},

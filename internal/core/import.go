@@ -133,7 +133,9 @@ func (l *Library) Match(input *Input, entry Entry) (*Draft, error) {
 			draft.absent = append(draft.absent, part.Key)
 			continue
 		}
-		draft.add(file, part.Key, part.ID, part.Fields)
+		if err := draft.add(file, part.Key, part.ID, part.Fields); err != nil {
+			return nil, err
+		}
 		length := input.files[file].Length
 		switch {
 		case part.Length == 0:
@@ -211,7 +213,9 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 	}
 	write(item, "item")
 	for i, file := range described {
-		draft.add(i, file.Key, "", nil)
+		if err := draft.add(i, file.Key, "", nil); err != nil {
+			return nil, err
+		}
 		draft.checkCut(i)
 		write(file.Fields, "file", string(file.Key))
 	}
@@ -220,13 +224,17 @@ func (l *Library) Unmatched(input *Input) (*Draft, error) {
 }
 
 // add lists an input file in the lockfile.
-func (d *Draft) add(file int, key FileKey, id string, fields Fields) {
+func (d *Draft) add(file int, key FileKey, id string, fields Fields) error {
 	table := tomlFields(fields)
 	// The real name and hash are those of the copy.
 	name := d.input.files[file].Name
 	var format ArchiveFormat
 	if converter, ok := d.library.Kind.(ArchiveConverter); ok {
-		format = converter.ArchiveFormat(name)
+		path := d.input.path(name)
+		var err error
+		if format, err = converter.ArchiveFormat(path); err != nil {
+			return invalid(path, err)
+		}
 	}
 	ext := format.Extension
 	if ext == "" {
@@ -243,6 +251,29 @@ func (d *Draft) add(file int, key FileKey, id string, fields Fields) {
 	d.lock.files = append(d.lock.files, lockEntry{key, table})
 	d.order = append(d.order, file)
 	d.formats = append(d.formats, format)
+	return nil
+}
+
+// checkWritable asks the kind whether the files can hold what they should.
+func (d *Draft) checkWritable(desired *Item) error {
+	checker, checks := d.library.Kind.(Checker)
+	for i, file := range d.order {
+		path := d.input.path(d.input.files[file].Name)
+		check := d.formats[i].Check
+		if d.formats[i].Produce == nil && checks {
+			check = func(fields Fields) error {
+				return checker.Check(path, fields)
+			}
+		}
+		if check == nil {
+			continue
+		}
+		err := check(effective(d.library.Kind.Schema(), desired, i))
+		if err != nil {
+			return &OverridableError{invalid(path, err)}
+		}
+	}
+	return nil
 }
 
 // checkCut warns about a file that could be cut short, if no length of an
@@ -406,6 +437,9 @@ func (d *Draft) Plan() (*Import, error) {
 	}
 	added, err := l.complete(&desired, d.input.dir, folder, settings)
 	if err != nil {
+		return nil, err
+	}
+	if err := d.checkWritable(&desired); err != nil {
 		return nil, err
 	}
 	// Every new file gets an ID, so the review doesn't say so.

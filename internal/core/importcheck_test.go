@@ -97,7 +97,7 @@ func TestWhatGoesWrongWhileCopyingIsNoticed(t *testing.T) {
 // archiving is notes that an import makes into memos.
 type archiving struct{ importing }
 
-func (archiving) ArchiveFormat(string) core.ArchiveFormat {
+func (archiving) ArchiveFormat(string) (core.ArchiveFormat, error) {
 	return core.ArchiveFormat{Extension: ".memo", Review: "made into memos",
 		Produce: func(from, to string, write func(string) error) error {
 			content, err := os.ReadFile(from)
@@ -108,7 +108,7 @@ func (archiving) ArchiveFormat(string) core.ArchiveFormat {
 				return err
 			}
 			return write(to)
-		}}
+		}}, nil
 }
 
 // The copies that files are made from can be as large as the input, so they

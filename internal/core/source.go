@@ -42,6 +42,7 @@ type Verified struct {
 // InputFile is a media file that is being imported.
 type InputFile struct {
 	Name   string // relative to the input folder
+	Path   string // where it is
 	Fields Fields
 	Length time.Duration // 0 if not known
 }

@@ -1250,7 +1250,7 @@ type Kind interface {
 | `Completer` | what depends on the files themselves, such as covers and loudness | nothing, if missing |
 | `Importer` | checks input files and describes their local metadata | `import` |
 | `Source` | finding, fetching, and matching external metadata | metadata lookup during `import` and `update` |
-| `ArchiveConverter` | plans and makes archive-format copies | nothing, if missing |
+| `ArchiveConverter` | plans and makes archive-format copies, by what an input file holds | nothing, if missing |
 | `Syncer` | converting, and adapting items to `[sync]` settings | `convert`, `[sync]` |
 
 These are a starting point. The methods get settled in the step that first needs
@@ -1261,7 +1261,8 @@ the wrong place.
   which files are managed and what their keys are.
 - Core gives `Writer` a copy, and reads it back before using it.
 - `Checker` is only asked about files that would be written. Without it, `fix` could stop after
-  writing some of an item's files, at one that it can't write.
+  writing some of an item's files, at one that it can't write. `import` asks it too, so that an
+  override can still solve it. For a file that gets converted, the conversion has a check of its own.
 - `Completer` runs last, sees the folder as it is, and never uses the network. It
   returns files to add to the folder, such as a cover, and warnings. Kinds can
   cache the work that fills in their fields and decide when it applies to an

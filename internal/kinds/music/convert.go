@@ -90,11 +90,11 @@ func verifyPCM(path string) (core.Verified, error) {
 	return core.Verified{Length: properties.Length}, nil
 }
 
-// Conversion says that FLACs are compressed, and that WAV and AIFF files
+// ArchiveFormat says that FLACs are compressed, and that WAV and AIFF files
 // become FLACs.
-func (Kind) ArchiveFormat(name string) core.ArchiveFormat {
+func (Kind) ArchiveFormat(path string) (core.ArchiveFormat, error) {
 	switch {
-	case extension(name) == ".flac":
+	case extension(path) == ".flac":
 		return core.ArchiveFormat{
 			Extension: ".flac", Review: "recompressed", Progress: "compressing",
 			Produce: func(from, to string, write func(string) error) error {
@@ -104,8 +104,8 @@ func (Kind) ArchiveFormat(name string) core.ArchiveFormat {
 				}
 				return compress(from, to)
 			},
-		}
-	case pcmType(name) != "":
+		}, nil
+	case pcmType(path) != "":
 		return core.ArchiveFormat{
 			Extension: ".flac", Review: "converted to FLAC", Progress: "converting",
 			Produce: func(from, to string, write func(string) error) error {
@@ -117,9 +117,9 @@ func (Kind) ArchiveFormat(name string) core.ArchiveFormat {
 				}
 				return write(to)
 			},
-		}
+		}, nil
 	}
-	return core.ArchiveFormat{}
+	return core.ArchiveFormat{}, nil
 }
 
 // carryPictures adds the pictures of a WAV or AIFF to the FLAC made from it.
