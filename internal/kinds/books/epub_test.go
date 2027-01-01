@@ -16,7 +16,7 @@ import (
 const (
 	container = `<container><rootfiles><rootfile full-path="OEBPS/book.opf"/>` +
 		`</rootfiles></container>`
-	dcSpace = ` xmlns:dc="http://purl.org/dc/elements/1.1/"` +
+	dcAttrs = ` xmlns:dc="http://purl.org/dc/elements/1.1/"` +
 		` xmlns:opf="http://www.idpf.org/2007/opf"`
 )
 
@@ -57,8 +57,8 @@ func write(t *testing.T, path string, c contents) {
 		spine.WriteString(`<itemref idref="` + name[8:] + `"/>`)
 		entries = append(entries, [2]string{"OEBPS/text/" + name + ".xhtml", page})
 	}
-	document := cmp.Or(c.document, `<package unique-identifier="uid"`+dcSpace+
-		`><metadata>`+c.metadata+`</metadata><manifest>`+items.String()+
+	document := cmp.Or(c.document, `<package version="3.0" unique-identifier="uid"`+
+		dcAttrs+`><metadata>`+c.metadata+`</metadata><manifest>`+items.String()+
 		c.manifest+`</manifest><spine>`+spine.String()+`</spine></package>`)
 	entries = append(entries, [2]string{"OEBPS/book.opf", document})
 

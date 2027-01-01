@@ -1,5 +1,5 @@
-// Package books is the kind for series of books as EPUB files. They can only
-// be read and compared.
+// Package books is the kind for series of books as EPUB files. They can be
+// compared and fixed, but not imported yet.
 package books
 
 import (
@@ -19,6 +19,8 @@ type Kind struct{}
 var (
 	_ core.Kind       = Kind{}
 	_ core.Normalizer = Kind{}
+	_ core.Writer     = Kind{}
+	_ core.Checker    = Kind{}
 )
 
 var schema = &core.Schema{

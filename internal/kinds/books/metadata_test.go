@@ -172,6 +172,10 @@ func TestMetadata(t *testing.T) {
 			core.Fields{"id": core.Text(id)},
 			[]core.Extra{{Name: "dc:identifier", Value: core.Text("jeeves:other")}},
 		},
+		"a language that isn't known": {
+			`<dc:language>UND</dc:language><dc:language>fr</dc:language>`,
+			core.Fields{"language": core.Text("fr")}, nil,
+		},
 		"old wrappers": {
 			`<dc-metadata><dc:title>One</dc:title></dc-metadata>
 			   <x-metadata><meta name="x" content="y"/></x-metadata>`,

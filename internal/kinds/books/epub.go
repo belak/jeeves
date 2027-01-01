@@ -18,6 +18,8 @@ import (
 // malicious.
 const maxXMLBytes = 16 << 20
 
+var byteOrderMark = []byte("\ufeff")
+
 // book is an open EPUB.
 type book struct {
 	archive *zip.ReadCloser
@@ -102,7 +104,7 @@ func (b *book) read(name string) ([]byte, error) {
 }
 
 func newDecoder(data []byte) *xml.Decoder {
-	data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	data = bytes.TrimPrefix(data, byteOrderMark)
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.CharsetReader = charsetReader
 	// Chapters can use these without declaring them.
@@ -131,12 +133,19 @@ func attr(attrs []xml.Attr, name string) string {
 
 // document is what a package document says.
 type document struct {
+	version  string
 	unique   string // the id of the unique identifier
 	metadata []element
 	items    []manifestItem
 	spine    []string // the ids of items, in reading order
 	// rest is a checksum of everything outside the metadata.
 	rest [sha256.Size]byte
+
+	// inside is where the content of the metadata starts and ends in the text,
+	// and blocks how many elements hold metadata. Only the first one counts.
+	inside [2]int
+	blocks int
+	hasDC  bool // whether dc is declared as Dublin Core's prefix there
 }
 
 type manifestItem struct{ id, href, mediaType string }
@@ -146,6 +155,8 @@ type element struct {
 	xml.Name
 	attrs []xml.Attr
 	text  string
+	// start and end are where it is in the document.
+	start, end int
 }
 
 func (e element) attr(name string) string { return attr(e.attrs, name) }
@@ -164,7 +175,15 @@ func parseDocument(data []byte) (document, error) {
 	depth, metadata, child := 0, 0, 0
 	found := false
 	var text strings.Builder
+	declare := func(attrs []xml.Attr) {
+		for _, a := range attrs {
+			if a.Name.Space == "xmlns" && a.Name.Local == "dc" {
+				out.hasDC = a.Value == dcSpace
+			}
+		}
+	}
 	for {
+		start := int(decoder.InputOffset())
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			break
@@ -179,9 +198,15 @@ func parseDocument(data []byte) (document, error) {
 			switch {
 			case depth == 1:
 				found = name == "package"
+				out.version = attr(t.Attr, "version")
 				out.unique = attr(t.Attr, "unique-identifier")
+				declare(t.Attr)
 			case depth == 2 && name == "metadata":
 				metadata = depth
+				if out.blocks++; out.blocks == 1 {
+					out.inside[0] = int(decoder.InputOffset())
+					declare(t.Attr)
+				}
 				continue
 			case child > 0:
 				continue
@@ -193,7 +218,7 @@ func parseDocument(data []byte) (document, error) {
 				child = depth
 				text.Reset()
 				out.metadata = append(out.metadata,
-					element{Name: t.Name, attrs: slices.Clone(t.Attr)})
+					element{Name: t.Name, attrs: slices.Clone(t.Attr), start: start})
 				continue
 			case name == "item":
 				out.items = append(out.items, manifestItem{attr(t.Attr, "id"),
@@ -210,12 +235,16 @@ func parseDocument(data []byte) (document, error) {
 			case metadata == 0:
 				fmt.Fprint(rest, ">\n")
 			case depth == child:
-				out.metadata[len(out.metadata)-1].text = text.String()
+				last := &out.metadata[len(out.metadata)-1]
+				last.text, last.end = text.String(), int(decoder.InputOffset())
 				child = 0
 			case depth == metadata && depth > 2:
 				metadata--
 			case depth == metadata:
 				metadata = 0
+				if out.blocks == 1 {
+					out.inside[1] = start
+				}
 			}
 			depth--
 		case xml.CharData:

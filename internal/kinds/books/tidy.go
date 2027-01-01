@@ -20,8 +20,10 @@ func (Kind) Normalize(
 	item core.Item, _ core.Settings,
 ) (core.Item, []core.Warning, error) {
 	var warnings []core.Warning
+	collapse(item.Fields)
 	for i := range item.Files {
 		file := &item.Files[i]
+		collapse(file.Fields)
 		tidy := func(name string, rule func(string) string) {
 			if value := text(file.Fields[name]); value != "" {
 				file.Fields[name] = core.Text(rule(value))
@@ -46,12 +48,38 @@ func (Kind) Normalize(
 	return item, warnings, nil
 }
 
+// collapse makes single spaces of white space, as EPUB does. Only descriptions
+// have lines, and a rule of their own.
+func collapse(fields core.Fields) {
+	words := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	for name, value := range fields {
+		switch v := value.(type) {
+		case core.Text:
+			if name != "description" {
+				fields[name] = core.Text(words(string(v)))
+			}
+		case core.List:
+			list := make(core.List, len(v))
+			for i, s := range v {
+				list[i] = words(s)
+			}
+			fields[name] = list
+		}
+	}
+}
+
 // Derive fills in what names are made from.
 func (Kind) Derive(item core.Item) core.Item {
 	series := text(item.Fields["series"])
 	folder := series
 	for i := range item.Files {
 		file := &item.Files[i]
+		authors, _ := item.Value(file, "author").(core.List)
+		sortNames, _ := item.Value(file, "author_sort").(core.List)
+		if len(sortNames) > 0 && len(sortNames) != len(authors) {
+			// They are those of other authors, if author was overridden.
+			file.Fields["author_sort"] = core.List{}
+		}
 		if series == "" {
 			// A place in nothing, if the series was overridden.
 			delete(file.Fields, "series_index")

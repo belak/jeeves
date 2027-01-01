@@ -89,6 +89,36 @@ func TestPositionsSort(t *testing.T) {
 	}
 }
 
+// EPUBs don't keep extra white space, so a field with some would never settle.
+func TestWhiteSpaceIsTidied(t *testing.T) {
+	t.Parallel()
+	item, _, err := Kind{}.Normalize(core.Item{
+		Fields: core.Fields{"series": core.Text(" The\u00a0 Series")},
+		Files: []core.File{{Fields: core.Fields{
+			"title":  core.Text("A\n B "),
+			"author": core.List{"C  D", "E"}}}}}, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, core.Fields{"series": core.Text("The Series")}, item.Fields)
+	assert.Equal(t, core.Fields{"title": core.Text("A B"),
+		"author": core.List{"C D", "E"}}, item.Files[0].Fields)
+}
+
+func TestSortNamesOfOtherAuthorsAreDropped(t *testing.T) {
+	t.Parallel()
+	for name, authors := range map[string]core.List{
+		"more": {"A", "B"}, "none": {}} {
+		item := Kind{}.Derive(core.Item{
+			Fields: core.Fields{"author_sort": core.List{"Z"}},
+			Files:  []core.File{{Fields: core.Fields{"author": authors}}}})
+		assert.Zero(t, item.Value(&item.Files[0], "author_sort"), "%s", name)
+	}
+	item := Kind{}.Derive(core.Item{Fields: core.Fields{},
+		Files: []core.File{{Fields: core.Fields{
+			"author": core.List{"A"}, "author_sort": core.List{"Z"}}}}})
+	assert.Equal[core.Value](t, core.List{"Z"},
+		item.Files[0].Fields["author_sort"])
+}
+
 const (
 	series = `version = 1
 metadata = 'none'

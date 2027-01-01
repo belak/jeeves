@@ -964,9 +964,10 @@ Terry Pratchett/
 The cost is that what works on items works on whole series: `include` and `exclude` of
 `sync` can't pick single books, and a damaged book stops `fix` for its series.
 
-**What works today.** Jeeves reads and hashes EPUBs, and `status` compares a series with its
-lockfile, including the tidy-up rules, names, and file IDs. Books can't be written, imported,
-updated, or synced yet, so a lockfile has to be made by hand.
+**What works today.** `status`, `fix`, and `edit` work for EPUB 3, including the tidy-up rules,
+names, and file IDs. Books can't be imported or updated yet, so a lockfile has to be made by hand.
+`sync` makes plain copies, since core needs nothing more for that, but hasn't been tested much
+for books.
 
 ### Having part of a series
 
@@ -985,7 +986,7 @@ is removed, such as an illustrator, what EPUB 3 says about it goes too, and isn'
 | `series` | item | Empty for a book that isn't in one. Nothing is made up for the file |
 | `series_author` | item | Names the folder, and isn't in files. Required, but is the book's first author if there is no series |
 | `title`, `subtitle` | book | |
-| `author`, `author_sort` | book | All authors, in the same order. Editors if there are none, as for an anthology |
+| `author`, `author_sort` | book | All authors, in the same order. Editors if there are none, as for an anthology. They are written as authors |
 | `translator` | book | |
 | `series_index` | book | Can be a fraction, such as `2.5`, or missing. Dropped if there is no series |
 | `isbn` | book | Read from `dc:source` if no identifier has it, as in Kobo's files |
@@ -999,7 +1000,7 @@ overridden and used in templates, but files don't hold it.
 The [ID](#file-ids) of a book is another `dc:identifier`, `jeeves:ID`. calibre keeps it when it
 edits a book. In EPUB 2 it writes just the ID, with the scheme `JEEVES`, so that is read too.
 
-What EPUB requires stays, such as the modified date and a language. So does what changes
+The modified date stays, since EPUB requires it. So does what changes
 how a book is shown: which image is the cover, and the `rendition` properties of books
 with a fixed layout. The `media` properties stay too, since EPUB requires them in books that
 are read aloud. The identifier marked as unique is never changed, since other parts of the
@@ -1008,8 +1009,24 @@ book refer to it. The ISBN is written as another one.
 An ISBN that is the unique identifier isn't read as `isbn`. It couldn't be removed, so clearing the
 field would be a change that never settles. `import` has to look there itself.
 
+EPUB requires a language too. A book without one in its lockfile gets `und`, the standard code for
+one that isn't known, and `und` is read as no language. So clearing the field settles, and the file
+stays valid.
+
+`author_sort` has to be as long as `author`. One from the metadata source that isn't is dropped,
+since it is usually that of other authors after an override of `author`. If the override has as many
+authors, Jeeves can't tell, so it needs an `author_sort` of its own. An `author_sort` in the
+overrides with the wrong length is an error.
+
+**Writing** replaces the elements inside `<metadata>` that don't stay. The rest of the package
+document is kept as it is, apart from its encoding, which becomes UTF-8 if it was another. All other
+files are copied without decompressing them. Only EPUB 3 can be written, and the error for an
+EPUB 2 says to import the book again. The result is read back before the review, and a
+value that an EPUB can't hold is an error, such as an override with two spaces in a row.
+
 **Tidy-up rules:**
 
+- White space becomes single spaces, as in EPUB, except in descriptions.
 - ISBNs become ISBN-13, and one with a wrong check digit is dropped with a warning, until
   an override replaces it.
 - `2.0` becomes `2` as a series index.
@@ -1469,6 +1486,7 @@ The first six are done.
 7. **Books**, as described under [Books](#books):
    1. Read and hash: a series as the item, the new fields, and the tidy-up rules. *(done)*
    2. Write: `fix` and `edit`, for EPUB 3 only. An EPUB 2 is an error that says to import it.
+      *(done)*
    3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
       fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre.
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves

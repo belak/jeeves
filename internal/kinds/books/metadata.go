@@ -73,9 +73,13 @@ func readMetadata(d document) (core.Fields, []core.Extra) {
 	// Dates often carry a time, as in 1813-01-28T00:00:00+00:00.
 	date, _, _ := strings.Cut(m.take(m.date()), "T")
 	put("date", date)
-	for _, name := range []string{"publisher", "language"} {
-		put(name, m.take(m.find(name, nil)))
+	put("publisher", m.take(m.find("publisher", nil)))
+	for i, e := range m.elements {
+		if e.Local == "language" && strings.EqualFold(e.words(), noLanguage) {
+			m.used[i] = true
+		}
 	}
+	put("language", m.take(m.find("language", nil)))
 	if i := m.find("description", nil); i >= 0 {
 		m.used[i] = true
 		put("description", strings.TrimSpace(m.elements[i].text))
@@ -384,7 +388,7 @@ func (m *metadata) extra() []core.Extra {
 			name, value = metaName(e), metaValue(e)
 		case e.Local == "link":
 			name, value = "link "+e.attr("rel"), e.attr("href")
-		case e.Space == "dc" || e.Space == "http://purl.org/dc/elements/1.1/":
+		case e.Space == "dc" || e.Space == dcSpace:
 			name = "dc:" + name
 		}
 		if value == "" {
