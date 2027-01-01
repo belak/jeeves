@@ -496,7 +496,10 @@ func TestCoversThatLostAreListed(t *testing.T) {
 	l.embed("../rip/2.flac", front(shared))
 	asked := 0
 	l.kind = source{image: jpg(400, 400, 3), asked: &asked}
-	assert.Contains(t, l.imports(choice{source: true}).review, fmt.Sprintf(
+	review := l.imports(choice{source: true}).review
+	// The new cover file says which one was used.
+	assert.NotContains(t, review, "cover used:")
+	assert.Contains(t, review, fmt.Sprintf(
 		"  cover not used:\n    300x250 JPEG, %d bytes, from folder.jpg, "+
 			"the cover in 1.flac and 1 more\n"+
 			"    200x200 JPEG, %d bytes, from cover.jpg\n",
@@ -509,6 +512,14 @@ func TestCoversThatLostAreListed(t *testing.T) {
 		l.imports(choice{source: true}).review, "  cover not used:\n")
 	assert.HasPrefix(t, list, "    200x200 JPEG")
 	assert.NotContains(t, list, "300x250")
+
+	// One that stays as it is isn't a change, so it is said.
+	l.remove(item)
+	big := jpg(500, 500, 4)
+	l.write("../rip/cover.jpg", big)
+	assert.Contains(t, l.imports(choice{source: true}).review, fmt.Sprintf(
+		"  cover used:\n    500x500 JPEG, %d bytes, from cover.jpg\n"+
+			"  cover not used:\n    300x250 JPEG", len(big)))
 }
 
 // The file that the user chose isn't copied a second time under its own name.

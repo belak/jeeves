@@ -95,6 +95,8 @@ type Unused struct {
 	Name string // what it would have been, such as "cover"
 	From string
 	Data Data
+	// To is what it lost to.
+	To Data
 }
 
 // NewFile is a file in an item's folder.

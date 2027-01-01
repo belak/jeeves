@@ -1134,6 +1134,7 @@ Follow what `diff`, `git`, and compilers already do:
 - Where covers compete, the review lists those that lost, largest first, with
   their sizes and where they are from. The same image in several places is listed
   once. After five, the rest are only counted, unless `--all` is set.
+  Above them is the one that was used, unless it is among the changes.
 - New covers are drawn below the changes, with the Kitty graphics protocol. This
   only happens if stdout is a terminal whose `TERM` is `xterm-ghostty` or
   `xterm-kitty`, and not inside tmux, screen, or Zellij. Everything else gets only

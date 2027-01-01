@@ -81,7 +81,7 @@ func Render(
 			out.WriteString("    + " + Printable(value) + "\n")
 		}
 	}
-	renderUnused(&out, unused, all)
+	renderUnused(&out, changes, unused, all)
 	out.WriteString("\n" + Count(len(changes), "change"))
 	if hidden > 0 {
 		fmt.Fprintf(&out, ", %d not shown (use --all)", hidden)
@@ -93,7 +93,10 @@ func Render(
 // unusedShown is how many of what lost are listed without all.
 const unusedShown = 5
 
-func renderUnused(out *strings.Builder, unused []Unused, all bool) {
+// renderUnused also says what was used instead, unless a change does.
+func renderUnused(
+	out *strings.Builder, changes []Change, unused []Unused, all bool,
+) {
 	shown := unused
 	if !all {
 		shown = unused[:min(len(unused), unusedShown)]
@@ -102,6 +105,13 @@ func renderUnused(out *strings.Builder, unused []Unused, all bool) {
 	for _, u := range shown {
 		if u.Name != name {
 			name = u.Name
+			if !slices.ContainsFunc(changes, func(c Change) bool {
+				add, ok := c.(Add)
+				return ok && add.Data.Hash == u.To.Hash
+			}) {
+				out.WriteString("  " + Printable(name) + " used:\n    " +
+					Printable(u.To.Label) + "\n")
+			}
 			out.WriteString("  " + Printable(name) + " not used:\n")
 		}
 		out.WriteString("    " + Printable(u.Data.Label) +

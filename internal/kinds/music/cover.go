@@ -504,9 +504,9 @@ func (c *covers) choose(held func(core.Data) bool) (core.Data, bool, error) {
 				return made, false, err
 			}
 		}
-		c.out.Unused = unused(original, found[n+1:])
 		added := core.NewData(data,
 			picture.Describe(data)+", from "+best.short)
+		c.out.Unused = unused(added, found[n+1:])
 		c.serve(added, again)
 		c.out.Files = append(c.out.Files,
 			core.NewFile{Name: "cover" + best.info.Extension(), Data: added})
@@ -540,11 +540,11 @@ func chosenFile(path string, hash core.ContentHash, found []ranked) string {
 	return ""
 }
 
-// unused lists the images that lost to the one with this hash, each once.
-func unused(chosen core.ContentHash, lost []ranked) []core.Unused {
+// unused lists the images that lost to the chosen one, each once.
+func unused(chosen core.Data, lost []ranked) []core.Unused {
 	var out []core.Unused
 	for _, each := range lost {
-		if each.data.Hash == chosen {
+		if each.data.Hash == chosen.Hash {
 			continue
 		}
 		at := slices.IndexFunc(out, func(u core.Unused) bool {
@@ -552,7 +552,8 @@ func unused(chosen core.ContentHash, lost []ranked) []core.Unused {
 		})
 		if at < 0 {
 			out = append(out, core.Unused{
-				Name: coverField, From: each.short, Data: each.data})
+				Name: coverField, From: each.short, Data: each.data,
+				To: chosen})
 		} else {
 			out[at].From += ", " + each.short
 		}
