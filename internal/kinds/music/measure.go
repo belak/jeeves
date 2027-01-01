@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -153,7 +154,9 @@ func (Kind) Complete(
 	order, key := measurementKey(folder.Identities)
 	found := recallMeasurements(folder.Cache, order, key)
 	if found == nil {
-		folder.Progress("measuring " + core.Escape(item.Path))
+		// rsgain doesn't say which file it is at.
+		folder.Progress(fmt.Sprintf("measuring loudness of %s in %s",
+			core.Count(len(folder.Paths), "file"), core.Escape(item.Path)))
 		var err error
 		if found, err = measure(folder.Paths); err != nil {
 			return core.Completion{}, err

@@ -388,7 +388,8 @@ discs, is shown as calculated.
   against their audio MD5.
 - Files are compressed or converted after approval, since it is slow and changes
   nothing else that the review shows. The review has the names that files will
-  have, and says how many files it is for, so `--dry-run` doesn't need to do it.
+  have, and says which files it is for unless it is all of them, so `--dry-run`
+  doesn't need to do it.
   The space it saved, if any, is reported at the end. If it goes wrong for any
   file, nothing is imported.
 - The cover is chosen as described under Music, and the Cover Art Archive is
@@ -1127,8 +1128,9 @@ Follow what `diff`, `git`, and compilers already do:
   the lines above it.
 - Indent to show structure, never to line up columns. Don't truncate.
 - Results go to stdout, and errors to stderr. Color is optional.
-- Slow work, such as measuring and compressing, shows its progress on one line of stderr, which is
-  removed at the end. This only happens in a terminal.
+- Each step that reads or writes a file is a line on stderr, such as
+  `compressing 03. Blue in Green.flac`. Measuring is one line for the whole item, since
+  `rsgain` doesn't say which file it is at.
 - Where covers compete, the review lists those that lost, largest first, with
   their sizes and where they are from. The same image in several places is listed
   once. After five, the rest are only counted, unless `--all` is set.

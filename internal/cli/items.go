@@ -71,7 +71,6 @@ func (a *app) apply(library *core.Library, plans []*core.Plan) int {
 	done := 0
 	for _, plan := range plans {
 		if _, err := library.Apply(plan); err != nil {
-			a.progress.clear()
 			a.report(err)
 			continue
 		}

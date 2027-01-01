@@ -203,10 +203,11 @@ func TestStatusSummarizesEachItem(t *testing.T) {
 	l.write(kob+"/stray.flac", "")
 	before := snapshot(t, l.root)
 	out := l.jeeves("status")
-	assert.Equal(t, output{
-		0, "incoming/kob: 7 changes\n1 item, 1 out of date\n",
-		"warning: not in the lockfile: incoming/kob/stray.flac\n",
-	}, out)
+	assert.Equal(t, 0, out.code)
+	assert.Equal(t, "incoming/kob: 7 changes\n1 item, 1 out of date\n", out.stdout)
+	// It may have to measure the files first.
+	assert.HasSuffix(t, out.stderr,
+		"warning: not in the lockfile: incoming/kob/stray.flac\n")
 	assert.Equal(t, before, snapshot(t, l.root))
 
 	l.write("Bad/.jeeves/lock.toml", "version = 9")

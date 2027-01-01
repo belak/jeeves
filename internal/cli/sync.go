@@ -27,7 +27,6 @@ func (a *app) planSync(
 		plan.Close()
 		unlock()
 	}
-	a.progress.clear()
 	for _, warning := range plan.Warnings {
 		fmt.Fprintf(a.stderr, "warning: %s\n", core.Escape(warning))
 	}
@@ -79,7 +78,6 @@ func (a *app) sync(o options) (bool, error) {
 		a.progress.during(func() { a.report(err) })
 		ok = false
 	})
-	a.progress.clear()
 	if synced > 0 {
 		fmt.Fprintf(a.stdout, "synced %s\n", core.Count(synced, "item"))
 	}

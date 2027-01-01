@@ -540,7 +540,7 @@ func (l library) tryImport(c choice) (result, error) {
 		plan.Unused, true), strings.Join(plan.Warnings, "\n")}
 	for _, transform := range plan.Transforms {
 		out.review += fmt.Sprintf(
-			"%d will be %s\n", transform.Count, transform.Description)
+			"%d will be %s\n", len(transform.Files), transform.Description)
 	}
 	_, err = plan.Run()
 	return out, err

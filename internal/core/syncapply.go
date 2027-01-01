@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/unicode/norm"
@@ -553,12 +552,17 @@ func (s *Sync) produce(
 				strconv.Itoa(i)+extension(p.name))
 		}
 	}
-	var started atomic.Int64
 	err := atOnce(len(todo), func(n int) error {
 		i := todo[n]
 		p := one.steps[i]
-		l.progress(fmt.Sprintf("%d of %d: %s", started.Add(1), len(todo),
-			escape(one.to)))
+		doing := "copying"
+		switch {
+		case p.act == retagFile:
+			doing = "tagging"
+		case p.file < len(w.files) && w.files[p.file].made != madeCopy:
+			doing = "converting"
+		}
+		l.progress(doing + " " + escape(filepath.Join(one.to, p.name)))
 		var file claim
 		var err error
 		if p.file >= len(w.files) {

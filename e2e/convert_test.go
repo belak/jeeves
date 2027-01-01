@@ -2,7 +2,7 @@
 
 package e2e
 
-// Converting on import: what a kill leaves, and what a terminal shows. The music
+// Converting on import: what a kill leaves, and what it says meanwhile. The music
 // package tests the rest.
 
 import (
@@ -25,7 +25,7 @@ func mixed3(t *testing.T) library {
 	return l
 }
 
-func TestProgressIsShownInATerminal(t *testing.T) {
+func TestEachStepIsShown(t *testing.T) {
 	t.Parallel()
 	l, s := mixed3(t), newServer(t)
 	genre := uncomment("genre", `"Jazz"`)
@@ -38,16 +38,28 @@ func TestProgressIsShownInATerminal(t *testing.T) {
 	}
 	out := s.typedEnv(l, environment, "e\ny\n", "import", "--keep-tags", "../rip")
 	assert.Contains(t, out, "imported A/Album\n")
-	assert.Equal(t, 1, strings.Count(out, "measuring A/Album"), "%q", out)
-	for _, want := range []string{"1 of 2: ", "2 of 2: ", "converting A/Album",
-		"compressing A/Album"} {
+	assert.Equal(t, 1, strings.Count(out, "measuring loudness of 3 files in A/Album\n"), "%q", out)
+	for _, want := range []string{
+		"1 of 3 files will be recompressed:\n  01. T1.flac\n",
+		"1 of 3 files will be converted to FLAC:\n  02. T2.flac\n",
+		"copying 1.flac\n", "copying 2.wav\n", "copying 3.mp3\n",
+		"compressing 01. T1.flac\n", "converting 02. T2.flac\n",
+		"tagging 03. T3.mp3\n",
+	} {
 		assert.Contains(t, out, want)
 	}
 	assert.Equal(t, 1, len(runs()), "audio isn't measured again")
 
-	// Not without a terminal.
+	// Results stay apart from it.
 	l = mixed3(t)
 	got := l.jeeves(keepImport...)
-	assert.Equal(t, "", got.stderr)
-	assert.NotContains(t, got.stdout, "measuring")
+	assert.Contains(t, got.stderr, "compressing 01. T1.flac\n")
+	assert.NotContains(t, got.stdout, "compressing")
+
+	path := "A/Album/.jeeves/overrides.toml"
+	l.write(path, strings.Replace(l.read(path), "'T3'", "'New'", 1))
+	got = l.jeeves("fix", "--yes")
+	assert.Contains(t, got.stderr, "tagging A/Album/03. T3.mp3\n"+
+		"renaming A/Album/03. T3.mp3 to 03. New.mp3\n")
+	assert.Equal(t, 1, strings.Count(got.stderr, "tagging"), "%q", got.stderr)
 }

@@ -93,7 +93,7 @@ type Import struct {
 // ArchiveReview describes a group of files transformed in the same way.
 type ArchiveReview struct {
 	Description string
-	Count       int
+	Files       []string // their new names
 }
 
 // Match drafts the import of an input as an entry of the metadata source.
@@ -443,10 +443,11 @@ func (d *Draft) Plan() (*Import, error) {
 		overrides: d.Overrides,
 		desired:   desired,
 	}
-	reviews := map[string]int{}
-	for _, format := range d.formats {
+	reviews := map[string][]string{}
+	for n, format := range d.formats {
 		if format.Produce != nil {
-			reviews[format.Review]++
+			reviews[format.Review] = append(
+				reviews[format.Review], desired.Files[n].Name)
 		}
 	}
 	for _, review := range slices.Sorted(maps.Keys(reviews)) {
@@ -638,6 +639,9 @@ func atOnce(n int, f func(int) error) error {
 	return nil
 }
 
+// Files is how many media files the item gets.
+func (i *Import) Files() int { return len(i.desired.Files) }
+
 // Run adds the item to the library, and returns its path. A run that is cut
 // short leaves either all of it or none.
 func (i *Import) Run() (string, error) {
@@ -822,6 +826,7 @@ func (i *Import) copy(folder string, n int) (copied, error) {
 		out.path = filepath.Join(work,
 			strings.TrimSuffix(name, extension(name))+extension(input.Name))
 	}
+	l.progress("copying " + escape(input.Name))
 	if err := copyInput(from, out.path, media.stat); err != nil {
 		return copied{}, err
 	}
@@ -846,18 +851,14 @@ func (i *Import) copy(folder string, n int) (copied, error) {
 // encode writes the tags of the copies, and compresses or converts those that
 // need it, several at once.
 func (i *Import) encode(folder string, copies []copied) error {
-	total := 0
-	for _, review := range i.Transforms {
-		total += review.Count
-	}
-	var started atomic.Int64
 	return atOnce(len(copies), func(n int) error {
 		from := i.input.path(i.input.files[i.order[n]].Name)
 		format := i.formats[n]
-		if format.Produce != nil {
-			i.library.progress(fmt.Sprintf("%d of %d: %s %s",
-				started.Add(1), total, format.Progress, escape(i.Target)))
+		doing := format.Progress
+		if format.Produce == nil {
+			doing = "tagging"
 		}
+		i.library.progress(doing + " " + escape(i.desired.Files[n].Name))
 		return renamed(i.produceFile(folder, n, &copies[n]), from)
 	})
 }

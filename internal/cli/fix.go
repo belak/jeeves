@@ -67,7 +67,6 @@ func (a *app) fix(o options) (bool, error) {
 	}
 
 	done := a.apply(library, plans)
-	a.progress.clear()
 	fmt.Fprintf(a.stdout, "fixed %s\n", core.Count(done, "item"))
 	return ok && done == len(plans), nil
 }

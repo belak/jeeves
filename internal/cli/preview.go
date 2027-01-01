@@ -38,6 +38,5 @@ func newPreviews(stdout io.Writer) *core.Previews {
 
 // draw draws the new images of a plan below its review.
 func (a *app) draw(plan *core.Plan) {
-	a.progress.clear()
 	fmt.Fprint(a.stdout, a.previews.Plan(plan))
 }

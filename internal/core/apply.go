@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -67,6 +68,8 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 	// Before anything else, since one can hold what writing the files removes.
 	for _, change := range now.Changes {
 		if file, ok := change.(Add); ok {
+			l.progress("adding " + escape(
+				filepath.Join(approved.Item, file.Name)))
 			if err := l.add(folder, file, now.content); err != nil {
 				return "", err
 			}
@@ -105,6 +108,8 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 		if !written[now.desired.Files[i].Key] {
 			continue
 		}
+		l.progress("tagging " + escape(
+			filepath.Join(approved.Item, filepath.Base(now.files[i].path))))
 		now.files[i].stat, err = l.write(&now.desired, &now.desired.Files[i],
 			now.files[i], stagingDir(folder), now.content)
 		if err != nil {
@@ -117,6 +122,8 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 		switch {
 		case !ok:
 		case c.File == "":
+			l.progress(fmt.Sprintf("moving %s to %s",
+				escape(approved.Item), escape(c.To)))
 			renames.from, renames.to = approved.Item, c.To
 		default:
 			for i, file := range now.desired.Files {
@@ -124,6 +131,8 @@ func (l *Library) Apply(approved *Plan) (path string, err error) {
 					// The name on disk can differ from the lockfile's in
 					// Unicode form.
 					from := filepath.Base(now.files[i].path)
+					l.progress(fmt.Sprintf("renaming %s to %s", escape(
+						filepath.Join(approved.Item, from)), escape(c.To)))
 					renames.files = append(renames.files,
 						fileRename{c.File, from, c.To})
 				}

@@ -202,9 +202,8 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return 2
 	}
 	a := &app{stdin: stdin, stdout: stdout, stderr: stderr,
-		progress: newProgress(stderr), previews: newPreviews(stdout)}
+		progress: &progress{out: stderr}, previews: newPreviews(stdout)}
 	ok, err := a.run(o)
-	a.progress.clear()
 	if err != nil {
 		a.report(err)
 	}

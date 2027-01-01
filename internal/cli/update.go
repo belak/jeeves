@@ -34,7 +34,6 @@ func (a *app) update(o options) (bool, error) {
 		if err == nil {
 			update, err = library.Update(item, id)
 		}
-		a.progress.clear()
 		var gone *core.NoEntryError
 		switch {
 		// What was fetched before still works.

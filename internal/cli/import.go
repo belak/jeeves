@@ -144,7 +144,6 @@ func (a *app) review(
 	asking := !o.dryRun && !o.yes && a.isTerminal()
 	for {
 		plan, err := draft.Plan()
-		a.progress.clear()
 		var overridable *core.OverridableError
 		switch {
 		case errors.As(err, &overridable) && asking:
@@ -181,7 +180,6 @@ func (a *app) review(
 			return true, nil
 		}
 		item, err := plan.Run()
-		a.progress.clear()
 		if err != nil {
 			return false, a.keepEdits(draft, err)
 		}
@@ -301,9 +299,18 @@ func (a *app) show(o options, library *core.Library, plan *core.Import) {
 	fmt.Fprintln(a.stdout, core.Render(
 		library.Kind.Schema(), plan.Target, plan.Changes, plan.Unused, o.all))
 	for _, transform := range plan.Transforms {
-		fmt.Fprintf(a.stdout, "%s will be %s\n",
-			core.Count(transform.Count, "file"), transform.Description)
+		files := transform.Files
+		if len(files) == plan.Files() {
+			fmt.Fprintf(a.stdout, "%s will be %s\n",
+				core.Count(len(files), "file"), transform.Description)
+			continue
+		}
+		// The others are kept as they are, so say which these are.
+		fmt.Fprintf(a.stdout, "%d of %s will be %s:\n", len(files),
+			core.Count(plan.Files(), "file"), transform.Description)
+		for _, name := range files {
+			fmt.Fprintf(a.stdout, "  %s\n", core.Printable(name))
+		}
 	}
-	a.progress.clear()
 	fmt.Fprint(a.stdout, a.previews.Import(plan), a.previews.Rest())
 }
