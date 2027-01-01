@@ -42,7 +42,7 @@ and shouldn't be built yet.
 |---|---|
 | Library | A root folder holding one kind of item |
 | Kind | Music, books, or video |
-| Item | One folder with one metadata entry: an album, book, movie, or season |
+| Item | One folder with one metadata entry: an album, book series, movie, or season |
 | Input | Files being imported |
 | Metadata source | MusicBrainz and similar services |
 | Lockfile | Saved copy of what the metadata source said, and the list of managed files |
@@ -217,10 +217,12 @@ recompressing changes it. If the encoder left it out, it is calculated. `mpeg-md
 turnip. Retagging doesn't change it either, so it can tell that two files were
 swapped. Other files use `sha256` of the whole file.
 
-Books will use `epub-sha256` *(later)*. It covers every file in the EPUB, but leaves
-out the `<metadata>` element of the package document. A book whose metadata was
-edited in another tool is then a change to review, not a possible swap, and `sync`
-doesn't convert it again.
+Books will use `epub-text-sha256` *(later)*, the SHA-256 of the text of the chapters in
+reading order, without white space. Markup, styles, fonts, and images don't count, so cleaning
+up a book or replacing its cover doesn't change it, and neither does making a KEPUB. A book
+without any text uses its images. Everything but the metadata that Jeeves writes goes into the
+fingerprint instead, which only tells `sync` to make a copy again. It uses the checksums in the
+ZIP, so it is quick to read.
 
 Other hashes, and that of a FLAC without an MD5, need the whole file, which is
 slow over a network, so they are only computed:
@@ -234,6 +236,46 @@ slow over a network, so they are only computed:
 An item with no entry in any metadata source uses `metadata = "none"` and gets
 its values from overrides. `import --keep-tags` makes one, and fills in its
 overrides from the files' tags. *(proposed)*
+
+### File IDs
+
+*(later)* A hash can't tell an edited file from the wrong one. So a kind can have its files hold
+an ID too, which is random, made by Jeeves, and the same as the `id` of the file in the lockfile:
+
+```toml
+[file.'b01']
+name = '01 - The Colour of Magic.epub'
+id = '0b9f6c1e-...'
+hash = 'epub-text-sha256:91ac...'
+metadata_id = '5678'
+```
+
+The key stays what overrides use, and `name` is still the only way that a file is found. The ID
+and the hash then say whether it is the right one:
+
+| ID | Hash | Result |
+|---|---|---|
+| Same | Same | The right file |
+| Same | Different | The right file, with other content. This is a change to review, and `fix` saves the new hash |
+| Missing or different | Same | The right file. `fix` writes the ID |
+| Missing or different | Different | Error. It is probably another file |
+
+The hash is always checked, since an ID says where a file came from, and not that it is whole.
+
+- **Files without one:** `import` gives each file an ID. If the lockfile has none, `fix` makes
+  one, but only for a file whose hash is right. The review says `add ID`, without the value, since
+  it is made after approval. It is saved in the lockfile before it is written to the file, so that
+  `fix` can finish after a crash.
+- **Input that has one** is a copy of a file that Jeeves manages. It is an error if this library
+  has that file, and otherwise gets a new ID.
+- **Synced libraries:** a copy has the ID of its source, and so does its entry in the manifest.
+  `sync` never adds one to the source. An ID that the source gained is written like any other
+  metadata, without making the copy again. Items that moved are paired by ID first, and then by
+  hash. A copy with the right ID and other content was edited there, so it is replaced, and the
+  review names it. One with neither is an error, as before.
+
+Only books will use this. The hash of music covers nothing but the audio, so retagging doesn't
+change it, and an ID would add little. A kind without IDs works as if all of them were missing.
 
 ### overrides.toml
 
@@ -279,6 +321,7 @@ title = "Blue"
 |---|---|---|
 | Media, lockfile, overrides | Item folder | Real loss |
 | Measurements, file stats | Cache | Rebuilt |
+| Responses of metadata sources *(later)* | Cache | Fetched again |
 | Converted copies | Synced library | Built again by `sync` |
 | Its settings | Its `library.toml` | Set again with `init` |
 
@@ -429,11 +472,12 @@ discs, is shown as calculated.
 - Other files in the input, such as logs and cue sheets, are copied too, except
   hidden ones such as `.DS_Store`.
 - An item's folder that already exists is an error, which an override can solve as
-  described above. Input that has a `.jeeves` folder is always refused, since
-  copying it by hand keeps its overrides.
+  described above. [Adding books](#adding-books) to a series is an exception *(later)*.
+  Input that has a `.jeeves` folder is always refused, since copying it by hand keeps its
+  overrides.
 - Input that is in a synced library, or that holds one, is refused, so that a
   converted file never replaces an original. So is a `--cover` file in one. A file
-  copied out of one can't be recognized.
+  copied out of one can't be recognized, unless it has an [ID](#file-ids) *(later)*.
 
 The `--metadata` and `--yes` behavior is *(proposed)*.
 
@@ -674,6 +718,36 @@ got it from. A file there that isn't as its manifest says is an error, which `sy
 library solves. It is locked while another one syncs from it, also during the review, so
 a `sync` there has to wait.
 
+## Metadata sources
+
+*(later)* MusicBrainz and Hardcover both limit how much they can be asked, so what they say is
+cached, and requests go through one shared client. It is in `internal/fetch/`, which any kind
+can use.
+
+| Source | Limit |
+|---|---|
+| MusicBrainz | 1 request per second |
+| Hardcover | 60 per minute, up to 10 at once, and 5000 per day |
+
+**Limits.** Each source has its own, with a rate and a burst. Two runs at once don't know of each
+other, so a response that says to slow down is waited for and tried again, a few times at most.
+When the limit for the day is reached, the command stops and says so. Items that are finished
+stay finished.
+
+**Cache.** Successful responses are kept in Jeeves's cache folder, by source and request. The
+token isn't part of either. Errors, entries that don't exist, and searches without results aren't
+kept, since those are what a user goes and fixes at the source. *(proposed)*
+
+- `import` uses responses that are up to a day old. Going from `--dry-run` to the real import, or
+  trying again after an error, then asks for nothing twice.
+- `update` always asks again, because that is what it is for, but never twice for the same thing in
+  one run. What it gets is kept for `import`.
+- `import --refresh` asks again too, for an entry that was just corrected.
+- `status`, `fix`, and `sync` never ask a metadata source, so they work without the cache.
+
+Asking for several entries in one request would save more for `update` of a large library. That can
+wait until the limits are a problem.
+
 ## Music
 
 Turnip is the reference for how music should behave. Match it unless this
@@ -856,65 +930,197 @@ manifest. Use an empty folder, which converts everything once.
 
 ## Books
 
-*(later)* The archive format is plain EPUB. `import` makes two changes to a book
-to get there. Like other format conversion, they never happen in `fix`. They run in
-staging, and the input is left alone.
+*(later)* An item is a series, and its files are the books in it, much like an album
+and its tracks. A book that isn't in a series gets an item of its own. This way a folder
+is something to browse, and not a wrapper around one book:
 
-**KEPUB.** Kobo's version of EPUB adds markup for its own reader. `import` accepts
-`.epub`, `.kepub`, and `.kepub.epub`, and always saves a book as `.epub`. It detects
-a KEPUB by the book's contents, not the file name, and undoes only this:
+```
+Terry Pratchett/
+  Discworld/
+    .jeeves/
+    01 - The Colour of Magic.epub
+    02 - The Light Fantastic.epub
+    05 - Sourcery.epub
+  Nation/
+    .jeeves/
+    Nation.epub
+```
 
-- `<span class="koboSpan" id="kobo.N.N">` is unwrapped. If the span has other
-  classes or attributes, it stays and only Kobo's are removed.
+The cost is that what works on items works on whole series: `include` and `exclude` of
+`sync` can't pick single books, and a damaged book stops `fix` for its series.
+
+**What works today.** Jeeves reads an EPUB's metadata, and nothing else. Books have no
+content hash, aren't written, and can't be imported, updated, or synced. The code still
+treats each book as an item.
+
+### Having part of a series
+
+This is normal, and nothing treats it as a problem. The lockfile only lists the books
+that are there, so `status` reports a book only if it was there and is gone. The review
+of an `import` says `3 of 41 books` instead of listing the others. A single book of a
+series goes in the series' folder too, so nothing moves when the next one is added.
+
+### Fields
+
+Everything outside the schema is removed, as for music, and shown first.
+
+| Field | Describes | Notes |
+|---|---|---|
+| `series` | item | Empty for a book that isn't in one. Nothing is made up for the file |
+| `series_author` | item | Names the folder, and isn't in files. The book's first author if there is no series |
+| `title`, `subtitle` | book | |
+| `author`, `author_sort` | book | All authors. Editors if there are none, as for an anthology |
+| `translator` | book | |
+| `series_index` | book | Can be a fraction, such as `2.5`, or missing |
+| `isbn` | book | |
+| `date` | book | When the work was first published |
+| `publisher`, `language` | book | |
+| `description` | book | Only from the metadata source, since those in EPUBs are often marketing, or `None` |
+
+`series_author` needs a role that core doesn't have: it is in the lockfile, and can be
+overridden and used in templates, but files don't hold it.
+
+The [ID](#file-ids) of a book is another `dc:identifier`. Whether calibre keeps it has to be tested.
+
+What EPUB requires stays, such as the modified date and a language. So does what changes
+how a book is shown: which image is the cover, and the `rendition` properties of books
+with a fixed layout. The identifier marked as unique is never changed, since other parts
+of the book refer to it. The ISBN is written as another one.
+
+**Tidy-up rules:**
+
+- ISBNs become ISBN-13, and one with a wrong check digit is dropped with a warning.
+- `2.0` becomes `2` as a series index.
+- A title loses a series that it repeats, as in `Sourcery (Discworld, #5)`, if that is
+  the book's series.
+- Descriptions become plain text.
+
+Covers are left as they are for now.
+
+### Names
+
+```toml
+path = ["{{ series_author }}", "{{ series_or_title }}"]
+file = "{% if series and position %}{{ position }} - {% endif %}{{ title }}"
+```
+
+`series_or_title` and `position` are calculated, and only for templates. `position` is the
+series index with its whole part padded, so that `02.5` sorts between `02` and `03`.
+
+A book in several series goes in the one that the metadata source features. Anything that
+these rules get wrong, such as an omnibus, takes an override. Two books that get the same
+name are an error, as for any item.
+
+### Importing books
+
+The archive format is plain EPUB, and there is one copy of each book. KEPUBs are made from
+it by `sync`, as MP3s are from FLACs, so there is never a question of which file is the
+original. `import` accepts `.epub`, `.kepub`, and `.kepub.epub`, and does this to each book:
+
+1. Refuse it if it is protected or a preview.
+2. Restore obfuscated fonts, while the book's identifiers are still as they were.
+3. Undo Kobo's markup, if it is a KEPUB.
+4. Write the metadata.
+5. Check the result.
+
+Like other format conversion, this never happens in `fix`. It runs in staging, and the
+input is left alone. If any step fails, nothing is imported.
+
+Several books can be imported at once if they are all of one series.
+
+**Protected books.** Jeeves doesn't remove DRM, and says plainly that a book has it. These
+are signs of it:
+
+- A `rights.xml`. Kobo's has a `kdrm` element.
+- An entry in `META-INF/encryption.xml` for anything but a font obfuscated with one of the
+  two methods below.
+- A chapter that isn't readable as text, whatever else the book says.
+
+A book with `kobo-locked.html` is a preview from Kobo's store, and is refused too.
+
+**Obfuscated fonts.** Some publishers scramble the start of embedded fonts with one of two
+standard methods, IDPF's or Adobe's. This isn't DRM, but the key comes from the book's
+identifiers, so changing those breaks the fonts for good.
+
+- For IDPF's method, it is the identifier marked as unique, without white space. For
+  Adobe's, it is the UUID, which may be a different identifier: one with the scheme
+  `UUID`, or starting with `urn:uuid:`.
+- Kobo seems to replace identifiers in the books that it sells. So if that one doesn't work,
+  the others in the book are tried, including an ISBN in `dc:source`.
+- A font is restored if it then starts with a valid font signature. If no identifier does
+  that, the import fails and says so.
+- The font's entry is removed from `encryption.xml`, and so is the file once it has no
+  entries left.
+
+**KEPUB.** Kobo's version of EPUB adds markup for its own reader. It is detected by the
+book's contents, not the file name. Core chooses conversions by name so far, which has to
+change. Only this is undone:
+
+- `<span class="koboSpan" id="kobo.N.N">` is unwrapped. If the span has other classes or
+  attributes, it stays and only Kobo's are removed.
 - `div#book-columns` and `div#book-inner` are unwrapped.
-- `<style>` elements with the ID or class `kobostylehacks` are removed.
+- `<style>` elements with the ID or class `kobostylehacks` or `koboSpanStyle` are removed.
+- `kobo.js` and `kobo.css` are removed, with the elements that load them and their entries
+  in the package document.
 
-The text of every chapter must be the same before and after, and every link must
-still have its target. Otherwise the import fails.
+**Checks.** The text of every chapter must be the same before and after, and every link
+must still have its target.
 
-This list is what `kepubify` adds to match Kobo's own files. It still needs a
-check against real Kobo books, which may contain more.
+### Hardcover
 
-**Obfuscated fonts.** Some books scramble their embedded fonts with one of two
-standard methods, IDPF's or Adobe's. `import` restores them:
+[Hardcover](https://hardcover.app) is the metadata source, because it has what the files
+lack. Kobo's store files don't name a series. Hardcover has the series that a book is mainly
+in, positions that can be fractions, and the roles of contributors. Open Library has series
+too, and needs no account, so it could be added for books that Hardcover doesn't have.
 
-- The key comes from the book's identifiers, so this happens before any metadata
-  changes. Changing an identifier first would break the fonts for good.
-- For IDPF's method, it is the identifier marked as unique, without white space.
-  For Adobe's, it is the UUID, which may be a different identifier: one with the
-  scheme `UUID`, or starting with `urn:uuid:`. If the one needed is missing or
-  isn't valid, the import fails and says so.
-- Each restored font must start with a valid font signature. Otherwise the import
-  fails.
-- The font's entry is removed from `META-INF/encryption.xml`, and so is the file
-  once it has no entries left.
-- Any other kind of entry means that the book is protected. The import fails and
-  says so plainly, since Jeeves doesn't remove DRM.
+- It needs the user's own token, from `HARDCOVER_TOKEN`. The token is never in
+  `library.toml`, the cache, or an error.
+- A book is looked up by its ISBN, and otherwise searched for by title and author. Kobo
+  often gives the ISBN of the printed book, so a match says which book it is, but not which
+  edition.
+- An entry is a series, `hardcover:series/ID`, whose parts are its books. For a book without
+  one it is the book, `hardcover:book/ID`. A file's `metadata_id` is the book's ID in both
+  cases, so books are still found when a series is renumbered, or when `update --metadata`
+  moves a book to a series that it has become part of.
 
-**Metadata.** Whatever is outside the schema is removed, except what the EPUB format
-requires.
+### Adding books
 
-**What works today.** Jeeves reads an EPUB's metadata, hashes its content, and shows
-what `fix --dry-run` would change. The schema has the title, author, series, series
-index, date, publisher, language, and description. Nothing is written yet, and books
-can't be imported or updated.
+`import` adds to an item that exists if its `metadata` is the entry that the new books
+belong to. Otherwise a folder that exists is an error, as before. Comics and seasons will
+need the same.
 
-**To decide before building the rest:**
+- **Keys:** `b01`, `b02`, and so on, in the order that books are added. A new book gets the
+  one after the highest. They don't come from the series index, which can be corrected,
+  missing, or the same for two books.
+- **The rest of the item stays as it is.** The item has to be up to date first, and otherwise
+  the error says to run `fix`. Only entries for the new books are added to the lockfile. If
+  the series itself has changed at the metadata source, the review mentions `update`.
+- **A book that is already there is an error**, by its [ID](#file-ids), `metadata_id`, or content
+  hash.
+- **Order:** the item's guard is held. New books are finished and checked in the item's
+  staging folder, then moved to their names, which never replaces a file. Then the lockfile
+  is saved, then the overrides.
+- **After a crash** before the lockfile is saved, the new books are unmanaged files beside the
+  old lockfile, and the item is still valid. Running the same `import` again takes a file at
+  the right name if it has the right hash and metadata.
 
-- **Source.** Import starts with the metadata in the EPUB. Which online source comes
-  next, if any?
-- **Fields.** Are subtitles, ISBNs and other identifiers, translators and other
-  contributors, or more than one series needed? Are there names for sorting, and are
-  they written to the file?
-- **Tidy-up rules.** What does `fix` correct, and how do EPUB 2 and EPUB 3 differ in
-  what they require and what readers use?
-- **Names.** The default is `Author/Title/Title.epub`. Is the series part of the
-  path? How are two editions of one title kept apart?
-- **Covers.** Are they replaced, resized, and shown in the review, as for music?
-- **Matching.** What makes an imported book the same as one in the library?
-- **`sync`.** Plain copies come first. Is converting to KEPUB for a Kobo needed soon?
-- **Real Kobo books.** The list under KEPUB needs a check against a few without DRM.
-  Tests still use generated books only.
+### Syncing books
+
+Plain copies need nothing from the kind but a content hash and `Writer`. `convert = "kepub"`
+makes KEPUBs with `kepubify`, named `.kepub.epub`.
+
+KOReader keeps reading progress in a `.sdr` folder beside a book by default, named after the
+file. So a corrected title or series index that renames a book can lose the progress. `sync`
+has to move that folder too, or say so in the review.
+
+### Still to decide
+
+- **No entry at Hardcover:** how is such a book added to a series that has one? Every file has
+  to match a part of the entry so far.
+- **Joining items:** a book that was alone can get a sequel, which is then imported as a series
+  of its own. How do the two become one item?
+- **Highlights:** do Kobo's highlights and reading positions survive a KEPUB that was made again?
+- **Editions:** which edition do the publisher and language come from, if the ISBN is of another?
 
 ## Code
 
@@ -924,6 +1130,7 @@ One Go binary, built without CGO.
 cmd/jeeves/         command line
 internal/core/      items, diff, review screen, names, safe writes, sync
 internal/picture/   reading and scaling covers, for any kind
+internal/fetch/     requests to metadata sources, with limits and a cache (later)
 internal/kinds/
   music/
   books/
@@ -1222,11 +1429,20 @@ The first five are done.
 4. **Cover art, ReplayGain, compression, and conversion** on import.
 5. **`sync`**, converting to MP3, and filling a player with a part of the result.
    This completes the MVP.
-6. **Books**, once the questions under [Books](#books) are settled: safe writes and
-   `fix`, then `import` of plain EPUBs, restoring obfuscated fonts, turning KEPUBs
-   into plain EPUBs, and `sync`. An online source comes last. Done when a book can go
-   from a download to a settled item, and on to a device.
-7. **Later:** `--json`, comics, video, and a web app.
+6. **File IDs**, as described under [File IDs](#file-ids), in core only. The tests use their own
+   kind.
+7. **Books**, as described under [Books](#books):
+   1. Read and hash: a series as the item, the new fields, and the tidy-up rules.
+   2. Write: `fix` and `edit`, for EPUB 2 and 3.
+   3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
+      fonts, and turning KEPUBs into plain EPUBs.
+   4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
+      to them.
+   5. Adding books to a series.
+   6. `sync`, with plain copies and then KEPUBs.
+
+   Done when a book can go from a download to a settled item, and on to a device.
+8. **Later:** `--json`, comics, video, and a web app.
 
 ## Working on this
 
@@ -1266,15 +1482,20 @@ that needs it. It has Go with its linter and formatters, the programs that Jeeve
 | One plain item type | Core only needs named fields | Generics throughout core |
 | One comparison | Less to learn and maintain | Separate tag, art, gain, and rename stages |
 | Plain EPUB as the archive format for books | Works in any reader, and a KEPUB can be made from it again | Archiving KEPUBs as they are |
+| IDs in files confirm a file, but don't find it | A name is predictable, and an edited file is still known | Searching a folder for an ID |
+| A series of books is an item | Folders are natural to browse, and it works like an album | A folder for each book |
+| Responses are cached for `import`, but not for `update` | Limits are low, but `update` is how corrections arrive | Caching everything for a fixed time |
 | Jinja | Widely known, and easy to read in a path | `text/template`, expr, a custom format |
 
 ## Open questions
 
 None of these affect the MVP.
 
-- **Books.** The questions are listed under [Books](#books).
+- **Books.** The questions are listed under [Still to decide](#still-to-decide).
 - **Comics.** Deferred. A series can be a folder of several files, and a
   collected edition a folder with one.
-- **Adding files.** How does an existing item gain a new comic volume or
+- **Adding files.** Does [adding books](#adding-books) work as it is for a new comic volume or
   episode?
+- **Replacing files.** How does a better rip or a new edition take the place of a file, and keep
+  its key and overrides?
 - **Shared values.** Seasons of one show would each repeat its overrides.
