@@ -108,6 +108,14 @@ func (l *Library) ReadInput(folder string) (*Input, error) {
 			return nil, err
 		}
 	}
+	name, found, err := l.managed(input.files)
+	if err != nil {
+		return nil, err
+	}
+	if found != "" {
+		return nil, invalid(input.path(name),
+			errors.New("already in the library: "+found))
+	}
 	return input, nil
 }
 

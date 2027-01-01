@@ -106,6 +106,9 @@ func (l *Library) look(
 			out.fingerprint = data.identity().syncFingerprint()
 			return diskTouched, out, nil
 		}
+		if err == nil && l.Kind.Schema().sameID(data.Fields, file.fields) {
+			return diskEdited, out, nil
+		}
 	} else if content, err := os.ReadFile(path); err == nil &&
 		NewData(content, "").Hash == file.hash {
 		return diskTouched, out, nil
@@ -192,7 +195,7 @@ func (s *Sync) wantedSteps(
 				return nil, nil, err
 			}
 		}
-		p := step{file: i, name: file.name}
+		p := step{file: i, name: file.name, edited: state == diskEdited}
 		oldFingerprint := was.sourceFingerprint
 		if oldFingerprint == "" {
 			oldFingerprint = string(was.source)

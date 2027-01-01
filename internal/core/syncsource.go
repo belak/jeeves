@@ -32,6 +32,7 @@ func (l *Library) openSource(
 			"is a %s library, not a %s one", source.kindName, l.kindName))
 	}
 	source.Progress = l.Progress
+	source.readOnly = true
 	return source, nil
 }
 

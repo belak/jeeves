@@ -27,6 +27,9 @@ func Render(
 	for _, change := range changes {
 		e := newEntry(change)
 		def := schema.Field(e.name)
+		if def != nil && def.Role == RoleID {
+			e.before, e.after = nil, []string{"added"}
+		}
 		// A field that holds one value loses the others of several, but not
 		// copies of the same one.
 		several := len(slices.Compact(slices.Clone(e.before))) > 1
@@ -172,6 +175,9 @@ func newEntry(change Change) entry {
 		return entry{files(c.File), c.Name, lines(c.Value), nil}
 	case Add:
 		return entry{nil, c.Name, nil, lines(c.Data)}
+	case Edited:
+		return entry{files(c.File), "content", nil,
+			[]string{"edited outside jeeves"}}
 	case Rename:
 		name := "folder"
 		if c.File != "" {

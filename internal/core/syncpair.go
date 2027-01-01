@@ -115,7 +115,12 @@ func (s *Sync) pair(
 		gone, unchosen = hold(gone, could), hold(unchosen, could)
 	}
 
-	pairByContent(gone, fresh)
+	s.library.Kind.Schema().pairByID(gone, fresh)
+	paired := func(one *syncItem) bool { return one.m != nil }
+	pairByContent(slices.DeleteFunc(slices.Clone(gone), func(m *manifest) bool {
+		return slices.ContainsFunc(fresh,
+			func(one *syncItem) bool { return one.m == m })
+	}), slices.DeleteFunc(slices.Clone(fresh), paired))
 	for _, one := range items {
 		gone = slices.DeleteFunc(gone, func(m *manifest) bool {
 			return m == one.m

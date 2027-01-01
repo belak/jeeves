@@ -33,10 +33,18 @@ type Rename struct {
 	From, To string
 }
 
+// Edited is a file whose content was changed by something else. Only the
+// lockfile changes.
+type Edited struct {
+	File          FileKey
+	Before, After ContentHash
+}
+
 func (Set) isChange()    {}
 func (Drop) isChange()   {}
 func (Add) isChange()    {}
 func (Rename) isChange() {}
+func (Edited) isChange() {}
 
 // diff compares two states of an item, whose files are in the same order.
 func diff(schema *Schema, current, desired *Item) []Change {

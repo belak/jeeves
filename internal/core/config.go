@@ -39,7 +39,9 @@ type Library struct {
 
 	// Synced is nil unless the library is synced from another one.
 	Synced *Synced
-	target *Target // settings of a synced library
+	// readOnly is set for the library that another one is synced from.
+	readOnly bool
+	target   *Target // settings of a synced library
 
 	// Progress is told about slow work as it starts, if set. It can be called
 	// from several goroutines.
@@ -258,7 +260,7 @@ func parseLock(
 }
 
 func lockFields(s section, schema *Schema, skip ...string) (Fields, error) {
-	fields, err := s.fields(schema, []Role{RoleStored, RoleSource}, skip...)
+	fields, err := s.fields(schema, []Role{RoleStored, RoleSource, RoleID}, skip...)
 	maps.DeleteFunc(fields, func(_ string, v Value) bool { return isEmpty(v) })
 	return fields, err
 }

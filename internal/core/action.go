@@ -13,6 +13,8 @@ const (
 	diskTouched
 	// diskOther has other content.
 	diskOther
+	// diskEdited has other content, but the ID of the recorded file.
+	diskEdited
 )
 
 // situation is what is known of one file.
@@ -48,7 +50,7 @@ func decide(s situation) action {
 		return removeFile
 	case !s.wanted:
 		return keepFile
-	case !present || s.remade:
+	case !present || s.remade || s.disk == diskEdited:
 		return makeFile
 	case s.differs:
 		return retagFile

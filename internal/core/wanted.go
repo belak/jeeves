@@ -158,7 +158,7 @@ func (l *Library) wantedFromManifest(
 				state = diskOther
 			}
 		}
-		if state == diskOther {
+		if state == diskOther || state == diskEdited {
 			changed = append(changed, file.name)
 			continue
 		}

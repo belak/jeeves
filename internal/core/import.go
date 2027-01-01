@@ -237,6 +237,9 @@ func (d *Draft) add(file int, key FileKey, id string, fields Fields) {
 	if id != "" {
 		table["metadata_id"] = id
 	}
+	if name := d.library.Kind.Schema().idField(); name != "" {
+		table[name] = newID()
+	}
 	d.lock.files = append(d.lock.files, lockEntry{key, table})
 	d.order = append(d.order, file)
 	d.formats = append(d.formats, format)
@@ -405,7 +408,8 @@ func (d *Draft) Plan() (*Import, error) {
 	if err != nil {
 		return nil, err
 	}
-	changes := diff(schema, &current, &desired)
+	// Every new file gets an ID, so the review doesn't say so.
+	changes := schema.withoutIDs(diff(schema, &current, &desired))
 	// A file that is left out and added as it was isn't a change.
 	for _, file := range added.LeftOut {
 		if !holdsFile(added.Files, file) {

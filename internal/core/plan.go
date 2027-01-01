@@ -94,7 +94,7 @@ type foundFile struct {
 	key  FileKey
 	path string
 	stat fileStat
-	hash ContentHash // the lockfile's
+	hash ContentHash // the lockfile's, unless the file was edited
 	slow bool        // whether the hash is worth caching
 	// recalled is set if the hash came from the cache.
 	recalled bool
@@ -154,7 +154,7 @@ func (l *Library) planWith(
 		}
 		use = *after
 	}
-	locked, _, err := l.parseLock(item, use.lock)
+	locked, raw, err := l.parseLock(item, use.lock)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +166,20 @@ func (l *Library) planWith(
 	current, files, others, err := l.read(locked)
 	if err != nil {
 		return nil, err
+	}
+	saved := locked.hashes
+	if after != nil {
+		onDisk, _, err := l.parseLock(item, read.lock)
+		if err != nil {
+			return nil, err
+		}
+		saved = onDisk.hashes
+	}
+	if text := l.renew(locked, raw, files); text != nil {
+		if err := checkPlain(folder); err != nil {
+			return nil, err
+		}
+		after = &texts{lock: text, overrides: use.overrides}
 	}
 	desired, err := l.desired(locked.item, overridden)
 	if err != nil {
@@ -194,7 +208,8 @@ func (l *Library) planWith(
 		return nil, err
 	}
 
-	changes := diff(schema, &current, &desired)
+	changes := append(diff(schema, &current, &desired),
+		editedFiles(saved, files)...)
 	for _, file := range completion.Files {
 		changes = append(changes, Add(file))
 	}
@@ -282,9 +297,14 @@ func (l *Library) read(
 				calculated = true
 			}
 		}
-		files = append(files, foundFile{
-			file.Key, paths[i], stat, expected, slow, recalled, data.identity()})
+		hash := expected
 		if data.HashType != HashUnstable && data.Hash != expected {
+			hash = data.Hash
+		}
+		files = append(files, foundFile{
+			file.Key, paths[i], stat, hash, slow, recalled, data.identity()})
+		if hash != expected &&
+			!l.Kind.Schema().sameID(data.Fields, file.Fields) {
 			return Item{}, nil, nil, &WrongContentError{
 				Path:     filepath.Join(item.Path, file.Name),
 				Key:      file.Key,
@@ -334,6 +354,7 @@ func list(folder string) (map[string]string, error) {
 // resolve applies the tidy-up rules and overrides to the metadata source's
 // values. It also returns the values after the rules alone.
 func (l *Library) resolve(item Item, o overrides) (Item, Item, error) {
+	ids := l.Kind.Schema().ids(item)
 	normalizer, ok := l.Kind.(Normalizer)
 	if ok {
 		var err error
@@ -350,6 +371,7 @@ func (l *Library) resolve(item Item, o overrides) (Item, Item, error) {
 		// Derive can raise the source's values, but not the user's.
 		overrideFields(&item, o)
 	}
+	l.Kind.Schema().keepIDs(&item, ids)
 	return source, item, nil
 }
 

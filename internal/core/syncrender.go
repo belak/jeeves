@@ -67,6 +67,8 @@ func (p step) what(one *syncItem) (verb, renamed string) {
 		return "change tags", renamed
 	case p.act != makeFile:
 		return "", renamed
+	case p.edited:
+		return "replace, since it was edited here", ""
 	case p.file >= len(one.w.files) && p.old != nil:
 		return "replace " + p.name, ""
 	case p.file >= len(one.w.files):
@@ -96,6 +98,7 @@ func (s *Sync) describe(one *syncItem) string {
 		parts = append(parts, "move to "+one.to)
 	}
 	for _, c := range [][2]string{
+		{"replace, since it was edited here", "replace %s edited here"},
 		{"convert", "convert %s to " + s.library.Synced.Convert},
 		{"copy", "copy %s"}, {"change tags", "change tags of %s"},
 		{"rename", "rename %s"}, {"remove", "remove %s"},

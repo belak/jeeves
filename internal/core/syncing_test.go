@@ -191,7 +191,8 @@ func (s *shelves) sync() string {
 
 // at is the same synced library in another folder.
 func (s *shelves) at(t *testing.T, dst string) *shelves {
-	return &shelves{t: t, kind: &notes{}, src: s.src, dst: dst, own: s.own}
+	return &shelves{t: t, kind: &notes{ids: s.kind.ids}, src: s.src,
+		dst: dst, own: s.own}
 }
 
 // everythingAtOnce is a change with a bit of everything.

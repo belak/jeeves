@@ -54,8 +54,10 @@ func compile(source string, schema *Schema, folder bool) (*template, error) {
 	slices.Sort(c.fields)
 	for _, name := range c.fields {
 		def := schema.Field(name)
-		// Source fields aren't in files, and measured ones come too late.
-		if def == nil || def.Role == RoleSource || def.Role == RoleMeasured {
+		// Source fields aren't in files, measured ones come too late, and
+		// IDs are never a name.
+		if def == nil || def.Role == RoleSource ||
+			def.Role == RoleMeasured || def.Role == RoleID {
 			return nil, fmt.Errorf("unknown field: %s", name)
 		}
 		if folder && def.Scope != ScopeItem {

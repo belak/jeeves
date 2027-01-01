@@ -47,6 +47,7 @@ type step struct {
 	old    *onDisk // nil if there is none
 	name   string  // the new one
 	rename bool
+	edited bool // whether old was edited here
 }
 
 // itemError is an error about the item in one of these folders.

@@ -22,6 +22,7 @@ type shelf struct {
 	t    *testing.T
 	root string
 	book string
+	ids  bool // whether files hold IDs
 }
 
 // newShelf has the book X in the folder in/x, which isn't where it belongs.
@@ -47,8 +48,8 @@ func settledShelf(t *testing.T) *shelf {
 	return s
 }
 
-func (*shelf) kinds() map[string]core.Kind {
-	return map[string]core.Kind{"notes": &notes{}}
+func (s *shelf) kinds() map[string]core.Kind {
+	return map[string]core.Kind{"notes": &notes{ids: s.ids}}
 }
 
 // path is that of a file in the book.

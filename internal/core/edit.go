@@ -189,7 +189,7 @@ func appendLine(
 ) []string {
 	shown := func(v Value) string { return tomlValue(tomlAny(v)) }
 	switch {
-	case def.Role == RoleSource:
+	case def.Role == RoleSource || def.Role == RoleID:
 		return lines
 	case def.Role != RoleStored:
 		if now == nil {

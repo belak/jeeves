@@ -28,6 +28,10 @@ func TestDecide(t *testing.T) {
 			situation{known: true, disk: diskTouched, differs: true}, removeFile},
 		"other audio, and gone from the source": {
 			situation{known: true, disk: diskOther}, changedFile},
+		"edited copy": {
+			situation{wanted: true, known: true, disk: diskEdited}, makeFile},
+		"edited copy, and gone from the source": {
+			situation{known: true, disk: diskEdited}, removeFile},
 		"gone everywhere": {situation{known: true}, keepFile},
 	} {
 		assert.Equal(t, c.want, decide(c.situation), name)

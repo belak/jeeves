@@ -85,6 +85,9 @@ func (l *Library) Update(item, id string) (*Update, error) {
 		if part.ID != "" {
 			table["metadata_id"] = part.ID
 		}
+		if name := l.Kind.Schema().idField(); file.table[name] != nil {
+			table[name] = file.table[name]
+		}
 		new.files = append(new.files, lockEntry{file.key, table})
 	}
 	// Compared as they read back.

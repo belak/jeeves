@@ -227,12 +227,16 @@ const (
 	RoleMeasured
 	// RoleNameOnly is calculated, and only seen by templates.
 	RoleNameOnly
+	// RoleID is an ID that Jeeves gives a file. It is in the lockfile and the
+	// file, and can't be overridden. A kind has at most one such field, which
+	// belongs to a file.
+	RoleID
 )
 
 // InFiles says whether files hold this field, so that it can be compared.
 func (f FieldDef) InFiles() bool {
 	return f.Role == RoleStored || f.Role == RoleDerived ||
-		f.Role == RoleMeasured
+		f.Role == RoleMeasured || f.Role == RoleID
 }
 
 // Field returns the field with this name, or nil.

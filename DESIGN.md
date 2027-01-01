@@ -239,15 +239,16 @@ overrides from the files' tags. *(proposed)*
 
 ### File IDs
 
-*(later)* A hash can't tell an edited file from the wrong one. So a kind can have its files hold
-an ID too, which is random, made by Jeeves, and the same as the `id` of the file in the lockfile:
+A hash can't tell an edited file from the wrong one. So a kind can have its files hold an ID too,
+which is random, made by Jeeves, and the same as the one of the file in the lockfile. The kind
+declares a field for it with a role of its own, here `id`:
 
 ```toml
 [file.'b01']
 name = '01 - The Colour of Magic.epub'
-id = '0b9f6c1e-...'
 hash = 'epub-text-sha256:91ac...'
 metadata_id = '5678'
+id = '0b9f6c1e-...'
 ```
 
 The key stays what overrides use, and `name` is still the only way that a file is found. The ID
@@ -263,9 +264,8 @@ and the hash then say whether it is the right one:
 The hash is always checked, since an ID says where a file came from, and not that it is whole.
 
 - **Files without one:** `import` gives each file an ID. If the lockfile has none, `fix` makes
-  one, but only for a file whose hash is right. The review says `add ID`, without the value, since
-  it is made after approval. It is saved in the lockfile before it is written to the file, so that
-  `fix` can finish after a crash.
+  one, but only for a file whose hash is right. The review says `added`, without the value. The
+  lockfile is saved before the file is written, so that `fix` can finish after a crash.
 - **Input that has one** is a copy of a file that Jeeves manages. It is an error if this library
   has that file, and otherwise gets a new ID.
 - **Synced libraries:** a copy has the ID of its source, and so does its entry in the manifest.
@@ -274,7 +274,8 @@ The hash is always checked, since an ID says where a file came from, and not tha
   hash. A copy with the right ID and other content was edited there, so it is replaced, and the
   review names it. One with neither is an error, as before.
 
-Only books will use this. The hash of music covers nothing but the audio, so retagging doesn't
+No kind uses this yet, and only books will. The hash of music covers nothing but the audio, so
+retagging doesn't
 change it, and an ID would add little. A kind without IDs works as if all of them were missing.
 
 ### overrides.toml
@@ -477,7 +478,7 @@ discs, is shown as calculated.
   overrides.
 - Input that is in a synced library, or that holds one, is refused, so that a
   converted file never replaces an original. So is a `--cover` file in one. A file
-  copied out of one can't be recognized, unless it has an [ID](#file-ids) *(later)*.
+  copied out of one can't be recognized, unless it has an [ID](#file-ids).
 
 The `--metadata` and `--yes` behavior is *(proposed)*.
 
@@ -589,10 +590,12 @@ What happens to each file:
 | Its fields or pictures differ | gets new tags, without encoding |
 | Only its name differs | renamed |
 | It is gone from the source, or no longer chosen by `include` and `exclude` | removed |
+| It was edited here, but has its [ID](#file-ids) | copied or converted again, and the review says so |
 | Its size or time isn't the recorded one | read, to see which of these it needs |
 
 An item is the same one as before if it is from the same folder of the source. If
-that folder is gone, it is the one with exactly the same audio, so renaming an
+that folder is gone, it is the one whose files have the same IDs, or else exactly
+the same audio, so renaming an
 album in the archive doesn't encode it again. If more than one fits, or its new
 folder is taken, it is made again instead.
 
@@ -1234,6 +1237,7 @@ display text. One renderer draws them for every command.
 - **Drop:** a tag or picture outside the schema, which has no field to set.
 - **Add:** a file added to the item's folder. It never replaces one that is there.
 - **Rename:** a file, or the item's folder.
+- **Edited:** a file that has its [ID](#file-ids), but other content. Only the lockfile changes.
 
 Match quality, such as track lengths against the release, is evidence. It is shown
 beside the changes but isn't one. So are the covers that weren't chosen.
@@ -1421,7 +1425,7 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 
 Each milestone is usable or testable by itself. Stop after each one for review.
 
-The first five are done.
+The first six are done.
 
 1. **Compare, without writing**, for one album and one EPUB.
 2. **`init`, `status`, and `fix` for music**, with safe writes.

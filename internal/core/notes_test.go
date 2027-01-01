@@ -22,6 +22,7 @@ import (
 type notes struct {
 	conversions atomic.Int64
 	broken      bool   // whether converting fails
+	ids         bool   // whether files hold IDs
 	midway      func() // runs while a conversion is half done
 	reading     func() // runs before a note is read
 }
@@ -34,8 +35,8 @@ var (
 	_ core.Normalizer = &notes{}
 )
 
-func (*notes) Schema() *core.Schema {
-	return &core.Schema{Fields: []core.FieldDef{
+func (n *notes) Schema() *core.Schema {
+	schema := &core.Schema{Fields: []core.FieldDef{
 		{Name: "shelf", Required: true},
 		{Name: "book", Required: true},
 		{Name: "genre"},
@@ -48,6 +49,11 @@ func (*notes) Schema() *core.Schema {
 	}, Settings: []core.Setting{
 		{Name: "titles", Choices: []string{"kept", "upper"}},
 	}}
+	if n.ids {
+		schema.Fields = append(schema.Fields, core.FieldDef{
+			Name: "id", Scope: core.ScopeFile, Role: core.RoleID})
+	}
+	return schema
 }
 
 func (*notes) Normalize(
@@ -121,7 +127,7 @@ func (n *notes) Read(path string) (core.FileData, error) {
 	out := core.FileData{Fields: core.Fields{}, Hash: core.NewData(body, "").Hash}
 	for line := range strings.Lines(string(head)) {
 		name, value, _ := strings.Cut(strings.TrimSpace(line), ": ")
-		if def := (&notes{}).Schema().Field(name); def != nil {
+		if def := n.Schema().Field(name); def != nil {
 			if out.Fields[name], err = parsed(def, value); err != nil {
 				return core.FileData{}, err
 			}

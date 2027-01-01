@@ -199,7 +199,7 @@ func TestARemovalThatFailsSaysWhatIsGone(t *testing.T) {
 // A new library has all of its library.toml, or none and can be made again.
 func TestInitLeavesNoPartialLibrary(t *testing.T) {
 	config := ".jeeves/library.toml"
-	kinds := (*shelf)(nil).kinds()
+	kinds := (&shelf{}).kinds()
 	check := func(root string) {
 		t.Helper()
 		content, err := os.ReadFile(filepath.Join(root, config))
