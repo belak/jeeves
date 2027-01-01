@@ -3,5 +3,5 @@ kind = "books"
 
 [names]
 # One template per folder level, then the file name.
-path = ["{{ author | join(', ') }}", "{{ title }}"]
-file = "{{ title }}"
+path = ["{{ series_author }}", "{{ series_or_title }}"]
+file = "{% if series and position %}{{ position }} - {% endif %}{{ title }}"

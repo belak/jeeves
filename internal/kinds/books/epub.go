@@ -3,6 +3,7 @@ package books
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -17,41 +18,77 @@ import (
 // malicious.
 const maxXMLBytes = 16 << 20
 
-func readEPUB(path string) (book, error) {
-	archive, err := zip.OpenReader(path)
-	if err != nil {
-		return book{}, err
-	}
-	defer func() { _ = archive.Close() }()
-
-	container, err := readXML(&archive.Reader, "META-INF/container.xml")
-	if err != nil {
-		return book{}, err
-	}
-	// The package document holds the metadata.
-	i := slices.IndexFunc(container, func(e element) bool {
-		return e.name == "rootfile"
-	})
-	if i < 0 || container[i].attr("full-path") == "" {
-		return book{}, errors.New("container.xml names no package document")
-	}
-	elements, err := readXML(&archive.Reader, container[i].attr("full-path"))
-	if err != nil {
-		return book{}, err
-	}
-	return fromElements(elements), nil
+// book is an open EPUB.
+type book struct {
+	archive *zip.ReadCloser
+	// path is where the package document is in the archive.
+	path     string
+	document document
 }
 
-func readXML(archive *zip.Reader, name string) ([]element, error) {
-	i := slices.IndexFunc(archive.File, func(f *zip.File) bool {
+func (b *book) close() { _ = b.archive.Close() }
+
+func openEPUB(path string) (*book, error) {
+	archive, err := zip.OpenReader(path)
+	if err != nil {
+		return nil, err
+	}
+	out := &book{archive: archive}
+	if err := out.readDocument(); err != nil {
+		out.close()
+		return nil, err
+	}
+	return out, nil
+}
+
+func (b *book) readDocument() error {
+	const container = "META-INF/container.xml"
+	data, err := b.read(container)
+	if err != nil {
+		return err
+	}
+	decoder := newDecoder(data)
+	for b.path == "" {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return errors.New("container.xml names no package document")
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", container, err)
+		}
+		if t, ok := token.(xml.StartElement); ok && t.Name.Local == "rootfile" {
+			b.path = attr(t.Attr, "full-path")
+		}
+	}
+	if data, err = b.read(b.path); err != nil {
+		return err
+	}
+	if b.document, err = parseDocument(data); err != nil {
+		return fmt.Errorf("%s: %w", b.path, err)
+	}
+	return nil
+}
+
+// open opens a file of the archive.
+func (b *book) open(name string) (io.ReadCloser, error) {
+	i := slices.IndexFunc(b.archive.File, func(f *zip.File) bool {
 		return f.Name == name
 	})
 	if i < 0 {
 		return nil, fmt.Errorf("%s: not found", name)
 	}
-	file, err := archive.File[i].Open()
+	file, err := b.archive.File[i].Open()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return file, nil
+}
+
+// read reads an XML file of the archive.
+func (b *book) read(name string) ([]byte, error) {
+	file, err := b.open(name)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxXMLBytes+1))
@@ -61,62 +98,16 @@ func readXML(archive *zip.Reader, name string) ([]element, error) {
 	if len(data) > maxXMLBytes {
 		return nil, fmt.Errorf("%s: too large", name)
 	}
-	elements, err := parseElements(data)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	return elements, nil
+	return data, nil
 }
 
-// element is an XML element, with names stripped of their namespace.
-type element struct {
-	name  string
-	attrs []xml.Attr
-	text  string
-}
-
-func (e element) attr(name string) string {
-	for _, attr := range e.attrs {
-		if attr.Name.Local == name && attr.Name.Space != "xmlns" {
-			return attr.Value
-		}
-	}
-	return ""
-}
-
-// words is the text with runs of white space collapsed.
-func (e element) words() string {
-	return strings.Join(strings.Fields(e.text), " ")
-}
-
-// parseElements lists every element in the order they end.
-func parseElements(data []byte) ([]element, error) {
+func newDecoder(data []byte) *xml.Decoder {
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.CharsetReader = charsetReader
-	var open, done []element
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return done, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		switch t := token.(type) {
-		case xml.StartElement:
-			attrs := slices.Clone(t.Attr)
-			open = append(open, element{name: t.Name.Local, attrs: attrs})
-		case xml.EndElement:
-			// The decoder has checked that the tags match.
-			done = append(done, open[len(open)-1])
-			open = open[:len(open)-1]
-		case xml.CharData:
-			if len(open) > 0 {
-				open[len(open)-1].text += string(t)
-			}
-		}
-	}
+	// Chapters can use these without declaring them.
+	decoder.Entity = xml.HTMLEntity
+	return decoder
 }
 
 // charsetReader decodes a document that declares an encoding other than UTF-8.
@@ -128,73 +119,128 @@ func charsetReader(name string, input io.Reader) (io.Reader, error) {
 	return encoding.NewDecoder().Reader(input), nil
 }
 
-func fromElements(elements []element) book {
-	find := func(match func(element) bool) element {
-		i := slices.IndexFunc(elements, match)
-		if i < 0 {
-			return element{}
+// attr returns an attribute by its name without its namespace, or "".
+func attr(attrs []xml.Attr, name string) string {
+	for _, attr := range attrs {
+		if attr.Name.Local == name && attr.Name.Space != "xmlns" {
+			return attr.Value
 		}
-		return elements[i]
 	}
-	first := func(name string) string {
-		return find(func(e element) bool {
-			return e.name == name && e.words() != ""
-		}).words()
-	}
-	// EPUB 3 writes <meta property="...">, and says more about an element
-	// with <meta refines="#id" ...>. An id of "" means one that refines none.
-	property := func(name, id string) element {
-		refines := ""
-		if id != "" {
-			refines = "#" + id
-		}
-		return find(func(e element) bool {
-			return e.name == "meta" && e.attr("property") == name &&
-				e.attr("refines") == refines
-		})
-	}
-	// calibre, and most EPUB 2 files, write <meta name="..." content="...">.
-	named := func(name string) string {
-		return find(func(e element) bool {
-			return e.name == "meta" && e.attr("name") == name
-		}).attr("content")
-	}
+	return ""
+}
 
-	var authors []string
-	for _, e := range elements {
-		if e.name != "creator" || e.words() == "" {
-			continue
-		}
-		role := e.attr("role")
-		if id := e.attr("id"); role == "" && id != "" {
-			role = property("role", id).words()
-		}
-		if role == "" || role == "aut" {
-			authors = append(authors, e.words())
-		}
-	}
+// document is what a package document says.
+type document struct {
+	unique   string // the id of the unique identifier
+	metadata []element
+	items    []manifestItem
+	spine    []string // the ids of items, in reading order
+	// rest is a checksum of everything outside the metadata.
+	rest [sha256.Size]byte
+}
 
-	series, position := named("calibre:series"), named("calibre:series_index")
-	collection := property("belongs-to-collection", "")
-	if words := collection.words(); words != "" {
-		series = words
-	}
-	if id := collection.attr("id"); id != "" {
-		if words := property("group-position", id).words(); words != "" {
-			position = words
+type manifestItem struct{ id, href, mediaType string }
+
+// element is a child of the metadata, with the text of all that is in it.
+type element struct {
+	xml.Name
+	attrs []xml.Attr
+	text  string
+}
+
+func (e element) attr(name string) string { return attr(e.attrs, name) }
+
+// words is the text with runs of white space collapsed.
+func (e element) words() string {
+	return strings.Join(strings.Fields(e.text), " ")
+}
+
+func parseDocument(data []byte) (document, error) {
+	var out document
+	rest := sha256.New()
+	decoder := newDecoder(data)
+	// metadata is the depth of the innermost element that holds metadata, and
+	// child that of the one being read, or 0.
+	depth, metadata, child := 0, 0, 0
+	found := false
+	var text strings.Builder
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return document{}, err
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			depth++
+			name := t.Name.Local
+			switch {
+			case depth == 1:
+				found = name == "package"
+				out.unique = attr(t.Attr, "unique-identifier")
+			case depth == 2 && name == "metadata":
+				metadata = depth
+				continue
+			case child > 0:
+				continue
+			// Books from before EPUB 2 was settled have these in between.
+			case metadata > 0 && (name == "dc-metadata" || name == "x-metadata"):
+				metadata = depth
+				continue
+			case metadata > 0:
+				child = depth
+				text.Reset()
+				out.metadata = append(out.metadata,
+					element{Name: t.Name, attrs: slices.Clone(t.Attr)})
+				continue
+			case name == "item":
+				out.items = append(out.items, manifestItem{attr(t.Attr, "id"),
+					attr(t.Attr, "href"), attr(t.Attr, "media-type")})
+			case name == "itemref":
+				out.spine = append(out.spine, attr(t.Attr, "idref"))
+			}
+			fmt.Fprintf(rest, "<%q %q\n", t.Name.Space, name)
+			for _, a := range sortedAttrs(t.Attr) {
+				fmt.Fprintf(rest, "%q %q %q\n", a.Name.Space, a.Name.Local, a.Value)
+			}
+		case xml.EndElement:
+			switch {
+			case metadata == 0:
+				fmt.Fprint(rest, ">\n")
+			case depth == child:
+				out.metadata[len(out.metadata)-1].text = text.String()
+				child = 0
+			case depth == metadata && depth > 2:
+				metadata--
+			case depth == metadata:
+				metadata = 0
+			}
+			depth--
+		case xml.CharData:
+			if child > 0 {
+				text.Write(t)
+			} else if words := bytes.Fields(t); metadata == 0 && len(words) > 0 {
+				fmt.Fprintf(rest, "%q\n", words)
+			}
 		}
 	}
-	// Dates often carry a time, as in 1813-01-28T00:00:00+00:00.
-	date, _, _ := strings.Cut(first("date"), "T")
-
-	return book{
-		title:       first("title"),
-		authors:     authors,
-		series:      series,
-		seriesIndex: position,
-		date:        date,
-		publisher:   first("publisher"),
-		language:    first("language"),
-		description: first("description"),
+	if !found {
+		return document{}, errors.New("has no package")
 	}
+	rest.Sum(out.rest[:0])
+	return out, nil
+}
+
+// sortedAttrs leaves out the declarations of namespaces.
+func sortedAttrs(attrs []xml.Attr) []xml.Attr {
+	out := slices.DeleteFunc(slices.Clone(attrs), func(a xml.Attr) bool {
+		return a.Name.Space == "xmlns" || a.Name.Local == "xmlns"
+	})
+	slices.SortFunc(out, func(a, b xml.Attr) int {
+		return strings.Compare(a.Name.Space+" "+a.Name.Local,
+			b.Name.Space+" "+b.Name.Local)
+	})
+	return out
 }

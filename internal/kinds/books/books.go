@@ -1,11 +1,10 @@
-// Package books is the kind for books as EPUB files. They can only be read.
+// Package books is the kind for series of books as EPUB files. They can only
+// be read and compared.
 package books
 
 import (
 	_ "embed"
-	"errors"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/belak/jeeves/internal/core"
@@ -24,15 +23,28 @@ var (
 
 var schema = &core.Schema{
 	Fields: []core.FieldDef{
-		{Name: "title", Required: true},
-		{Name: "author", Type: core.TypeList},
 		{Name: "series"},
-		{Name: "series_index"},
-		{Name: "date", Type: core.TypeDate},
-		{Name: "year", Type: core.TypeInt, Role: core.RoleNameOnly},
-		{Name: "publisher"},
-		{Name: "language"},
-		{Name: "description"},
+		// Names the folder. The book's first author if there is no series.
+		{Name: "series_author", Role: core.RoleUnwritten, Required: true},
+		{Name: "series_or_title", Role: core.RoleNameOnly},
+		{Name: "title", Scope: core.ScopeFile, Required: true},
+		{Name: "subtitle", Scope: core.ScopeFile},
+		{Name: "author", Type: core.TypeList, Scope: core.ScopeShared},
+		// In the order of author, and as long.
+		{Name: "author_sort", Type: core.TypeList, Scope: core.ScopeShared,
+			Detail: true},
+		{Name: "translator", Type: core.TypeList, Scope: core.ScopeShared},
+		{Name: "series_index", Scope: core.ScopeFile},
+		// The series index so that names sort by it, such as 02.5.
+		{Name: "position", Scope: core.ScopeFile, Role: core.RoleNameOnly},
+		{Name: "isbn", Scope: core.ScopeFile},
+		{Name: "date", Type: core.TypeDate, Scope: core.ScopeFile},
+		{Name: "year", Type: core.TypeInt, Scope: core.ScopeFile,
+			Role: core.RoleNameOnly},
+		{Name: "publisher", Scope: core.ScopeShared},
+		{Name: "language", Scope: core.ScopeShared},
+		{Name: "description", Scope: core.ScopeFile},
+		{Name: "id", Scope: core.ScopeFile, Role: core.RoleID},
 	},
 }
 
@@ -47,39 +59,28 @@ func (Kind) IsMedia(name string) bool {
 	return strings.EqualFold(filepath.Ext(name), ".epub")
 }
 
-// Read reads an EPUB's metadata. Its hash says nothing about swaps yet.
+// Read reads an EPUB's metadata, and the checksums of everything else.
 func (Kind) Read(path string) (core.FileData, error) {
-	book, err := readEPUB(path)
+	book, err := openEPUB(path)
 	if err != nil {
 		return core.FileData{}, err
 	}
+	defer book.close()
+	fields, extra := readMetadata(book.document)
 	return core.FileData{
-		Fields:   book.fields(),
-		HashType: core.HashUnstable,
+		Fields:      fields,
+		Extra:       extra,
+		HashType:    core.HashSlow,
+		Fingerprint: book.fingerprint(),
 	}, nil
 }
 
-// Hash fails, since books have no content hash yet.
-func (Kind) Hash(string) (core.ContentHash, error) {
-	return "", errors.New("books can't be hashed yet")
-}
-
-// Normalize changes nothing, since books have no tidy-up rules yet.
-func (Kind) Normalize(
-	item core.Item, _ core.Settings,
-) (core.Item, []core.Warning, error) {
-	item.Fields = newBook(item.Fields).fields()
-	return item, nil, nil
-}
-
-// Derive fills in the year.
-func (Kind) Derive(item core.Item) core.Item {
-	date, ok := item.Fields["date"].(core.Text)
-	if !ok || len(date) < 4 {
-		return item
+// Hash returns the SHA-256 of the text of an EPUB.
+func (Kind) Hash(path string) (core.ContentHash, error) {
+	book, err := openEPUB(path)
+	if err != nil {
+		return "", err
 	}
-	if year, err := strconv.ParseInt(string(date[:4]), 10, 64); err == nil {
-		item.Fields["year"] = core.Int(year)
-	}
-	return item
+	defer book.close()
+	return book.hash()
 }

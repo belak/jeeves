@@ -217,12 +217,16 @@ recompressing changes it. If the encoder left it out, it is calculated. `mpeg-md
 turnip. Retagging doesn't change it either, so it can tell that two files were
 swapped. Other files use `sha256` of the whole file.
 
-Books will use `epub-text-sha256` *(later)*, the SHA-256 of the text of the chapters in
+Books use `epub-text-sha256`, the SHA-256 of the text of the chapters in
 reading order, without white space. Markup, styles, fonts, and images don't count, so cleaning
 up a book or replacing its cover doesn't change it, and neither does making a KEPUB. A book
-without any text uses its images. Everything but the metadata that Jeeves writes goes into the
-fingerprint instead, which only tells `sync` to make a copy again. It uses the checksums in the
-ZIP, so it is quick to read.
+without any text uses all of its images, in any order and with the cover. Chapters have to be
+valid XML, as EPUB requires, so a book with one that isn't is an error.
+
+Everything but the metadata that Jeeves writes goes into the fingerprint instead, which only
+tells `sync` to make a copy again. It uses the checksums in the ZIP, so it is quick to read.
+The package document is the exception, since it holds the metadata. It is read, and counts
+without its metadata, except for what [stays](#fields) because it changes how the book is shown.
 
 Other hashes, and that of a FLAC without an MD5, need the whole file, which is
 slow over a network, so they are only computed:
@@ -231,7 +235,7 @@ slow over a network, so they are only computed:
   from the copy
 - after Jeeves writes to the file
 - for files whose size or modified time differs from the cache: by `sync`, and
-  for MP3s and FLACs without an MD5 by `status` and `fix`
+  for MP3s, FLACs without an MD5, and books by `status` and `fix`
 
 An item with no entry in any metadata source uses `metadata = "none"` and gets
 its values from overrides. `import --keep-tags` makes one, and fills in its
@@ -960,9 +964,9 @@ Terry Pratchett/
 The cost is that what works on items works on whole series: `include` and `exclude` of
 `sync` can't pick single books, and a damaged book stops `fix` for its series.
 
-**What works today.** Jeeves reads an EPUB's metadata, and nothing else. Books have no
-content hash, aren't written, and can't be imported, updated, or synced. The code still
-treats each book as an item.
+**What works today.** Jeeves reads and hashes EPUBs, and `status` compares a series with its
+lockfile, including the tidy-up rules, names, and file IDs. Books can't be written, imported,
+updated, or synced yet, so a lockfile has to be made by hand.
 
 ### Having part of a series
 
@@ -973,34 +977,41 @@ series goes in the series' folder too, so nothing moves when the next one is add
 
 ### Fields
 
-Everything outside the schema is removed, as for music, and shown first.
+Everything outside the schema is removed, as for music, and shown first. When a whole element
+is removed, such as an illustrator, what EPUB 3 says about it goes too, and isn't listed.
 
 | Field | Describes | Notes |
 |---|---|---|
 | `series` | item | Empty for a book that isn't in one. Nothing is made up for the file |
-| `series_author` | item | Names the folder, and isn't in files. The book's first author if there is no series |
+| `series_author` | item | Names the folder, and isn't in files. Required, but is the book's first author if there is no series |
 | `title`, `subtitle` | book | |
-| `author`, `author_sort` | book | All authors. Editors if there are none, as for an anthology |
+| `author`, `author_sort` | book | All authors, in the same order. Editors if there are none, as for an anthology |
 | `translator` | book | |
-| `series_index` | book | Can be a fraction, such as `2.5`, or missing |
-| `isbn` | book | |
+| `series_index` | book | Can be a fraction, such as `2.5`, or missing. Dropped if there is no series |
+| `isbn` | book | Read from `dc:source` if no identifier has it, as in Kobo's files |
 | `date` | book | When the work was first published |
 | `publisher`, `language` | book | |
-| `description` | book | Only from the metadata source, since those in EPUBs are often marketing, or `None` |
+| `description` | book | Only from the metadata source, since those in EPUBs are often marketing, or `None`. One in a file is read, to compare it, but `import` won't take it |
 
-`series_author` needs a role that core doesn't have: it is in the lockfile, and can be
+`series_author` has a role of its own in core: it is in the lockfile, and can be
 overridden and used in templates, but files don't hold it.
 
-The [ID](#file-ids) of a book is another `dc:identifier`. Whether calibre keeps it has to be tested.
+The [ID](#file-ids) of a book is another `dc:identifier`: `jeeves:ID`, or just the ID with the
+scheme `JEEVES` in EPUB 2. Whether calibre keeps it has to be tested.
 
 What EPUB requires stays, such as the modified date and a language. So does what changes
 how a book is shown: which image is the cover, and the `rendition` properties of books
-with a fixed layout. The identifier marked as unique is never changed, since other parts
-of the book refer to it. The ISBN is written as another one.
+with a fixed layout. The `media` properties stay too, since EPUB requires them in books that
+are read aloud. The identifier marked as unique is never changed, since other parts of the
+book refer to it. The ISBN is written as another one.
+
+An ISBN that is the unique identifier isn't read as `isbn`. It couldn't be removed, so clearing the
+field would be a change that never settles. `import` has to look there itself.
 
 **Tidy-up rules:**
 
-- ISBNs become ISBN-13, and one with a wrong check digit is dropped with a warning.
+- ISBNs become ISBN-13, and one with a wrong check digit is dropped with a warning, until
+  an override replaces it.
 - `2.0` becomes `2` as a series index.
 - A title loses a series that it repeats, as in `Sourcery (Discworld, #5)`, if that is
   the book's series.
@@ -1015,8 +1026,8 @@ path = ["{{ series_author }}", "{{ series_or_title }}"]
 file = "{% if series and position %}{{ position }} - {% endif %}{{ title }}"
 ```
 
-`series_or_title` and `position` are calculated, and only for templates. `position` is the
-series index with its whole part padded, so that `02.5` sorts between `02` and `03`.
+`series_or_title`, `position`, and `year` are calculated, and only for templates. `position`
+is the series index with its whole part padded, so that `02.5` sorts between `02` and `03`.
 
 A book in several series goes in the one that the metadata source features. Anything that
 these rules get wrong, such as an omnibus, takes an override. Two books that get the same
@@ -1185,7 +1196,7 @@ for every kind, so that unwanted metadata doesn't linger. An item with
 `metadata = "none"` is no different: a value to keep has to be an override.
 
 Core needs fields by name to apply overrides, compare, display, and save them.
-Inside a kind, real types such as `Album` and `Book` are used for matching and
+Inside a kind, real types such as `Album` can be used for matching and
 normalizing, then converted at the edge.
 
 ### Kinds
@@ -1443,7 +1454,7 @@ The first six are done.
    This completes the MVP.
 6. **File IDs**, as described under [File IDs](#file-ids), in core and for music.
 7. **Books**, as described under [Books](#books):
-   1. Read and hash: a series as the item, the new fields, and the tidy-up rules.
+   1. Read and hash: a series as the item, the new fields, and the tidy-up rules. *(done)*
    2. Write: `fix` and `edit`, for EPUB 2 and 3.
    3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
       fonts, and turning KEPUBs into plain EPUBs.
