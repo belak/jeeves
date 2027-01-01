@@ -7,12 +7,38 @@ import (
 	"strings"
 
 	"github.com/dustin/go-humanize"
+	"github.com/peterbourgon/ff/v4"
 
 	"github.com/belak/jeeves/internal/core"
 )
 
 // keepTags is the answer to the search prompt that means --keep-tags.
 const keepTags = "tags"
+
+func (a *app) importCommand(parent *ff.FlagSet) *ff.Command {
+	flags, o := newFlags("import", parent), &options{}
+	flags.metadata(o)
+	flags.BoolVar(&o.keepTags, 0, "keep-tags",
+		"use no release, and keep the files' tags as overrides")
+	flags.text(&o.cover, "cover", "FILE",
+		"the JPEG or PNG to use as the cover", errors.New("empty file name"))
+	flags.review(o)
+	flags.showAll(o)
+	return a.command(flags, o, &ff.Command{
+		Usage:     "jeeves import [FLAGS] INPUT",
+		ShortHelp: "add a folder of files to the library",
+		LongHelp: "Copies the folder INPUT into the library that the current folder is in. INPUT\n" +
+			"itself is never changed.",
+	}, func() error {
+		switch {
+		case len(o.args) != 1:
+			return errors.New("import needs one folder")
+		case o.keepTags && o.metadata != "":
+			return errors.New("--keep-tags and --metadata can't be used together")
+		}
+		return nil
+	}, a.importItem)
+}
 
 func (a *app) importItem(o options) (bool, error) {
 	library, err := a.open(".")

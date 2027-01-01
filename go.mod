@@ -11,6 +11,7 @@ require (
 	github.com/mewkiz/flac v1.0.14
 	github.com/nikolalohinski/gonja/v2 v2.10.0
 	github.com/pelletier/go-toml/v2 v2.4.3
+	github.com/peterbourgon/ff/v4 v4.0.0-beta.1
 	go.senan.xyz/taglib v0.15.1
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0

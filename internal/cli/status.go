@@ -3,8 +3,20 @@ package cli
 import (
 	"fmt"
 
+	"github.com/peterbourgon/ff/v4"
+
 	"github.com/belak/jeeves/internal/core"
 )
+
+func (a *app) statusCommand(parent *ff.FlagSet) *ff.Command {
+	flags, o := newFlags("status", parent), &options{}
+	return a.command(flags, o, &ff.Command{
+		Usage:     "jeeves status [PATH...]",
+		ShortHelp: "list the items that are out of date",
+		LongHelp: "Lists the items in each PATH, or in the current folder, whose files don't match\n" +
+			"their metadata and overrides. Nothing is changed.",
+	}, o.orHere, a.status)
+}
 
 func (a *app) status(o options) (bool, error) {
 	first, err := core.Open(o.args[0], kinds)

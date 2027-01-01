@@ -4,8 +4,26 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/peterbourgon/ff/v4"
+
 	"github.com/belak/jeeves/internal/core"
 )
+
+func (a *app) editCommand(parent *ff.FlagSet) *ff.Command {
+	flags, o := newFlags("edit", parent), &options{}
+	flags.review(o)
+	flags.showAll(o)
+	return a.command(flags, o, &ff.Command{
+		Usage:     "jeeves edit [FLAGS] [ITEM]",
+		ShortHelp: "change an item's overrides in your editor",
+		LongHelp:  "Opens the overrides in $VISUAL or $EDITOR, and then makes the files match them.",
+	}, func() error {
+		if len(o.args) > 1 {
+			return errors.New("edit needs one item")
+		}
+		return o.orHere()
+	}, a.edit)
+}
 
 func (a *app) edit(o options) (bool, error) {
 	library, items, err := a.find(o.args)

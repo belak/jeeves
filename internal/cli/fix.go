@@ -4,8 +4,21 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/peterbourgon/ff/v4"
+
 	"github.com/belak/jeeves/internal/core"
 )
+
+func (a *app) fixCommand(parent *ff.FlagSet) *ff.Command {
+	flags, o := newFlags("fix", parent), &options{}
+	flags.review(o)
+	flags.showAll(o)
+	return a.command(flags, o, &ff.Command{
+		Usage:     "jeeves fix [FLAGS] [PATH...]",
+		ShortHelp: "make files match their metadata and overrides",
+		LongHelp:  "Covers the items in each PATH, or in the current folder.",
+	}, o.orHere, a.fix)
+}
 
 func (a *app) fix(o options) (bool, error) {
 	library, items, err := a.find(o.args)

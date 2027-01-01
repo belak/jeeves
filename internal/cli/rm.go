@@ -8,8 +8,25 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/peterbourgon/ff/v4"
+
 	"github.com/belak/jeeves/internal/core"
 )
+
+func (a *app) rmCommand(parent *ff.FlagSet) *ff.Command {
+	flags, o := newFlags("rm", parent), &options{}
+	flags.review(o)
+	return a.command(flags, o, &ff.Command{
+		Usage:     "jeeves rm [FLAGS] FILE...",
+		ShortHelp: "remove files, with their metadata and overrides",
+		LongHelp:  "Removes files of items from the disk and from the library.",
+	}, func() error {
+		if len(o.args) == 0 {
+			return errors.New("rm needs files")
+		}
+		return nil
+	}, a.rm)
+}
 
 func (a *app) rm(o options) (bool, error) {
 	var library *core.Library

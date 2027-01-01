@@ -1090,6 +1090,7 @@ one function, so it can be replaced.
 | Templates | `nikolalohinski/gonja/v2` |
 | Renames that never replace a file, locks, filesystem types | `golang.org/x/sys/unix` |
 | File names | `anyascii/go`, `golang.org/x/text` |
+| Commands, flags, and their help | `peterbourgon/ff/v4` |
 | Telling whether there is a terminal | `golang.org/x/term` |
 | HTTP, JSON, EPUB | the standard library |
 | EPUB to KEPUB *(later)* *(proposed)* | `kepubify` |
@@ -1118,6 +1119,10 @@ Some of these fail quietly, so Jeeves checks for it:
   what goes to a pipe. The file loses its name before `flac` gets it, so a
   stopped run leaves nothing behind.
 - `tomledit` accepts keys that are there twice, so `go-toml` reads the text first.
+- `ff` takes the `0` of `--dry-run 0` for the flag's value, and the word after
+  `--metadata=`. So flags are put before the paths, with `--` between them, and an empty
+  value is refused. Environment variables don't set flags, since a forgotten one could
+  skip every review.
 
 ### Output
 

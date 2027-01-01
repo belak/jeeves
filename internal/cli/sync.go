@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/dustin/go-humanize"
+	"github.com/peterbourgon/ff/v4"
 
 	"github.com/belak/jeeves/internal/core"
 )
@@ -34,6 +36,25 @@ func (a *app) planSync(
 		a.report(err)
 	}
 	return plan, release, nil
+}
+
+func (a *app) syncCommand(parent *ff.FlagSet) *ff.Command {
+	flags, o := newFlags("sync", parent), &options{}
+	flags.text(&o.from, "from", "DIR",
+		"the library to sync from, this time only", errNoFolder)
+	flags.review(o)
+	flags.showAll(o)
+	return a.command(flags, o, &ff.Command{
+		Usage:     "jeeves sync [FLAGS]",
+		ShortHelp: "update a synced library from the one it is from",
+		LongHelp: "Fills the library in the current folder from the one that its library.toml names.\n" +
+			"The other library is never changed.",
+	}, func() error {
+		if len(o.args) != 0 {
+			return errors.New("sync takes no paths")
+		}
+		return nil
+	}, a.sync)
 }
 
 func (a *app) sync(o options) (bool, error) {

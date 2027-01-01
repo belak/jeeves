@@ -4,8 +4,23 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/peterbourgon/ff/v4"
+
 	"github.com/belak/jeeves/internal/core"
 )
+
+func (a *app) updateCommand(parent *ff.FlagSet) *ff.Command {
+	flags, o := newFlags("update", parent), &options{}
+	flags.metadata(o)
+	flags.review(o)
+	flags.showAll(o)
+	return a.command(flags, o, &ff.Command{
+		Usage:     "jeeves update [FLAGS] [PATH...]",
+		ShortHelp: "fetch metadata again, and make files match it",
+		LongHelp: "Covers the items in each PATH, or in the current folder. Overrides are kept.\n" +
+			"--metadata switches one item to another release.",
+	}, o.orHere, a.update)
+}
 
 func (a *app) update(o options) (bool, error) {
 	library, items, err := a.find(o.args)

@@ -31,7 +31,7 @@
             pname = "jeeves";
             version = "0.0.1-dev";
             src = ./.;
-            vendorHash = "sha256-PAYHaGeXBJwyoIgjNM0DTAnbbA2sK9jBEtSYFZx3W7E=";
+            vendorHash = "sha256-Kg2cTyCOLcamNbfyG2tnV6tXuezfrGI60OXqodjCjx8=";
             subPackages = [ "cmd/jeeves" ];
             env.CGO_ENABLED = 0;
             nativeBuildInputs = [ pkgs.makeWrapper ];

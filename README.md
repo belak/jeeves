@@ -32,6 +32,8 @@ jeeves init --from ~/music   # make the current folder a synced library
 jeeves sync                  # fill or update it from ~/music
 ```
 
+`jeeves COMMAND --help` lists a command's flags.
+
 `status`, `fix`, and `update` cover the current folder and everything below it, or
 the folders they are given. Every command that changes files shows the changes
 first and asks. `--dry-run` only shows them, and `--yes` makes them without
