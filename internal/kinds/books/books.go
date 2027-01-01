@@ -65,9 +65,11 @@ func (Kind) Hash(string) (core.ContentHash, error) {
 }
 
 // Normalize changes nothing, since books have no tidy-up rules yet.
-func (Kind) Normalize(item core.Item, _ core.Settings) (core.Item, error) {
+func (Kind) Normalize(
+	item core.Item, _ core.Settings,
+) (core.Item, []core.Warning, error) {
 	item.Fields = newBook(item.Fields).fields()
-	return item, nil
+	return item, nil, nil
 }
 
 // Derive fills in the year.

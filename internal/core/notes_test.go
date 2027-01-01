@@ -60,18 +60,29 @@ func (n *notes) Schema() *core.Schema {
 
 func (*notes) Normalize(
 	item core.Item, settings core.Settings,
-) (core.Item, error) {
-	if settings["titles"] != "upper" {
-		return item, nil
+) (core.Item, []core.Warning, error) {
+	var warnings []core.Warning
+	if item.Fields["genre"] == core.Text("none") {
+		delete(item.Fields, "genre")
+		warnings = append(warnings,
+			core.Warning{Field: "genre", Text: "none isn't a genre"})
 	}
 	item.Files = slices.Clone(item.Files)
 	for i := range item.Files {
 		file := &item.Files[i]
+		if file.Fields["author"] == core.Text("?") {
+			delete(file.Fields, "author")
+			warnings = append(warnings, core.Warning{
+				File: file.Key, Field: "author", Text: "? isn't an author"})
+		}
+		if settings["titles"] != "upper" {
+			continue
+		}
 		file.Fields = maps.Clone(file.Fields)
 		title := fmt.Sprint(file.Fields["title"])
 		file.Fields["title"] = core.Text(strings.ToUpper(title))
 	}
-	return item, nil
+	return item, warnings, nil
 }
 
 func (*notes) Derive(item core.Item) core.Item { return item }

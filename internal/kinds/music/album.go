@@ -136,12 +136,12 @@ func (t *track) placeFeatured(featured string) error {
 // Normalize applies the tidy-up rules to the metadata source's values.
 func (Kind) Normalize(
 	item core.Item, settings core.Settings,
-) (core.Item, error) {
+) (core.Item, []core.Warning, error) {
 	a := newAlbum(item)
 	if err := a.normalize(settings[featuredArtists]); err != nil {
-		return core.Item{}, err
+		return core.Item{}, nil, err
 	}
-	return a.item(), nil
+	return a.item(), nil, nil
 }
 
 // Derive fills in the totals and the years.

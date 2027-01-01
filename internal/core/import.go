@@ -292,7 +292,7 @@ func (d *Draft) EditorText() ([]byte, error) {
 	for i, file := range locked.item.Files {
 		names[file.Key] = d.input.files[d.order[i]].Name
 	}
-	if _, now, err := d.library.resolve(clone(locked.item), o); err == nil &&
+	if _, now, _, err := d.library.resolve(clone(locked.item), o); err == nil &&
 		d.library.names.apply(&now, o.names) == nil {
 		for _, file := range now.Files {
 			names[file.Key] = file.Name
@@ -353,7 +353,7 @@ func (d *Draft) Plan() (*Import, error) {
 	if err != nil {
 		return nil, err
 	}
-	desired, err := l.desired(locked.item, o)
+	desired, tidied, err := l.desired(locked.item, o)
 	if err != nil {
 		return nil, &OverridableError{invalid(d.input.dir, err)}
 	}
@@ -430,6 +430,7 @@ func (d *Draft) Plan() (*Import, error) {
 	if got.err != nil {
 		warnings = append(warnings, got.err.Error())
 	}
+	warnings = append(warnings, tidied...)
 	warnings = append(warnings, added.Warnings...)
 	out := &Import{
 		Target:    desired.Path,

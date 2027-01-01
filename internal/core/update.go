@@ -257,7 +257,7 @@ func (l *Library) matchParts(
 
 	// What the metadata source said comes first, since an override can
 	// renumber a file.
-	_, now, err := l.resolve(clone(item), o)
+	_, now, _, err := l.resolve(clone(item), o)
 	if err != nil {
 		return nil, nil, invalid(item.Path, err)
 	}
@@ -298,11 +298,11 @@ func (l *Library) matchParts(
 // masked finds the changes that overrides hide, after the tidy-up rules, since
 // that is what overrides replace.
 func (l *Library) masked(old, new Item, o overrides) ([]Masked, error) {
-	old, _, err := l.resolve(clone(old), o)
+	old, _, _, err := l.resolve(clone(old), o)
 	if err != nil {
 		return nil, err
 	}
-	if new, _, err = l.resolve(clone(new), o); err != nil {
+	if new, _, _, err = l.resolve(clone(new), o); err != nil {
 		return nil, err
 	}
 	var out []Masked

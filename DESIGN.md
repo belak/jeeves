@@ -1209,7 +1209,7 @@ type Kind interface {
 | Optional interface | What it adds | Needed by |
 |---|---|---|
 | `Writer` | writes fields to a copy of a file | `fix`, `import`, `sync` |
-| `Normalizer` | tidy-up rules and calculated fields | nothing, if missing |
+| `Normalizer` | tidy-up rules, with warnings about what they drop, and calculated fields | nothing, if missing |
 | `Completer` | what depends on the files themselves, such as covers and loudness | nothing, if missing |
 | `Importer` | checks input files and describes their local metadata | `import` |
 | `Source` | finding, fetching, and matching external metadata | metadata lookup during `import` and `update` |

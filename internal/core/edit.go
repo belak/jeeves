@@ -121,7 +121,7 @@ func (l *Library) annotate(
 	text []byte, metadata string, source Item, o overrides,
 	names map[FileKey]string,
 ) ([]byte, error) {
-	normalized, now, err := l.resolve(source, o)
+	normalized, now, _, err := l.resolve(source, o)
 	if err != nil {
 		return nil, err
 	}

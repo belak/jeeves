@@ -24,7 +24,7 @@ func item(album core.Fields, tracks ...core.Fields) core.Item {
 
 func normalize(t *testing.T, item core.Item, featured string) core.Item {
 	t.Helper()
-	got, err := Kind{}.Normalize(item, core.Settings{featuredArtists: featured})
+	got, _, err := Kind{}.Normalize(item, core.Settings{featuredArtists: featured})
 	assert.NoError(t, err)
 	return got
 }
@@ -90,7 +90,7 @@ func TestANameThatLooksLikeAJoinPhrase(t *testing.T) {
 
 func TestEvenCreditIsAnError(t *testing.T) {
 	track := core.Fields{"artist_credit": core.List{"A", " & "}}
-	_, err := Kind{}.Normalize(item(core.Fields{}, track),
+	_, _, err := Kind{}.Normalize(item(core.Fields{}, track),
 		core.Settings{featuredArtists: "artist"})
 	assert.Error(t, err)
 }

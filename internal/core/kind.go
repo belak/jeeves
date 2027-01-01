@@ -34,11 +34,19 @@ type Content func(Data) ([]byte, error)
 
 // Normalizer is a kind with tidy-up rules and calculated fields.
 type Normalizer interface {
-	// Normalize applies the tidy-up rules to the metadata source's values.
-	Normalize(Item, Settings) (Item, error)
+	// Normalize applies the tidy-up rules to the metadata source's values. The
+	// warnings are about values that it dropped.
+	Normalize(Item, Settings) (Item, []Warning, error)
 	// Derive fills in the fields calculated from others. It runs after the
 	// overrides, so that they count.
 	Derive(Item) Item
+}
+
+// Warning is about a field's value from the metadata source. An override of the
+// field settles it. An empty File means the whole item.
+type Warning struct {
+	File        FileKey
+	Field, Text string
 }
 
 // Completer fills in desired fields and sidecar files from the available input.

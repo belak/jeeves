@@ -181,7 +181,7 @@ func (l *Library) planWith(
 		}
 		after = &texts{lock: text, overrides: use.overrides}
 	}
-	desired, err := l.desired(locked.item, overridden)
+	desired, warnings, err := l.desired(locked.item, overridden)
 	if err != nil {
 		return nil, invalid(item, err)
 	}
@@ -216,7 +216,7 @@ func (l *Library) planWith(
 	plan := &Plan{
 		Item:     item,
 		Changes:  changes,
-		Warnings: completion.Warnings,
+		Warnings: append(warnings, completion.Warnings...),
 		Unused:   completion.Unused,
 		asked:    got,
 		content:  completion.Content,
@@ -352,18 +352,21 @@ func list(folder string) (map[string]string, error) {
 }
 
 // resolve applies the tidy-up rules and overrides to the metadata source's
-// values. It also returns the values after the rules alone.
-func (l *Library) resolve(item Item, o overrides) (Item, Item, error) {
+// values. It returns the values after the rules alone too, and what the rules
+// warn about.
+func (l *Library) resolve(
+	item Item, o overrides,
+) (source, now Item, warnings []Warning, err error) {
 	ids := l.Kind.Schema().ids(item)
 	normalizer, ok := l.Kind.(Normalizer)
 	if ok {
-		var err error
 		settings := l.Kind.Schema().settings(l.normalize, o.normalize)
-		if item, err = normalizer.Normalize(item, settings); err != nil {
-			return Item{}, Item{}, err
+		item, warnings, err = normalizer.Normalize(item, settings)
+		if err != nil {
+			return Item{}, Item{}, nil, err
 		}
 	}
-	source := item
+	source = item
 	item = clone(item)
 	overrideFields(&item, o)
 	if ok {
@@ -372,15 +375,28 @@ func (l *Library) resolve(item Item, o overrides) (Item, Item, error) {
 		overrideFields(&item, o)
 	}
 	l.Kind.Schema().keepIDs(&item, ids)
-	return source, item, nil
+	return source, item, warnings, nil
 }
 
-// desired is what an item should be, from the metadata source's values.
-func (l *Library) desired(item Item, o overrides) (Item, error) {
+// desired is what an item should be, from the metadata source's values, and
+// warnings about those that no override replaces.
+func (l *Library) desired(item Item, o overrides) (Item, []string, error) {
 	schema := l.Kind.Schema()
-	_, item, err := l.resolve(item, o)
+	_, item, found, err := l.resolve(item, o)
 	if err != nil {
-		return Item{}, err
+		return Item{}, nil, err
+	}
+	var warnings []string
+	for _, w := range found {
+		_, above := o.item[w.Field]
+		_, here := o.files[w.File][w.Field]
+		switch {
+		case above || here:
+		case w.File == "":
+			warnings = append(warnings, w.Text)
+		default:
+			warnings = append(warnings, string(w.File)+": "+w.Text)
+		}
 	}
 
 	for _, def := range schema.Fields {
@@ -389,12 +405,13 @@ func (l *Library) desired(item Item, o overrides) (Item, error) {
 		}
 		for i := range item.Files {
 			if item.Value(&item.Files[i], def.Name) == nil {
-				return Item{}, fmt.Errorf("%s: %s is missing",
+				return Item{}, nil, fmt.Errorf("%s: %s is missing",
 					item.Files[i].Key, def.Name)
 			}
 		}
 	}
-	return item, l.names.apply(&item, o.names)
+	err = l.names.apply(&item, o.names)
+	return item, warnings, err
 }
 
 // overrideFields applies the overrides. Those for the item win over the
