@@ -42,6 +42,9 @@ var (
 type randomBook struct {
 	folder, name, genre, title, short string
 	bodies                            []int
+	// ids are those of the notes, or nil if it was never fixed since files have
+	// them.
+	ids []string
 }
 
 type world struct {
@@ -49,6 +52,15 @@ type world struct {
 	r           *rand.Rand
 	mid, device *shelves
 	books       []*randomBook
+	lastID      int
+}
+
+// stamp gives the notes of a book that have no ID one.
+func (w *world) stamp(b *randomBook) {
+	for len(b.ids) < len(b.bodies) {
+		w.lastID++
+		b.ids = append(b.ids, fmt.Sprintf("id-%d", w.lastID))
+	}
 }
 
 func (w *world) source(folder string) string {
@@ -70,10 +82,17 @@ func (w *world) put(b *randomBook) {
 		if i == 0 && b.title != "" {
 			title = b.title
 		}
-		write(w.t, filepath.Join(w.source(b.folder), n+".note"), "\n\n"+text)
+		head := "\n"
+		if b.ids != nil {
+			head = "id: " + b.ids[i] + "\n"
+		}
+		write(w.t, filepath.Join(w.source(b.folder), n+".note"), head+"\n"+text)
 		lock += "\n[file." + n + "]\nname = \"" + n + ".note\"\nhash = \"" +
 			string(core.NewData([]byte(text), "").Hash) +
 			"\"\ntitle = \"" + title + "\"\n"
+		if b.ids != nil {
+			lock += "id = \"" + b.ids[i] + "\"\n"
+		}
 	}
 	write(w.t, filepath.Join(w.source(b.folder), lockName), lock)
 	if b.short != "" {
@@ -107,6 +126,17 @@ func (w *world) add() {
 	for range w.r.IntN(3) {
 		b.bodies = append(b.bodies, w.body())
 	}
+	switch w.r.IntN(4) {
+	case 0: // It has no IDs yet.
+	case 1:
+		// As a copy of the folder of another book has.
+		if other := w.books[len(w.books)-1]; other.ids != nil {
+			b.ids = slices.Clone(other.ids[:min(len(other.ids), len(b.bodies))])
+		}
+		w.stamp(b)
+	default:
+		w.stamp(b)
+	}
 	w.books = append(w.books, b)
 	w.put(b)
 }
@@ -129,7 +159,7 @@ func (w *world) move(b *randomBook, to string) {
 func (w *world) change() {
 	w.t.Helper()
 	changing := w.books[fixedBooks:]
-	kind := w.r.IntN(13)
+	kind := w.r.IntN(14)
 	if kind == 0 || len(changing) < 2 {
 		if len(changing) < mutableBooks {
 			w.add()
@@ -167,8 +197,12 @@ func (w *world) change() {
 	case 7:
 		if len(a.bodies) > 1 && w.r.IntN(2) == 0 {
 			a.bodies = a.bodies[:len(a.bodies)-1]
+			a.ids = a.ids[:min(len(a.ids), len(a.bodies))]
 		} else if len(a.bodies) < 4 {
 			a.bodies = append(a.bodies, w.body())
+			if a.ids != nil {
+				w.stamp(a)
+			}
 		}
 		w.put(a)
 	case 8:
@@ -191,6 +225,9 @@ func (w *world) change() {
 		w.note()
 	case 12:
 		w.settings()
+	case 13:
+		w.stamp(a)
+		w.put(a)
 	}
 }
 
@@ -408,7 +445,7 @@ func runWorld(t *testing.T, seed uint64) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	assert.NoError(t, err)
 	shelvesIn := func(src, dst string) *shelves {
-		s := &shelves{t: t, kind: &notes{}, own: map[string]string{},
+		s := &shelves{t: t, kind: &notes{ids: true}, own: map[string]string{},
 			src: filepath.Join(base, src), dst: filepath.Join(base, dst)}
 		assert.NoError(t, os.Mkdir(s.dst, 0o755))
 		return s
@@ -425,6 +462,9 @@ func runWorld(t *testing.T, seed uint64) {
 	for i := range fixedBooks {
 		b := &randomBook{folder: fmt.Sprintf("fixed%d", i),
 			name: fmt.Sprintf("Fixed %d", i), bodies: []int{11 + i}}
+		if i%2 == 0 {
+			w.stamp(b)
+		}
 		w.books = append(w.books, b)
 		w.put(b)
 	}
