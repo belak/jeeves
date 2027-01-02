@@ -35,6 +35,13 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == cliMode {
 		os.Exit(cli.Run(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	if filepath.Base(os.Args[0]) == "kepubify" {
+		if err := fakeKepubify(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	flag.Parse()
 	os.Exit(runMain(m))
 }
@@ -75,6 +82,9 @@ func runMain(m *testing.M) int {
 		panic(err)
 	}
 	scripts = dir
+	if err := os.Symlink(jeeves, filepath.Join(dir, "kepubify")); err != nil {
+		panic(err)
+	}
 	for _, name := range []string{"pty.py", "taglib.py"} {
 		body, err := pythonScripts.ReadFile("testdata/" + name)
 		if err != nil {

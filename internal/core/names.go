@@ -49,8 +49,19 @@ func newNames(
 }
 
 // apply sets the item's folder and its files' names from their fields, with
-// overrides replacing what the templates see.
+// overrides replacing what the templates see. Files keep their extension.
 func (n *names) apply(item *Item, o nameOverrides) error {
+	extensions := make([]string, len(item.Files))
+	for i, file := range item.Files {
+		extensions[i] = extension(file.Name)
+	}
+	return n.applyWith(item, o, extensions)
+}
+
+// applyWith is apply with other extensions, in the order of the files.
+func (n *names) applyWith(
+	item *Item, o nameOverrides, extensions []string,
+) error {
 	path := ""
 	for i, t := range n.folders {
 		rendered, err := t.render(n.schema, item.Fields, o.item)
@@ -78,7 +89,7 @@ func (n *names) apply(item *Item, o nameOverrides) error {
 		if err != nil {
 			return fmt.Errorf("%s: file template: %w", file.Key, err)
 		}
-		name, err = checked(name, extension(file.Name), n.ascii)
+		name, err = checked(name, extensions[i], n.ascii)
 		if err != nil {
 			return fmt.Errorf("%s: %w", file.Key, err)
 		}

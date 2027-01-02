@@ -23,6 +23,7 @@
           # Programs Jeeves runs
           programs = with pkgs; [
             flac
+            kepubify
             lame
             rsgain
           ];

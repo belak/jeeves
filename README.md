@@ -14,7 +14,7 @@ for how it is meant to work and the order it is being built in.
 nix build github:belak/jeeves   # makes result/bin/jeeves
 ```
 
-This includes `flac`, `lame`, and `rsgain`, which Jeeves runs. Without Nix, build it with
+This includes `flac`, `kepubify`, `lame`, and `rsgain`, which Jeeves runs. Without Nix, build it with
 `go build ./cmd/jeeves` and put those on `PATH`.
 
 ## Usage
@@ -133,6 +133,13 @@ jeeves sync
 
 Sync `~/music-mp3` first, since only that one is read, and not the library that it is from.
 
+Books can be synced to an e-reader in the same way. For a Kobo, set `convert = "kepub"`, which makes
+KEPUBs with [kepubify](https://pgaskin.net/kepubify/). Without it they are copied as EPUBs.
+
+`sync` builds a library, and doesn't keep track of what you read. Files of the reader, such as
+KOReader's `.sdr` folders, are never changed, but a book that is renamed or updated on the device can
+lose its position and highlights. So settle its metadata before you start reading.
+
 ## Known issues
 
 These are rare, and not worth fixing until someone runs into them.
@@ -165,8 +172,8 @@ The tests in `e2e` launch the Go test executable in CLI mode on generated
 media. Run them with `just test ./e2e` or `go test -tags testhooks ./e2e`.
 They use local servers for MusicBrainz, the Cover Art Archive, and Hardcover.
 
-With `-short`, the randomized test runs fewer seeds, the music tests skip
-some cases, and the tests in `e2e` don't wait for the disk to empty its cache.
+With `-short`, the randomized test runs fewer seeds, the music and books
+tests skip some cases, and the tests in `e2e` don't wait for the disk to empty its cache.
 Run the full suite before committing.
 
 ## License

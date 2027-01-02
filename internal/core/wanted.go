@@ -56,6 +56,7 @@ func (l *Library) wantedFrom(source *Library, item string) (*wanted, error) {
 	}
 	out := &wanted{source: item, names: plan.names, warnings: plan.Warnings}
 	desired := clone(plan.desired)
+	var extensions []string
 	for i, file := range plan.files {
 		ext, converts := l.target.extension(desired.Files[i].Name)
 		from, err := l.original(file.path, file.stat, file.hash,
@@ -64,11 +65,10 @@ func (l *Library) wantedFrom(source *Library, item string) (*wanted, error) {
 			return nil, err
 		}
 		out.files = append(out.files, from)
-		// Templates keep the extension of the name there is.
-		desired.Files[i].Name = "file" + ext
+		extensions = append(extensions, ext)
 	}
 	name := filepath.Join(source.Root, item)
-	if err := l.names.apply(&desired, plan.names); err != nil {
+	if err := l.names.applyWith(&desired, plan.names, extensions); err != nil {
 		return nil, invalid(name, err)
 	}
 	out.item = desired
@@ -125,7 +125,7 @@ func (l *Library) wantedFromManifest(
 	}
 	out := &wanted{source: m.path, names: m.names}
 	desired := Item{Fields: maps.Clone(m.fields)}
-	var paths, missing, changed []string
+	var paths, extensions, missing, changed []string
 	for _, file := range m.files {
 		if file.key == "" {
 			continue // What a setting added there isn't one of the item's.
@@ -169,8 +169,9 @@ func (l *Library) wantedFromManifest(
 		}
 		out.files = append(out.files, from)
 		paths = append(paths, path)
+		extensions = append(extensions, ext)
 		desired.Files = append(desired.Files, File{Key: file.key,
-			Name: "file" + ext, Fields: maps.Clone(file.fields), Extra: extra})
+			Fields: maps.Clone(file.fields), Extra: extra})
 	}
 	if err := notAsSynced(source.Root, missing, changed); err != nil {
 		return nil, invalid(m.path, err)
@@ -181,7 +182,7 @@ func (l *Library) wantedFromManifest(
 	}
 
 	content := source.contentOf(&desired, paths)
-	if err := l.names.apply(&desired, m.names); err != nil {
+	if err := l.names.applyWith(&desired, m.names, extensions); err != nil {
 		return nil, invalid(m.path, err)
 	}
 	out.item = desired

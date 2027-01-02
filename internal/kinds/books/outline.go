@@ -4,6 +4,7 @@ package books
 // its links lead.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/xml"
 	"errors"
@@ -79,7 +80,7 @@ func (b *book) outline() (outline, error) {
 			return outline{}, err
 		}
 		sum := sha256.New()
-		if _, err := writeText(sum, data); err != nil {
+		if _, err := writeText(lossless{sum}, data); err != nil {
 			return outline{}, fmt.Errorf("%s: %w", names[id], err)
 		}
 		one := chapter{name: names[id], links: found.links}
@@ -89,19 +90,31 @@ func (b *book) outline() (outline, error) {
 	return out, nil
 }
 
-// compare returns what calibre did to a book that it shouldn't have.
-func (o outline) compare(after outline) error {
+// lossless leaves out the characters that stand for text which was lost before,
+// since kepubify removes them.
+type lossless struct{ out io.Writer }
+
+func (w lossless) Write(text []byte) (int, error) {
+	_, err := w.out.Write(bytes.ReplaceAll(text, []byte("\ufffd"), nil))
+	return len(text), err
+}
+
+// compare returns what a program did to a book that it shouldn't have.
+func (o outline) compare(after outline, program string) error {
 	if !slices.EqualFunc(o.chapters, after.chapters,
 		func(a, b chapter) bool { return a.name == b.name }) {
-		return errors.New("calibre changed the order of the chapters")
+		return errors.New(program + " changed the order of the chapters")
 	}
 	for i, was := range o.chapters {
 		now := after.chapters[i]
 		if was.sum != now.sum {
-			return errors.New("calibre changed the text of " + was.name)
+			return errors.New(program + " changed the text of " + was.name)
 		}
-		if !slices.Equal(was.links, now.links) {
-			return errors.New("calibre changed the links of " + was.name)
+		// Those that led nowhere can have been repaired.
+		if !slices.EqualFunc(was.links, now.links, func(a, b string) bool {
+			return a == b || o.broken[a]
+		}) {
+			return errors.New(program + " changed the links of " + was.name)
 		}
 	}
 	// Publishers' books can have some already.
@@ -112,7 +125,7 @@ func (o outline) compare(after outline) error {
 		}
 	}
 	if len(broken) > 0 {
-		return errors.New("calibre broke a link to " + slices.Min(broken))
+		return errors.New(program + " broke a link to " + slices.Min(broken))
 	}
 	return nil
 }

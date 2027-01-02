@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -27,13 +28,40 @@ func TestMain(m *testing.M) {
 		err = fakeUnkepubify(os.Args[1:])
 	case "ebook-polish":
 		err = fakeUpgrade(os.Args[1:])
+	case kepubify:
+		err = fakeKepubify(os.Args[1:])
 	default:
-		os.Exit(m.Run())
+		os.Exit(runTests(m))
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Traceback:\n  somewhere\n%v\n", err)
 		os.Exit(1)
 	}
+}
+
+// runTests keeps the tests away from the user's cache and kepubify, also those
+// that run at the same time, and so can't set this themselves.
+func runTests(m *testing.M) int {
+	cache, err := os.MkdirTemp("", "jeeves-books")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(cache) }()
+	if err := os.Setenv("XDG_CACHE_HOME", cache); err != nil {
+		panic(err)
+	}
+	realKepubify, _ = exec.LookPath(kepubify)
+	self, err := os.Executable()
+	if err == nil {
+		err = os.Symlink(self, filepath.Join(cache, kepubify))
+	}
+	if err == nil {
+		err = os.Setenv("PATH", cache+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	if err != nil {
+		panic(err)
+	}
+	return m.Run()
 }
 
 // fakeCalibre puts the stand-in first on the PATH.

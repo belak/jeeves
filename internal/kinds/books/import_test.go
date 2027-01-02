@@ -72,6 +72,12 @@ func kepubBook(version string) contents {
 func shop(t *testing.T, books map[string]contents) (*core.Library, string) {
 	t.Helper()
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	return openShop(t, books)
+}
+
+// openShop is shop for tests that run at the same time.
+func openShop(t *testing.T, books map[string]contents) (*core.Library, string) {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	assert.NoError(t, err)
 	root, input := filepath.Join(base, "library"), filepath.Join(base, "input")

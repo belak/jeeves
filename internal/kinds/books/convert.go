@@ -154,7 +154,7 @@ func convert(from, to string) error {
 	if err != nil {
 		return fmt.Errorf("what calibre made can't be read: %w", err)
 	}
-	return before.compare(after)
+	return before.compare(after, "calibre")
 }
 
 // save writes the book to a new file, with edits as for copyWith.

@@ -25,6 +25,8 @@ and shouldn't be built yet.
 - Browsing, reading, or playing media.
 - Reading turnip's files. Any migration is a separate, one-time process.
 - Plugins.
+- Syncing what a device does. `sync` builds a library for it, and doesn't carry reading progress,
+  highlights, or play counts along.
 - Removing DRM. Input must already be readable, and Jeeves says so plainly when
   it isn't. A separate tool ("wooster") may handle this, but Jeeves doesn't
   know about it.
@@ -563,8 +565,8 @@ file = "{% if discs > 1 %}{{ disc }}.{% endif %}{{ number | pad(2) }}. {{ title 
 ```
 
 - `convert` can be left out, and its values depend on the kind. For music they
-  are `mp3-v0` to `mp3-v9`, after LAME's `-V` option. Files that it doesn't
-  apply to, such as MP3s, are copied.
+  are `mp3-v0` to `mp3-v9`, after LAME's `-V` option, and for books `kepub`. Files that it
+  doesn't apply to, such as MP3s, are copied.
 - `include` and `exclude` list folders of the source library, each with everything
   below it. Without `include`, everything is synced, and `exclude` always wins. A
   folder that isn't there or holds no items gets a warning, since it is probably a
@@ -985,8 +987,7 @@ The cost is that what works on items works on whole series: `include` and `exclu
 
 **What works today.** `import` adds books as new items, from Hardcover or with `--keep-tags`, and
 to a series that is already in the library. `status`, `fix`, `edit`, and `update` work for them.
-`sync` makes plain copies, since core needs nothing more for that, but hasn't been tested much
-for books.
+`sync` makes plain copies and KEPUBs.
 
 ### Having part of a series
 
@@ -1210,17 +1211,23 @@ seasons will need the same.
 ### Syncing books
 
 Plain copies need nothing from the kind but a content hash and `Writer`. `convert = "kepub"`
-makes KEPUBs with `kepubify`, named `.kepub.epub`.
+makes KEPUBs with `kepubify`, named `.kepub.epub`, which is how a Kobo knows them. That whole
+extension is kept when they are copied to another synced library. As with music, a book is only
+converted again if its content changed, and metadata is written to the KEPUB that is there.
 
-KOReader keeps reading progress in a `.sdr` folder beside a book by default, named after the
-file. So a corrected title or series index that renames a book can lose the progress. `sync`
-has to move that folder too, or say so in the review.
+What a reader keeps for itself isn't synced:
+
+- KOReader has reading progress in a `.sdr` folder beside a book by default, named after the file.
+  `sync` never changes, moves, or removes it, so a book that is renamed loses its progress.
+- A Kobo takes a book whose file was replaced for a new one, as calibre's driver says, and can lose
+  the position and highlights. That can also happen if only the metadata changed.
+
+So metadata is best settled, and books converted, before they are read.
 
 ### Still to decide
 
 - **Joining items:** how do two items become one, if a book and its sequel were both imported before
   the first was made the series' item?
-- **Highlights:** do Kobo's highlights and reading positions survive a KEPUB that was made again?
 
 ## Code
 
@@ -1406,7 +1413,7 @@ one function, so it can be replaced.
 | Commands, flags, and their help | `peterbourgon/ff/v4` |
 | Telling whether there is a terminal | `golang.org/x/term` |
 | HTTP, JSON, EPUB | the standard library |
-| EPUB to KEPUB *(later)* *(proposed)* | `kepubify` |
+| EPUB to KEPUB | `kepubify` |
 | KEPUB to EPUB, and EPUB 2 to 3 *(later)* | calibre |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
 
@@ -1432,6 +1439,9 @@ Some of these fail quietly, so Jeeves checks for it:
   is decoded and encoded to a temporary file, since it can't fill in the MD5 of
   what goes to a pipe. The file loses its name before `flac` gets it, so a
   stopped run leaves nothing behind.
+- `kepubify` is only trusted with a book whose text and links come out the same. It can add a blank
+  page in front, for a Kobo that gets the layout of the first page wrong. It also removes
+  `U+FFFD`, which stands for text that was lost before, and repairs links that led nowhere.
 - `tomledit` accepts keys that are there twice, so `go-toml` reads the text first.
 - `ff` takes the `0` of `--dry-run 0` for the flag's value, and the word after
   `--metadata=`. So flags are put before the paths, with `--` between them, and an empty
@@ -1513,7 +1523,7 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
   source stays exactly as it was, and so do files that Jeeves didn't make.
 - **Removals:** nothing is removed from a synced library unless the review named it, and
   a source that isn't mounted never removes anything.
-- **Programs:** a `flac`, `lame`, or `rsgain` that is missing, fails, or makes the wrong
+- **Programs:** a `flac`, `kepubify`, `lame`, or `rsgain` that is missing, fails, or makes the wrong
   thing leaves nothing in the library.
 - **Boundaries:** core doesn't depend on any kind, and an EPUB goes through the same code
   as an album.
@@ -1529,7 +1539,7 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 
 Each milestone is usable or testable by itself. Stop after each one for review.
 
-The first six are done.
+The first seven are done.
 
 1. **Compare, without writing**, for one album and one EPUB.
 2. **`init`, `status`, and `fix` for music**, with safe writes.
@@ -1547,7 +1557,7 @@ The first six are done.
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
       to them. *(done)*
    5. Adding books to a series. *(done)*
-   6. `sync`, with plain copies and then KEPUBs.
+   6. `sync`, with plain copies and then KEPUBs. *(done)*
 
    Done when a book can go from a download to a settled item, and on to a device.
 8. **Later:** `--json`, comics, video, and a web app.
@@ -1571,7 +1581,7 @@ The first six are done.
 
 `flake.nix` is a minimal flake with flake-parts. Add a dependency only in the change
 that needs it. It has Go with its linter and formatters, the programs that Jeeves runs
-(`flac`, `lame`, and `rsgain`), and Python with TagLib, to check written tags in tests.
+(`flac`, `kepubify`, `lame`, and `rsgain`), and Python with TagLib, to check written tags in tests.
 `just` lists the recipes to build, test, lint, and format.
 
 ## Decisions
@@ -1594,6 +1604,7 @@ that needs it. It has Go with its linter and formatters, the programs that Jeeve
 | Plain EPUB as the archive format for books | Works in any reader, and a KEPUB can be made from it again | Archiving KEPUBs as they are |
 | EPUB 3 as the only version of EPUB in the archive | Every book is alike, and there is one format to write | Keeping the version that each book came in |
 | calibre for KEPUBs and EPUB 2 | It is well tested on real books, and its text is checked anyway | Rewriting chapters ourselves |
+| `sync` leaves reading progress behind | It builds a library, and books are converted before they are read | Moving KOReader's folders, or changing Kobo's database |
 | IDs in files confirm a file, but don't find it | A name is predictable, and an edited file is still known | Searching a folder for an ID |
 | A series of books is an item | Folders are natural to browse, and it works like an album | A folder for each book |
 | Responses are cached for `import`, but not for `update` | Limits are low, but `update` is how corrections arrive | Caching everything for a fixed time |
