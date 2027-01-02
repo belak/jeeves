@@ -61,7 +61,8 @@ func (Kind) Check(path string, fields core.Fields) error {
 }
 
 // copyWith writes the archive with other contents for some files. The rest isn't
-// even decompressed.
+// even decompressed. Folders are left out, since a ZIP doesn't need them, and
+// some have contents that can't be copied.
 func (b *book) copyWith(out io.Writer, edits map[string][]byte) error {
 	archive := zip.NewWriter(out)
 	if err := archive.SetComment(b.archive.Comment); err != nil {
@@ -69,6 +70,9 @@ func (b *book) copyWith(out io.Writer, edits map[string][]byte) error {
 	}
 	done := map[string]bool{}
 	for _, file := range b.archive.File {
+		if strings.HasSuffix(file.Name, "/") {
+			continue
+		}
 		content, edited := edits[file.Name]
 		if !edited || done[file.Name] {
 			if err := archive.Copy(file); err != nil {

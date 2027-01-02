@@ -2,6 +2,7 @@ package books
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -342,4 +343,26 @@ func TestAPlanSaysWhatCannotBeWritten(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, filepath.Join(library.Root, "x/two.epub")+
 		": author_sort has to be as long as author: 1 and 2", err.Error())
+}
+
+// Some programs compress folders, which makes two bytes of nothing.
+func TestWritingABookWithFolders(t *testing.T) {
+	t.Parallel()
+	c := plainBook("3.0")
+	c.method = zip.Deflate
+	c.files = append(c.files, [2]string{"META-INF+", ""})
+	path := epub(t, c)
+	// archive/zip can't make one, so it gets its slash afterwards.
+	data, err := os.ReadFile(path)
+	assert.NoError(t, err)
+	data = bytes.ReplaceAll(data, []byte("META-INF+"), []byte("META-INF/"))
+	assert.NoError(t, os.WriteFile(path, data, 0o600))
+	before, err := Kind{}.Read(path)
+	assert.NoError(t, err)
+
+	assert.NoError(t, Kind{}.Write(path, full(), nil, nil))
+	after, err := Kind{}.Read(path)
+	assert.NoError(t, err)
+	assert.Equal(t, full(), after.Fields)
+	assert.Equal(t, before.Fingerprint, after.Fingerprint)
 }
