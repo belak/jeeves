@@ -401,10 +401,10 @@ func (d *Draft) add(file int, key FileKey, id string, fields Fields) error {
 	name := d.input.files[file].Name
 	var format ArchiveFormat
 	if converter, ok := d.library.Kind.(ArchiveConverter); ok {
-		path := d.input.path(name)
 		var err error
-		if format, err = converter.ArchiveFormat(path); err != nil {
-			return invalid(path, err)
+		format, err = converter.ArchiveFormat(d.input.files[file].Path)
+		if err != nil {
+			return invalid(d.input.path(name), err)
 		}
 	}
 	ext := format.Extension
@@ -429,11 +429,11 @@ func (d *Draft) add(file int, key FileKey, id string, fields Fields) error {
 func (d *Draft) checkWritable(desired *Item) error {
 	checker, checks := d.library.Kind.(Checker)
 	for i, file := range d.order {
-		path := d.input.path(d.input.files[file].Name)
+		read := d.input.files[file]
 		check := d.formats[i].Check
 		if d.formats[i].Produce == nil && checks {
 			check = func(fields Fields) error {
-				return checker.Check(path, fields)
+				return checker.Check(read.Path, fields)
 			}
 		}
 		if check == nil {
@@ -441,7 +441,7 @@ func (d *Draft) checkWritable(desired *Item) error {
 		}
 		err := check(effective(d.library.Kind.Schema(), desired, i))
 		if err != nil {
-			return &OverridableError{invalid(path, err)}
+			return &OverridableError{invalid(d.input.path(read.Name), err)}
 		}
 	}
 	return nil
@@ -619,7 +619,7 @@ func (d *Draft) Plan() (*Import, error) {
 	for _, file := range d.order {
 		media := d.input.media[file]
 		identities = append(identities, media.identity)
-		paths = append(paths, d.input.path(d.input.files[file].Name))
+		paths = append(paths, d.input.files[file].Path)
 	}
 	others := map[string]string{}
 	for _, name := range beside {
@@ -699,6 +699,9 @@ func (d *Draft) Plan() (*Import, error) {
 	}
 	reviews := map[string][]string{}
 	for n, format := range d.formats {
+		if review := d.input.media[d.order[n]].review; review != "" {
+			reviews[review] = append(reviews[review], desired.Files[n].Name)
+		}
 		if format.Produce != nil {
 			reviews[format.Review] = append(
 				reviews[format.Review], desired.Files[n].Name)
@@ -1096,7 +1099,7 @@ func (i *Import) copy(folder string, n int) (copied, error) {
 			strings.TrimSuffix(name, extension(name))+extension(input.Name))
 	}
 	l.progress("copying " + escape(input.Name))
-	if err := copyInput(from, out.path, media.stat); err != nil {
+	if err := copyInput(input.Path, out.path, media.stat); err != nil {
 		return copied{}, err
 	}
 	runPoint("copied", out.path)

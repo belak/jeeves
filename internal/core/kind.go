@@ -121,6 +121,14 @@ type NewFile struct {
 	Data Data
 }
 
+// Cleaner is a kind whose input can be in a state that only another program can
+// read or repair. All else that an import does is with what Clean makes.
+type Cleaner interface {
+	// Clean writes a clean copy of the file from to the path to, and returns
+	// what it fixed. If that is nothing, from is clean and there is no copy.
+	Clean(from, to string) (fixed []string, err error)
+}
+
 // ArchiveConverter can transform imported files into an archive format.
 type ArchiveConverter interface {
 	// ArchiveFormat describes the transformation of the input file at path,

@@ -27,9 +27,9 @@ and shouldn't be built yet.
 - Plugins.
 - Syncing what a device does. `sync` builds a library for it, and doesn't carry reading progress,
   highlights, or play counts along.
-- Removing DRM. Input must already be readable, and Jeeves says so plainly when
-  it isn't. A separate tool ("wooster") may handle this, but Jeeves doesn't
-  know about it.
+- Removing DRM, or repairing books. Jeeves only handles well-formed EPUB 3, and leaves the
+  rest to `wooster`, which can have a program of its own for unlocking. What is still
+  protected after that is refused.
 - A built-in web server. A web app would be separate and use `--json` *(later)*.
 
 ## Rules
@@ -1074,27 +1074,27 @@ name are an error, as for any item.
 
 The archive format is plain EPUB 3, and there is one copy of each book. KEPUBs are made from
 it by `sync`, as MP3s are from FLACs, so there is never a question of which file is the
-original. `import` accepts `.epub`, `.kepub`, and `.kepub.epub`, and does this to each book:
+original. `import` accepts `.epub`, `.kepub`, and `.kepub.epub`, in two steps:
 
-1. Refuse it if it is protected or a preview.
-2. Restore obfuscated fonts, while the book's identifiers are still as they were.
-3. Undo Kobo's markup, if it is a KEPUB.
-4. Make it an EPUB 3, if it is an EPUB 2.
-5. Write the metadata.
-6. Check the result.
+1. `wooster` makes a clean EPUB 3, if the book isn't one. `wooster --check` says what there is to
+   fix, which the review shows.
+2. Jeeves checks the result, and handles nothing but that from then on. It refuses a book that is
+   still protected, a preview, a KEPUB, not EPUB 3, or has obfuscated fonts.
 
-The input's content says which steps it needs, and not its name. The review names them.
+`wooster` gets the original's path, since unlocking can depend on where the book is, and never
+changes it. This comes before anything is read, as Jeeves couldn't read or hash some of these books,
+and so a book that is in the library is known by its hash in whatever form it comes. The clean
+copies are in a temporary folder until the import is over, also after a dry run.
 
-Steps 3 and 4 are left to [calibre](https://calibre-ebook.com), as encoding is to `flac`. It is
-only needed for books that take one of them, and the error says so before the review if it is
-missing. Each run
-gets a configuration folder of its own, so that the user's settings don't matter.
+`wooster` checks by itself that the text, images, and links stay the same. Jeeves doesn't repeat
+that. All books go through it if it is on `PATH`. Without it, a book has to pass step 2 as it is, and
+the error for one that doesn't names `wooster`.
 
-`ebook-convert` is never used. It rebuilds the whole book, with other styles and files, and in a
-test it changed the text of one book in four.
+The input can also be a single file with any name, for kinds whose items can grow. Kobo's store keeps
+its books in one hidden folder, named by ID and without an extension. A hidden folder isn't part of a
+library, so those can be imported even if the Kobo's root is a synced library.
 
-Like other format conversion, this never happens in `fix`. It runs in staging, and the
-input is left alone. If any step fails, nothing is imported.
+Like other format conversion, this never happens in `fix`. If it fails, nothing is imported.
 
 Several books can be imported at once if they are all of one series.
 
@@ -1103,7 +1103,7 @@ overrides, since those don't apply to overrides. `series_author` is the first au
 book. Only `series` and `series_author` are overrides for the whole item. The others are always under
 their file, even if all files agree, so that they don't apply to books that are added later.
 
-**Protected books.** Jeeves doesn't remove DRM, and says plainly that a book has it. These
+**Protected books.** Jeeves says plainly that a book has DRM if `wooster` left any. These
 are signs of it:
 
 - A `rights.xml`. Kobo's has a `kdrm` element.
@@ -1115,33 +1115,8 @@ A book with `kobo-locked.html` is a preview from Kobo's store, and is refused to
 
 **Obfuscated fonts.** Some publishers scramble the start of embedded fonts with one of two
 standard methods, IDPF's or Adobe's. This isn't DRM, but the key comes from the book's
-identifiers, so changing those breaks the fonts for good. Jeeves restores them itself, since
-calibre only tries the key that the standard names, doesn't check what comes out, and scrambles
-the fonts again when it saves.
-
-- For IDPF's method, it is the identifier marked as unique, without white space. For
-  Adobe's, it is the UUID, which may be a different identifier: one with the scheme
-  `UUID`, or starting with `urn:uuid:`.
-- Kobo seems to replace identifiers in the books that it sells. So if that one doesn't work,
-  the others in the book are tried, including an ISBN in `dc:source`.
-- A font is restored if it then starts with a valid font signature. If no identifier does
-  that, the import fails and says so.
-- The font's entry is removed from `encryption.xml`, and so is the file once it has no
-  entries left.
-
-**KEPUB.** Kobo's version of EPUB adds markup for its own reader. It is detected by the
-book's contents, not the file name. `calibre-debug --un-kepubify` removes Kobo's spans, its two
-`div` elements around each chapter, its styles, and `kobo.js`. If any of them are left, the import fails. A style sheet that
-another program added for Kobo's reader can stay, since it does nothing without the markup.
-
-**EPUB 2.** `ebook-polish --upgrade-book` makes a navigation document, and updates the package
-document and chapters. It also removes `toc.ncx`, the table of contents that older e-readers use,
-so Jeeves puts that back. The same goes for the unique identifier, which calibre writes in another
-way although `toc.ncx` refers to it, as `uuid:` instead of `urn:uuid:`.
-
-**Checks.** The text and links of every chapter must be the same before and after, and every link
-that had a target must still have it. This is needed: calibre loses text in a Kobo span that also
-holds an element. The books from Kobo's store that were tried have none of those.
+identifiers, so changing those breaks the fonts for good. So `wooster` has to restore them before
+Jeeves writes metadata.
 
 ### Hardcover
 
@@ -1414,7 +1389,7 @@ one function, so it can be replaced.
 | Telling whether there is a terminal | `golang.org/x/term` |
 | HTTP, JSON, EPUB | the standard library |
 | EPUB to KEPUB | `kepubify` |
-| KEPUB to EPUB, and EPUB 2 to 3 *(later)* | calibre |
+| Any other book to clean EPUB 3 | `wooster` |
 | Video *(later)* | `mkvtoolnix`, `ffmpeg` |
 
 Some of these fail quietly, so Jeeves checks for it:
@@ -1530,10 +1505,10 @@ jeeves fix --json --expect HASH ALBUM   # apply only if they still match
 - **Turnip:** dry-run Jeeves on albums turnip has settled. Each difference is
   either a bug or a deliberate choice.
 - **KEPUB and EPUB 2:** importing either, made from a known EPUB, gives back the same
-  text and links. Generate the books. Tests that need calibre are skipped without it, and the
+  text and links. Generate the books. Tests that need `wooster` are skipped without it, and the
   others use a program that stands in for it.
-- **Obfuscated fonts:** a book that had them keeps working fonts after
-  its metadata changes. Generate the books.
+- **What `wooster` leaves:** a book that still has DRM, obfuscated fonts, or Kobo's markup, or that
+  isn't EPUB 3, is refused. Generate the books.
 
 ## Build order
 
@@ -1553,7 +1528,7 @@ The first seven are done.
    2. Write: `fix` and `edit`, for EPUB 3 only. An EPUB 2 is an error that says to import it.
       *(done)*
    3. Import of new items with `--keep-tags`: refusing protected books, restoring obfuscated
-      fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with calibre. *(done)*
+      fonts, and turning KEPUBs and EPUB 2 into plain EPUB 3 with `wooster`. *(done)*
    4. Hardcover, and `update`. The shared client and its cache come first, and MusicBrainz moves
       to them. *(done)*
    5. Adding books to a series. *(done)*
@@ -1574,8 +1549,8 @@ The first seven are done.
   `internal/fetch/transport.go` does. Another client can use its
   `Transport`.
 - Every tool needed to build, test, or run Jeeves comes from the flake's dev
-  shell. Don't rely on anything installed globally. The one exception is calibre on macOS,
-  where nixpkgs marks it as broken, so it has to be on the `PATH` already.
+  shell. Don't rely on anything installed globally. The one exception is `wooster`, which has to be
+  on the `PATH` already.
 
 ### Dev shell
 
@@ -1603,7 +1578,7 @@ that needs it. It has Go with its linter and formatters, the programs that Jeeve
 | One comparison | Less to learn and maintain | Separate tag, art, gain, and rename stages |
 | Plain EPUB as the archive format for books | Works in any reader, and a KEPUB can be made from it again | Archiving KEPUBs as they are |
 | EPUB 3 as the only version of EPUB in the archive | Every book is alike, and there is one format to write | Keeping the version that each book came in |
-| calibre for KEPUBs and EPUB 2 | It is well tested on real books, and its text is checked anyway | Rewriting chapters ourselves |
+| `wooster` for everything that isn't a clean EPUB 3 | Jeeves has one format to handle, and repairs have one place | calibre, which changes more than it should, or repairs in Jeeves |
 | `sync` leaves reading progress behind | It builds a library, and books are converted before they are read | Moving KOReader's folders, or changing Kobo's database |
 | IDs in files confirm a file, but don't find it | A name is predictable, and an edited file is still known | Searching a folder for an ID |
 | A series of books is an item | Folders are natural to browse, and it works like an album | A folder for each book |

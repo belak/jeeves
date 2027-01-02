@@ -75,16 +75,28 @@ Neither encodes any audio again.
 
 Libraries of books are newer, and can do less. `jeeves init books` makes one, and
 `jeeves import FOLDER` adds the EPUBs and KEPUBs in a folder, as one book or as books of one series.
+`jeeves import FILE` adds a single book.
 It finds them on [Hardcover](https://hardcover.app), which needs a token of your own in
 `HARDCOVER_TOKEN`. [Make one](https://hardcover.app/account/api) with only the scope `read:catalog`.
 The ISBN, publisher, language, and translator stay as they are in the file. For a book that Hardcover
 doesn't have, use `--keep-tags`, which needs no token.
 
+If [wooster](https://forgejo.elwert.cloud/belak/wooster) is on `PATH`, every book goes through it
+first. Without it, only EPUB 3s without DRM, Kobo's markup, or obfuscated fonts can be imported. It makes a clean EPUB 3 of a KEPUB, an EPUB 2, or a book with small mistakes, and the review
+says what it fixed. If it can unlock books, `import` has it do so. Books that still have DRM
+afterwards are refused.
+
+To import a book from a connected Kobo, use its path there, since unlocking needs the Kobo's keys.
+`wooster-unlock-kobo`, which is part of wooster, lists them:
+
+```sh
+wooster-unlock-kobo --list /Volumes/KOBOeReader   # paths, titles, and authors
+jeeves import /Volumes/KOBOeReader/.kobo/kepub/ID
+```
+
 Importing more books of a series that is in the library adds them to it. `--to ITEM` names the series
 yourself, which a book that Hardcover doesn't have needs:
-`jeeves import --keep-tags --to "Terry Pratchett/Discworld" FOLDER`. Books are kept as plain EPUB 3, so KEPUBs and
-EPUB 2 are converted, which needs [calibre](https://calibre-ebook.com) on `PATH`. Books with DRM
-are refused.
+`jeeves import --keep-tags --to "Terry Pratchett/Discworld" FOLDER`.
 
 A synced library is a copy of another library, for a device such as an iPod.
 `init --from` copies the kind and the name templates of the other one. Set `convert`

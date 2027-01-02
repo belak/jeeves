@@ -21,6 +21,7 @@ var (
 	_ core.Writer     = Kind{}
 	_ core.Checker    = Kind{}
 	_ core.Importer   = Kind{}
+	_ core.Cleaner    = Kind{}
 
 	_ core.ArchiveConverter = Kind{}
 

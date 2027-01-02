@@ -41,6 +41,10 @@ func (a *app) watch(e *editor) {
 	e.signals, e.done = make(chan os.Signal, 1), make(chan struct{})
 	// Not Ignore, which the editor would inherit.
 	signal.Notify(e.signals, syscall.SIGINT, syscall.SIGTERM)
+	scratch := a.scratch
+	if scratch != nil {
+		scratch.editing.Store(true)
+	}
 	go func() {
 		for {
 			select {
@@ -52,6 +56,9 @@ func (a *app) watch(e *editor) {
 				}
 				fmt.Fprintln(a.stdout)
 				a.sayKept(e)
+				if scratch != nil {
+					_ = os.RemoveAll(scratch.dir)
+				}
 				// Like a kill, which everything recovers from.
 				number, _ := got.(syscall.Signal)
 				os.Exit(128 + int(number))
@@ -66,6 +73,9 @@ func (a *app) release() {
 		signal.Stop(a.editor.signals)
 		close(a.editor.done)
 		a.editor = nil
+		if a.scratch != nil {
+			a.scratch.editing.Store(false)
+		}
 	}
 }
 

@@ -206,11 +206,10 @@ func TestASeriesThatHasABookElsewhere(t *testing.T) {
 	assert.Equal(t, 2, len(epubs(t, library, item)))
 }
 
-// What an import that was cut short put in place is taken, if converting the
+// What an import that was cut short put in place is taken, if cleaning the
 // book again gives the same.
-func TestAConvertedBookThatWasLeftBehind(t *testing.T) {
+func TestACleanedBookThatWasLeftBehind(t *testing.T) {
 	_, library, item := discworld(t)
-	fakeCalibre(t, "")
 	input := folderOf(t, map[string]contents{"x.kepub.epub": kepubBook("3.0")})
 	add := func() error {
 		t.Helper()
@@ -255,7 +254,6 @@ func TestAConvertedBookThatWasLeftBehind(t *testing.T) {
 	write(t, filepath.Join(input, "x.kepub.epub"), other)
 	err = add()
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "is there already, or isn't what the "+
-		"review showed: the media content differs")
+	assert.Contains(t, err.Error(), "needs a name that is taken: Nation.epub")
 	assert.Equal(t, lock, itemFile(t, library, item, "lock.toml"))
 }

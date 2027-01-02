@@ -11,16 +11,15 @@ import (
 // CheckInput accepts any files, since a folder says nothing about its books.
 func (Kind) CheckInput(_, _ []string) error { return nil }
 
-// Verify checks that a book's fonts can be restored. Hashing it has found any
-// protection.
-func (Kind) Verify(path string) (core.Verified, error) {
-	book, err := openEPUB(path)
-	if err != nil {
-		return core.Verified{}, err
-	}
-	defer book.close()
-	_, err = book.plainFonts()
-	return core.Verified{}, err
+// ArchiveFormat only gives a book its extension, since Clean made an EPUB of it.
+func (Kind) ArchiveFormat(string) (core.ArchiveFormat, error) {
+	return core.ArchiveFormat{Extension: ".epub"}, nil
+}
+
+// Verify has nothing to add, since hashing a book reads all chapters and finds
+// any protection.
+func (Kind) Verify(string) (core.Verified, error) {
+	return core.Verified{}, nil
 }
 
 // Describe gives books a key in the order that they are in, and what they say

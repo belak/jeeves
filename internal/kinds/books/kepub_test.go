@@ -1,6 +1,7 @@
 package books
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -118,7 +119,9 @@ func TestConvertingWithTheRealKepubify(t *testing.T) {
 			// Its metadata can still be written.
 			fields := full()
 			path := filepath.Join(t.TempDir(), "written.epub")
-			assert.NoError(t, made.save(path, nil))
+			var copied bytes.Buffer
+			assert.NoError(t, made.copyWith(&copied, nil))
+			assert.NoError(t, os.WriteFile(path, copied.Bytes(), 0o600))
 			hash, err := made.hash()
 			assert.NoError(t, err)
 			assert.NoError(t, Kind{}.Write(path, fields, nil, nil))
@@ -180,12 +183,16 @@ func TestWithoutKepubify(t *testing.T) {
 		defer plan.Close()
 		return plan.Ready()
 	}
-	t.Setenv("PATH", t.TempDir())
+	self, err := os.Executable()
+	assert.NoError(t, err)
+	folder := t.TempDir()
+	assert.NoError(t, os.Symlink(self, filepath.Join(folder, wooster)))
+	t.Setenv("PATH", folder)
 	// It is only needed for a book that is converted.
 	r.edits(discworldItem, "title = 'Mort'", "title = 'Mort!'")
 	assert.NoError(t, ready())
 	r.adds(discworldItem, novel("Eric", "Discworld", "9"))
-	err := ready()
+	err = ready()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "converting needs kepubify")
 	assert.True(t, errors.Is(err, exec.ErrNotFound))

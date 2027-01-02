@@ -42,6 +42,10 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
+	if filepath.Base(os.Args[0]) == "wooster" {
+		fakeWooster(os.Args[1:])
+		return
+	}
 	flag.Parse()
 	os.Exit(runMain(m))
 }
@@ -83,6 +87,19 @@ func runMain(m *testing.M) int {
 	}
 	scripts = dir
 	if err := os.Symlink(jeeves, filepath.Join(dir, "kepubify")); err != nil {
+		panic(err)
+	}
+	// Every import of books needs it, unlike kepubify.
+	programs := filepath.Join(dir, "programs")
+	err = os.Mkdir(programs, 0o700)
+	if err == nil {
+		err = os.Symlink(jeeves, filepath.Join(programs, "wooster"))
+	}
+	if err == nil {
+		err = os.Setenv("PATH",
+			programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	if err != nil {
 		panic(err)
 	}
 	for _, name := range []string{"pty.py", "taglib.py"} {

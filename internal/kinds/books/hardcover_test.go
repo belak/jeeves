@@ -220,6 +220,7 @@ func (h *hardcover) open(root string) *core.Library {
 	h.t.Helper()
 	library, err := core.Open(root, map[string]core.Kind{"books": online{h: h}})
 	assert.NoError(h.t, err)
+	library.Scratch = h.t.TempDir()
 	return library
 }
 

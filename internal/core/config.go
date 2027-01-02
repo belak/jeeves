@@ -46,6 +46,9 @@ type Library struct {
 	// Progress is told about slow work as it starts, if set. It can be called
 	// from several goroutines.
 	Progress func(string)
+	// Scratch is a folder for clean copies of what is imported, which whoever
+	// sets it removes after the import. It is the system's if empty.
+	Scratch string
 }
 
 // Open finds the library holding the folder start, looking upward from it.

@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -62,47 +60,30 @@ func (Kind) Check(path string, fields core.Fields) error {
 	return err
 }
 
-// copyWith writes the archive with other contents for some files. Nil leaves a
-// file out, and a name that isn't there adds one. The rest isn't even
-// decompressed.
+// copyWith writes the archive with other contents for some files. The rest isn't
+// even decompressed.
 func (b *book) copyWith(out io.Writer, edits map[string][]byte) error {
 	archive := zip.NewWriter(out)
 	if err := archive.SetComment(b.archive.Comment); err != nil {
 		return err
 	}
-	put := func(header *zip.FileHeader, content []byte) error {
-		w, err := archive.CreateHeader(header)
-		if err == nil {
-			_, err = w.Write(content)
-		}
-		return err
-	}
 	done := map[string]bool{}
 	for _, file := range b.archive.File {
 		content, edited := edits[file.Name]
-		switch {
-		case edited && content == nil:
-			continue
-		case !edited || done[file.Name]:
+		if !edited || done[file.Name] {
 			if err := archive.Copy(file); err != nil {
 				return fmt.Errorf("%s: %w", file.Name, err)
 			}
 			continue
 		}
 		done[file.Name] = true
-		err := put(&zip.FileHeader{
+		w, err := archive.CreateHeader(&zip.FileHeader{
 			Name: file.Name, Comment: file.Comment, Method: zip.Deflate,
 			Modified: file.Modified, ExternalAttrs: file.ExternalAttrs,
-		}, content)
-		if err != nil {
-			return err
+		})
+		if err == nil {
+			_, err = w.Write(content)
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(edits)) {
-		if done[name] || edits[name] == nil {
-			continue
-		}
-		err := put(&zip.FileHeader{Name: name, Method: zip.Deflate}, edits[name])
 		if err != nil {
 			return err
 		}

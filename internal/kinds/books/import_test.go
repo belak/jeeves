@@ -3,7 +3,6 @@ package books
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -68,6 +67,9 @@ func kepubBook(version string) contents {
 	return c
 }
 
+// realWooster is the one that is installed, or "".
+var realWooster string
+
 // shop is an empty library, and a folder with these books to import into it.
 func shop(t *testing.T, books map[string]contents) (*core.Library, string) {
 	t.Helper()
@@ -90,6 +92,7 @@ func openShop(t *testing.T, books map[string]contents) (*core.Library, string) {
 	}
 	library, err := core.Open(root, kinds)
 	assert.NoError(t, err)
+	library.Scratch = t.TempDir()
 	return library, input
 }
 
@@ -192,22 +195,21 @@ var forms = map[string]struct {
 	name string
 	want string
 }{
-	"a KEPUB": {kepubBook("3.0"), "x.kepub.epub", "freed of Kobo's markup"},
+	"a KEPUB": {kepubBook("3.0"), "x.kepub.epub", "cleaned up (kepub: markup)"},
 	"an EPUB 2": {plainBook("2.0"), "x.epub",
-		"upgraded to EPUB 3"},
+		"cleaned up (epub2)"},
 	"a KEPUB of an EPUB 2": {kepubBook("2.0"), "x.kepub",
-		"freed of Kobo's markup and upgraded to EPUB 3"},
+		"cleaned up (kepub: markup, epub2)"},
 }
 
-// assertConverted imports every form of the book with the calibre that there
-// is.
-func assertConverted(t *testing.T) {
-	t.Helper()
+func TestImportingBooksThatAreNotClean(t *testing.T) {
 	wanted, err := Kind{}.Hash(epub(t, plainBook("3.0")))
 	assert.NoError(t, err)
 	for name, form := range forms {
 		t.Run(name, func(t *testing.T) {
 			library, input := shop(t, map[string]contents{form.name: form.book})
+			original, err := os.ReadFile(filepath.Join(input, form.name))
+			assert.NoError(t, err)
 			plan, err := planImport(library, input)
 			assert.NoError(t, err)
 			assert.Equal(t, []core.ArchiveReview{
@@ -224,96 +226,105 @@ func assertConverted(t *testing.T) {
 			hash, err := Kind{}.Hash(path)
 			assert.NoError(t, err)
 			assert.Equal(t, wanted, hash)
-			_, texts := entries(t, path)
-			assert.Equal(t, ncx, texts["OEBPS/toc.ncx"])
-			book, err := openEPUB(path)
+			assert.NoError(t, checkClean(path))
+			now, err := os.ReadFile(filepath.Join(input, form.name))
 			assert.NoError(t, err)
-			defer book.close()
-			assert.Equal(t, "3.0", book.document.version)
-			// What the table of contents names stays as it was.
-			assert.Contains(t, texts["OEBPS/book.opf"], ">urn:uuid:045ed7a3</")
-			assert.Contains(t, texts["OEBPS/book.opf"], `toc="ncx"`)
-			assert.Contains(t, texts["OEBPS/book.opf"], `id="ncx"`)
-			for name, text := range texts {
-				assert.NotContains(t, strings.ToLower(text), "kobo", "%s", name)
-				assert.NotContains(t, text, "book-inner", "%s", name)
-			}
+			assert.Equal(t, original, now)
 		})
 	}
 }
 
-func TestConvertingBooks(t *testing.T) {
-	fakeCalibre(t, "")
-	assertConverted(t)
-}
-
-func needCalibre(t *testing.T) {
-	t.Helper()
-	for _, program := range []string{"calibre-debug", "ebook-polish"} {
-		if _, err := exec.LookPath(program); err != nil {
-			t.Skip("calibre isn't installed")
-		}
+// A book that wooster is given is read by everything here afterwards.
+func TestCleaningWithTheRealWooster(t *testing.T) {
+	if realWooster == "" {
+		t.Skip("wooster isn't installed")
+	}
+	folder := t.TempDir()
+	assert.NoError(t, os.Symlink(realWooster, filepath.Join(folder, wooster)))
+	t.Setenv("PATH", folder)
+	wanted, err := Kind{}.Hash(epub(t, plainBook("3.0")))
+	assert.NoError(t, err)
+	for name, form := range forms {
+		to := filepath.Join(t.TempDir(), "0")
+		fixed, err := Kind{}.Clean(epub(t, form.book), to)
+		assert.NoError(t, err, "%s", name)
+		assert.NotZero(t, fixed, "%s", name)
+		hash, err := Kind{}.Hash(to)
+		assert.NoError(t, err)
+		assert.Equal(t, wanted, hash, "%s", name)
+		again, err := Kind{}.Clean(to, to+".again")
+		assert.NoError(t, err)
+		assert.Zero(t, again, "%s", name)
 	}
 }
 
-func TestConvertingBooksWithCalibre(t *testing.T) {
-	needCalibre(t)
-	assertConverted(t)
+// What is left in a book after wooster had it is an error.
+func TestBooksThatWoosterDoesNotClean(t *testing.T) {
+	kobo := kepubBook("2.0")
+	kobo.files = append(kobo.files,
+		[2]string{"rights.xml", "<rights><kdrm/></rights>"})
+	for name, c := range map[string]struct {
+		fault string
+		book  contents
+		want  string
+	}{
+		"a failure": {"failing", kobo, "wooster failed: exit status 1: oh no; and more"},
+		"DRM":       {"idle", kobo, "is protected by DRM, which jeeves doesn't remove, also after wooster"},
+		"DRM that wooster doesn't see": {"blind", kobo,
+			"is protected by DRM, which jeeves doesn't remove, also after wooster"},
+		"markup":  {"markup", kobo, "has Kobo's markup, also after wooster"},
+		"version": {"version", kobo, "isn't an EPUB 3, also after wooster"},
+		"fonts": {"", withFont(uid, obfuscations[0], "scrambled"),
+			"has obfuscated fonts, also after wooster"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(faultVariable, c.fault)
+			library, input := shop(t, map[string]contents{"x.epub": c.book})
+			_, err := planImport(library, input)
+			assert.Error(t, err)
+			assert.Equal(t, filepath.Join(input, "x.epub")+": "+c.want, err.Error())
+		})
+	}
 }
 
-// calibre loses text that is followed by an element in the same span, which
-// Kobo doesn't write, but others could.
-func TestTextThatCalibreLosesIsNoticed(t *testing.T) {
-	needCalibre(t)
-	book := kepubBook("3.0")
-	book.pages[0] = strings.Replace(book.pages[0], "<p>", `<p><span `+
-		`class="koboSpan" id="kobo.9.1">One</span><span class="koboSpan" `+
-		`id="kobo.9.2">, two, <i>three</i></span>`, 1)
-	library, input := shop(t, map[string]contents{"x.epub": book})
+func TestWithoutWooster(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	library, input := shop(t, map[string]contents{"x.epub": plainBook("3.0")})
 	plan, err := planImport(library, input)
 	assert.NoError(t, err)
-	_, err = plan.Run()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(),
-		"calibre changed the text of OEBPS/text/chapter a.xhtml")
-}
+	assert.Zero(t, plan.Transforms)
+	item, err := plan.Run()
+	assert.NoError(t, err)
+	assertSettled(t, library, item)
 
-func TestACalibreThatDoesNotWork(t *testing.T) {
-	for fault, want := range map[string]string{
-		"failing": "calibre-debug failed: exit status 1: ValueError: oh no",
-		"idle":    "calibre-debug made nothing",
-		"markup":  "calibre left some of Kobo's markup",
-		"text":    "calibre changed the text of OEBPS/text/chapter a.xhtml",
-		"links":   "calibre changed the links of OEBPS/text/chapter a.xhtml",
-		"targets": "calibre broke a link to OEBPS/text/chapter b.xhtml#end",
-		"version": "calibre didn't make it an EPUB 3",
+	locked := plainBook("3.0")
+	locked.files = append(locked.files,
+		[2]string{"rights.xml", "<rights><kdrm/></rights>"})
+	for want, book := range map[string]contents{
+		"is protected by DRM, which jeeves doesn't remove": locked,
+		"isn't an EPUB 3":      plainBook("2.0"),
+		"has Kobo's markup":    kepubBook("3.0"),
+		"has obfuscated fonts": withFont(uid, obfuscations[0], "scrambled"),
 	} {
-		t.Run(fault, func(t *testing.T) {
-			fakeCalibre(t, fault)
-			library, input := shop(t,
-				map[string]contents{"x.epub": kepubBook("2.0")})
-			plan, err := planImport(library, input)
-			assert.NoError(t, err)
-			_, err = plan.Run()
-			assert.Error(t, err)
-			assert.Equal(t, filepath.Join(input, "x.epub")+": "+want, err.Error())
-			left, err := os.ReadDir(library.Root)
-			assert.NoError(t, err)
-			assert.Equal(t, 1, len(left), "only .jeeves")
-		})
+		library, input := shop(t, map[string]contents{"x.epub": book})
+		_, err := planImport(library, input)
+		assert.Error(t, err)
+		assert.Equal(t, filepath.Join(input, "x.epub")+": "+want+", and "+
+			"wooster, which might fix that, isn't on the PATH", err.Error())
 	}
 }
 
-// It is said before the review, and only for books that need it.
-func TestWithoutCalibre(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	library, input := shop(t, map[string]contents{"x.epub": plainBook("2.0")})
-	_, err := planImport(library, input)
-	assert.Error(t, err)
-	assert.Equal(t, filepath.Join(input, "x.epub")+": needs calibre to be "+
-		"converted, and its ebook-polish isn't on the PATH", err.Error())
-
-	library, input = shop(t, map[string]contents{"x.epub": plainBook("3.0")})
-	_, err = planImport(library, input)
+// Kobo's store names books by ID, without an extension, all in one folder.
+func TestImportingASingleBook(t *testing.T) {
+	library, input := shop(t, map[string]contents{
+		"0a1b": kepubBook("2.0"), "2c3d": novel("Mort", "", "")})
+	plan, err := planImport(library, filepath.Join(input, "0a1b"))
 	assert.NoError(t, err)
+	assert.Equal(t, 1, plan.Files())
+	assert.Zero(t, plan.Warnings)
+	item, err := plan.Run()
+	assert.NoError(t, err)
+	assertSettled(t, library, item)
+	assert.NoError(t, checkClean(
+		filepath.Join(library.Root, item, "Nation.epub")))
 }

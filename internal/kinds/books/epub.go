@@ -95,21 +95,16 @@ func (b *book) has(name string) bool {
 
 // read reads an XML file of the archive.
 func (b *book) read(name string) ([]byte, error) {
-	return b.readUpTo(name, maxXMLBytes)
-}
-
-// readUpTo reads a file of the archive that has to be smaller than most.
-func (b *book) readUpTo(name string, most int64) ([]byte, error) {
 	file, err := b.open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, most+1))
+	data, err := io.ReadAll(io.LimitReader(file, maxXMLBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	if int64(len(data)) > most {
+	if len(data) > maxXMLBytes {
 		return nil, fmt.Errorf("%s: too large", name)
 	}
 	return data, nil

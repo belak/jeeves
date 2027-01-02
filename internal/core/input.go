@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -14,7 +15,7 @@ import (
 	"github.com/belak/jeeves/internal/fetch"
 )
 
-// Input is a folder of files to import, as read.
+// Input is a folder of files to import, or a single one, as read.
 type Input struct {
 	dir   string
 	files []InputFile
@@ -40,6 +41,8 @@ type inputMedia struct {
 	identity FileIdentity
 	stat     fileStat
 	maybeCut bool
+	// review says what a clean copy was made for, as for ArchiveFormat.
+	review string
 }
 
 type inputOther struct {
@@ -73,26 +76,29 @@ func (l *Library) Responses(again bool) fetch.Cache {
 	return fetch.Cache{Folder: l.cache.responses(), Again: again}
 }
 
-// ReadInput lists a folder once, and reads and checks its media.
-func (l *Library) ReadInput(folder string) (*Input, error) {
+// ReadInput lists a folder once, and reads and checks its media. If items can
+// grow, it also takes a single file, whatever that is called.
+func (l *Library) ReadInput(from string) (*Input, error) {
 	importer, err := l.importer()
 	if err != nil {
 		return nil, err
 	}
-	dir, err := resolve(folder)
+	place, err := resolve(from)
 	if err != nil {
 		return nil, err
 	}
-	if err := l.checkPlace(dir); err != nil {
+	single, err := l.checkPlace(place)
+	if err != nil {
 		return nil, err
 	}
 
-	input := &Input{dir: dir}
-	var names []string
-	if err := input.list("", &names); err != nil {
+	input := &Input{dir: place}
+	var names, media, others []string
+	if single {
+		input.dir, media = filepath.Dir(place), []string{filepath.Base(place)}
+	} else if err := input.list("", &names); err != nil {
 		return nil, err
 	}
-	var media, others []string
 	for _, name := range names {
 		if l.Kind.IsMedia(path.Base(name)) {
 			media = append(media, name)
@@ -101,10 +107,10 @@ func (l *Library) ReadInput(folder string) (*Input, error) {
 		}
 	}
 	if err := importer.CheckInput(media, others); err != nil {
-		return nil, invalid(dir, err)
+		return nil, invalid(place, err)
 	}
 	if len(media) == 0 {
-		return nil, invalid(dir, errors.New("nothing to import"))
+		return nil, invalid(place, errors.New("nothing to import"))
 	}
 	for _, name := range others {
 		stat, err := statFile(input.path(name))
@@ -113,8 +119,12 @@ func (l *Library) ReadInput(folder string) (*Input, error) {
 		}
 		input.others = append(input.others, inputOther{name, stat})
 	}
-	for _, name := range media {
-		if err := input.read(l.Kind, importer, name); err != nil {
+	cleaned, err := l.clean(input, media)
+	if err != nil {
+		return nil, err
+	}
+	for i, name := range media {
+		if err := input.read(l.Kind, importer, name, cleaned[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -133,9 +143,9 @@ func (in *Input) path(name string) string {
 	return filepath.Join(in.dir, name)
 }
 
-// checkPlace refuses a folder that can't be imported for where it is. The path
-// must be resolved.
-func (l *Library) checkPlace(dir string) error {
+// checkPlace refuses what can't be imported for where it is, and says whether
+// it is a single file. The path must be resolved.
+func (l *Library) checkPlace(place string) (single bool, err error) {
 	// Compared as files, so that no spelling of a path gets past.
 	within := func(path, folder string) bool {
 		for ; ; path = filepath.Dir(path) {
@@ -147,29 +157,49 @@ func (l *Library) checkPlace(dir string) error {
 			}
 		}
 	}
-	if err := refuseSyncedAbove(dir); err != nil {
-		return err
+	info, err := os.Stat(place)
+	if err != nil {
+		return false, invalid(place, err)
 	}
-	info, err := os.Stat(dir)
+	folder := place
+	if _, grows := l.Kind.(Collector); grows && info.Mode().IsRegular() {
+		single, folder = true, filepath.Dir(place)
+	} else if !info.IsDir() {
+		return false, invalid(place, errors.New("not a folder"))
+	}
+	if err := refuseSyncedAbove(folder); err != nil {
+		return false, err
+	}
 	switch {
-	case err != nil:
-		return invalid(dir, err)
-	case !info.IsDir():
-		return invalid(dir, errors.New("not a folder"))
-	case within(dir, l.Root):
-		return invalid(dir, errors.New("already in the library"))
-	case within(l.Root, dir):
-		return invalid(dir, errors.New("holds the library"))
+	case within(folder, l.Root):
+		return false, invalid(place, errors.New("already in the library"))
+	case !single && within(l.Root, folder):
+		return false, invalid(place, errors.New("holds the library"))
 	}
-	return nil
+	if single {
+		managed, err := exists(filepath.Join(folder, dir))
+		if err != nil {
+			return false, invalid(place, err)
+		}
+		if managed {
+			return false, invalid(place, errors.New(
+				"already managed by jeeves, so copy the file instead"))
+		}
+	}
+	return single, nil
 }
 
-// refuseSyncedAbove refuses what is in a synced library. The path must be
-// resolved.
-func refuseSyncedAbove(dir string) error {
-	for above := dir; ; above = filepath.Dir(above) {
+// refuseSyncedAbove refuses what is in a synced library. Its hidden folders
+// aren't part of it, such as the one where a Kobo has the books from its store.
+// The path must be resolved.
+func refuseSyncedAbove(folder string) error {
+	for above := folder; ; above = filepath.Dir(above) {
 		if err := refuseSynced(above); err != nil {
 			return err
+		}
+		name := filepath.Base(above)
+		if strings.HasPrefix(name, ".") && !strings.EqualFold(name, dir) {
+			return nil
 		}
 		if above == filepath.Dir(above) {
 			return nil
@@ -253,9 +283,42 @@ func clash(names []string) (string, string, bool) {
 	return "", "", false
 }
 
+// cleaned is where to read a file of the input, and how it differs.
+type cleaned struct{ path, review string }
+
+// clean has the kind clean the files that need it, several at once.
+func (l *Library) clean(in *Input, names []string) ([]cleaned, error) {
+	out := make([]cleaned, len(names))
+	for i, name := range names {
+		out[i].path = in.path(name)
+	}
+	cleaner, ok := l.Kind.(Cleaner)
+	if !ok {
+		return out, nil
+	}
+	folder, err := os.MkdirTemp(l.Scratch, "jeeves-clean-*")
+	if err != nil {
+		return nil, err
+	}
+	return out, atOnce(len(names), func(i int) error {
+		from, to := out[i].path, filepath.Join(folder, strconv.Itoa(i))
+		l.progress("checking " + escape(names[i]))
+		fixed, err := cleaner.Clean(from, to)
+		if err != nil {
+			return invalid(from, err)
+		}
+		if len(fixed) > 0 {
+			out[i] = cleaned{to, "cleaned up (" + strings.Join(fixed, ", ") + ")"}
+		}
+		return nil
+	})
+}
+
 // read reads one media file, and checks its content.
-func (in *Input) read(kind Kind, importer Importer, name string) error {
-	file := in.path(name)
+func (in *Input) read(
+	kind Kind, importer Importer, name string, from cleaned,
+) error {
+	file, original := from.path, in.path(name)
 	// Taken first, so that a change while reading is noticed.
 	stat, err := statFile(file)
 	if err != nil {
@@ -263,14 +326,14 @@ func (in *Input) read(kind Kind, importer Importer, name string) error {
 	}
 	data, _, err := readHashed(kind, file)
 	if err != nil {
-		return err
+		return renamed(err, original)
 	}
 	if data.Hash == "" {
-		return invalid(file, errors.New("import needs a stable content hash"))
+		return invalid(original, errors.New("import needs a stable content hash"))
 	}
 	verified, err := importer.Verify(file)
 	if err != nil {
-		return invalid(file, err)
+		return invalid(original, err)
 	}
 	length := verified.Length
 	if length == 0 {
@@ -280,7 +343,7 @@ func (in *Input) read(kind Kind, importer Importer, name string) error {
 		InputFile{Name: name, Path: file, Fields: data.Fields, Length: length})
 	in.media = append(in.media, inputMedia{
 		extra: data.Extra, identity: data.identity(), stat: stat,
-		maybeCut: verified.MaybeCut,
+		maybeCut: verified.MaybeCut, review: from.review,
 	})
 	if verified.Warning != "" {
 		in.warnings = append(in.warnings, name+" "+verified.Warning)

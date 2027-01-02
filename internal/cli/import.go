@@ -31,14 +31,14 @@ func (a *app) importCommand(parent *ff.FlagSet) *ff.Command {
 	flags.showAll(o)
 	return a.command(flags, o, &ff.Command{
 		Usage:     "jeeves import [FLAGS] INPUT",
-		ShortHelp: "add a folder of files to the library",
+		ShortHelp: "add a folder of files, or a book, to the library",
 		LongHelp: "Copies the folder INPUT into the library that the current folder is in. INPUT\n" +
-			"itself is never changed. New books of a series that is in the library are added\n" +
+			"itself is never changed. It can also be a single book, whatever its name. New books of a series that is in the library are added\n" +
 			"to it. Use --to for those that no metadata source has.",
 	}, func() error {
 		switch {
 		case len(o.args) != 1:
-			return errors.New("import needs one folder")
+			return errors.New("import needs one folder or book")
 		case o.keepTags && o.metadata != "":
 			return errors.New("--keep-tags and --metadata can't be used together")
 		case o.keepTags && o.refresh:
@@ -80,6 +80,13 @@ func (a *app) importItem(o options) (bool, error) {
 		if id, err = source.ParseID(o.metadata); err != nil {
 			return false, err
 		}
+	}
+	if _, ok := library.Kind.(core.Cleaner); ok {
+		if err := a.makeScratch(); err != nil {
+			return false, err
+		}
+		defer a.removeScratch()
+		library.Scratch = a.scratch.dir
 	}
 	input, err := library.ReadInput(o.args[0])
 	if err != nil {

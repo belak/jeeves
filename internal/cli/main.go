@@ -28,6 +28,7 @@ type app struct {
 	stdout, stderr io.Writer
 	lines          *bufio.Reader // of stdin, once something is asked
 	editor         *editor       // holds text that isn't saved yet
+	scratch        *scratch      // has copies of what is imported, if set
 	progress       *progress
 	previews       *core.Previews // nil if the terminal can't draw
 	dir            string         // what -C names
