@@ -619,7 +619,8 @@ These are errors for the item, and the others are synced anyway:
 - `fix` is changing the item, or was interrupted.
 
 An item with an error keeps the copy that is here, also if its source folder was renamed
-and its audio still says which copy that is.
+and the ID of any of its files, or all of its audio, still says which copy that is. An ID is
+enough because an item can gain and lose files, as a series does.
 
 **Removals.** The review names every item that is removed, before everything else.
 A disk that isn't mounted must not look like an empty library, so:

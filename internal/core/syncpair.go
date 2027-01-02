@@ -93,7 +93,7 @@ func (s *Sync) pair(
 		gone, unchosen = hold(gone, everything), hold(unchosen, everything)
 	}
 	for _, item := range broken {
-		key, err := s.recordedContentKey(item)
+		key, ids, err := s.recorded(item)
 		if err != nil {
 			if len(gone)+len(unchosen) > 0 {
 				s.Warnings = append(s.Warnings,
@@ -104,7 +104,11 @@ func (s *Sync) pair(
 			continue
 		}
 		could := func(m *manifest) bool {
-			if m.sourceContentKey() != key {
+			// Files can have been added to it or removed since.
+			if m.sourceContentKey() != key &&
+				!slices.ContainsFunc(m.files, func(file syncedFile) bool {
+					return ids[s.library.Kind.Schema().id(file.fields)]
+				}) {
 				return false
 			}
 			s.Warnings = append(s.Warnings, fmt.Sprintf(
@@ -151,31 +155,42 @@ func lacks(w *wanted, m *manifest) bool {
 	})
 }
 
-// recordedContentKey is the content key of an item of the other library, as its lockfile
-// or manifest says. A lockfile is replaced in one step, so it can be read
-// without the guard.
-func (s *Sync) recordedContentKey(item string) (string, error) {
+// recorded returns the content key of an item of the other library and the IDs
+// of its files, as its lockfile or manifest says. A lockfile is replaced in one
+// step, so it can be read without the guard.
+func (s *Sync) recorded(item string) (string, map[string]bool, error) {
+	schema := s.source.Kind.Schema()
+	ids := map[string]bool{}
+	add := func(fields Fields) {
+		if id := schema.id(fields); id != "" {
+			ids[id] = true
+		}
+	}
 	if s.source.Synced != nil {
 		var hashes []ContentHash
 		for _, file := range s.middle[norm.NFC.String(item)].files {
 			if file.key != "" {
 				hashes = append(hashes, file.hash)
+				add(file.fields)
 			}
 		}
 		if len(hashes) == 0 {
-			return "", errors.New("its manifest names no files")
+			return "", nil, errors.New("its manifest names no files")
 		}
-		return contentKey(hashes), nil
+		return contentKey(hashes), ids, nil
 	}
 	text, err := os.ReadFile(lockPath(filepath.Join(s.source.Root, item)))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	locked, _, err := s.source.parseLock(item, text)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return contentKey(slices.Collect(maps.Values(locked.hashes))), nil
+	for _, file := range locked.item.Files {
+		add(file.Fields)
+	}
+	return contentKey(slices.Collect(maps.Values(locked.hashes))), ids, nil
 }
 
 // contentKey is the same for two items with the same content hashes.
